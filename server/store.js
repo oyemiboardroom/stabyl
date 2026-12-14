@@ -4,7 +4,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_RATES } from "./domain.js";
 
-const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "data");
+// On Vercel the deployment is read-only: keep the demo data in /tmp, which lasts only as long as
+// the function instance (a cold start re-seeds).
+const ON_VERCEL = !!process.env.VERCEL;
+const DIR = ON_VERCEL ? "/tmp/stabyl-data" : path.join(path.dirname(fileURLToPath(import.meta.url)), "data");
 const FILE = path.join(DIR, "db.json");
 
 export function emptyState() {
@@ -56,6 +59,8 @@ export function get() {
 }
 
 export function save() {
+  // A serverless function may be frozen right after it responds, so write at once there.
+  if (ON_VERCEL) return saveNow();
   clearTimeout(timer);
   timer = setTimeout(saveNow, 150);
 }

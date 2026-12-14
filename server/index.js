@@ -225,7 +225,7 @@ route("POST", "/api/v1/admin/clear", () => {
 // ── daily rates (Open Exchange Rates) ──
 // At start-up, fetch every day since OXR_HISTORY_FROM that is missing; then check hourly, which
 // picks up each new day and replaces the previous day's intraday rates with its closing rates.
-if (oxrConfigured()) {
+if (oxrConfigured() && !process.env.VERCEL) {
   // In live mode each closed day then goes into BC's Currency Exchange Rates (server/bcRates.js):
   // shortly after midnight UTC the hourly check fetches yesterday's closing rates and loads them.
   const dailyRates = () => syncRateHistory().then(() => loadClosedRatesIntoBc(store)).catch((e) => console.error(e));
@@ -260,7 +260,7 @@ function readBody(req) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
+export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Actor, Idempotency-Key");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
@@ -297,6 +297,7 @@ const server = http.createServer(async (req, res) => {
   }
   res.setHeader("Content-Type", MIME[path.extname(file)] || "application/octet-stream");
   fs.createReadStream(file).pipe(res);
-});
+}
 
-server.listen(PORT, () => console.log(`Stabyl GL staging API on http://localhost:${PORT}  (API key: ${DEMO_API_KEY})`));
+// On Vercel, api/index.js exports the handler as a serverless function instead.
+if (!process.env.VERCEL) http.createServer(handler).listen(PORT, () => console.log(`Stabyl GL staging API on http://localhost:${PORT}  (API key: ${DEMO_API_KEY})`));
