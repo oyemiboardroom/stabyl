@@ -17,17 +17,25 @@ const PORT = Number(process.env.PORT || 8787);
 export const DEMO_API_KEY = process.env.STABYL_API_KEY || "stb_test_6d2f9a1c84e7";
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
 
-if (!store.load()) seed();
-
-// A journal left "posting" means the process stopped mid-request: BC may or may not have
-// committed, so mark it as a transport failure (re-posting checks BC for existing entries first).
-for (const j of store.get().journals.filter((x) => x.status === "posting")) {
-  j.status = "failed";
-  j.failure_stage = "bc_transport";
-  j.errors = ["Server stopped while posting to Business Central. Post again to retry: it checks for existing entries first."];
-  j.history.push({ at: new Date().toISOString(), action: "bc_rejected", by: "system", note: j.errors[0] });
-  store.save();
-}
+// Load (or seed) the state once per process. A journal left "posting" means a long-running server
+// stopped mid-request: BC may or may not have committed, so mark it as a transport failure
+// (re-posting checks BC for existing entries first). Not on Vercel, where another instance may
+// still be posting it.
+const ready = (async () => {
+  if (!(await store.load())) seed();
+  if (!process.env.VERCEL) {
+    for (const j of store.get().journals.filter((x) => x.status === "posting")) {
+      j.status = "failed";
+      j.failure_stage = "bc_transport";
+      j.errors = ["Server stopped while posting to Business Central. Post again to retry: it checks for existing entries first."];
+      j.history.push({ at: new Date().toISOString(), action: "bc_rejected", by: "system", note: j.errors[0] });
+      store.save();
+    }
+  }
+  await store.flush();
+  console.log(`State store: ${store.backend()}`);
+})();
+ready.catch((e) => console.error("Could not load the state store:", e));
 
 const routes = [];
 const route = (method, pattern, handler, { auth = true } = {}) => {
@@ -268,6 +276,13 @@ export default async function handler(req, res) {
 
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.pathname.startsWith("/api/")) {
+    try {
+      await ready;
+      await store.load({ fresh: true });
+    } catch (e) {
+      console.error(e);
+      return send(res, 503, { error: { code: "store_unavailable", message: `Could not load data: ${e.message}` } });
+    }
     const match = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
     if (!match) return send(res, 404, { error: { code: "not_found", message: `${req.method} ${url.pathname} is not a route` } });
     if (match.auth && req.headers.authorization !== `Bearer ${DEMO_API_KEY}`) {
@@ -279,8 +294,10 @@ export default async function handler(req, res) {
       const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readBody(req) : undefined;
       const actor = String(req.headers["x-actor"] || "stabyl-platform").slice(0, 60);
       const result = await match.handler({ params, query: Object.fromEntries(url.searchParams), body, actor, req, res });
+      await store.flush();
       return send(res, res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, result);
     } catch (e) {
+      await store.flush().catch((err) => console.error(err));
       const status = e.status || 500;
       if (status === 500) console.error(e);
       return send(res, status, { error: { code: status === 500 ? "internal" : "request_error", message: e.message, ...(e.extra || {}) } });

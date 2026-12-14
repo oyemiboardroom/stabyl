@@ -843,6 +843,25 @@ check("partial fill: C3 on the executed part, B1 and C4, then the unfilled rest 
   assert.ok(refused.errors.some((e) => e.includes("only when the client cancels")), JSON.stringify(refused.errors));
 });
 
+check("partial fill completed later: a second C3 (its own trade ID, parent_trade_id) converts the rest; B1 and C4 per fill clear the lot", () => {
+  const p = { client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" };
+  const js = chain([
+    ["otc.client_deposit", { amount_ngn: 20010000, corridor: "NGN-USD" }, 1450],
+    ["otc.conversion_executed", { trade_id: "TRD-261209-0001", principal_ngn: 10000000, fee_ngn: 5000, ...p }, 1440],
+    ["otc.lp_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, 1440],
+    ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }, 1440],
+    ["otc.conversion_executed", { trade_id: "TRD-261209-0002", parent_trade_id: "TRD-261209-0001", fill_seq: 2, principal_ngn: 10000000, fee_ngn: 5000, ...p }, 1440],
+    ["otc.lp_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, 1440],
+    ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }, 1440],
+  ]);
+  assert.deepEqual(netOf(js, "STABYL-PAY", "21010"), [0, 0]);
+  assert.deepEqual(netOf(js, "STABYL-PAY", "13013"), [0, 0]);
+  const fill2 = js[4];
+  assert.equal(fill2.documentNo, "TRD-261209-0002-C3");
+  for (const acct of ["21010", "21020", "40110", "40120"]) assert.ok(line(fill2.documents[0], acct).description.endsWith("fill 2 of TRD-261209-0001"), `${acct}: ${line(fill2.documents[0], acct).description}`);
+  assert.ok(fill2.memo.rows.some((r) => r[0] === "Later fill of trade TRD-261209-0001"));
+});
+
 check("payout fails: R1 reopens 21020 against the route's account, R2 pays it out again; each route nets to zero", () => {
   for (const [route, acct, extra] of [["A", "10330", {}], ["B-DIRECT", "11510", { lp_code: "LP01" }], ["B-VIA", "10350", {}]]) {
     const p = { usd_amount: 6896.55, route, corridor: "NGN-USD", ...extra };

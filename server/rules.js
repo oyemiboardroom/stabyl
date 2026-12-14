@@ -384,7 +384,7 @@ export const RULES = [
     step: "C3",
     product: "OTC",
     title: "Conversion executed (revenue)",
-    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010.",
+    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010. A partial fill completed later: send another C3 on the same trade; it converts naira still open on 21010 and gets a trade ID of its own (parent_trade_id = the original), so its A1 / B1 / C4 and payouts post under that ID.",
     entities: ["STABYL-PAY"],
     required: ["principal_ngn", "client_rate", "quoted_rate", "actual_rate"],
     sample: {
@@ -426,6 +426,9 @@ export const RULES = [
       // and trade ID, so client money and revenue reconcile per client. Legs without a rate lock
       // split only the client funds; their revenue stays at batch level.
       const legs = Array.isArray(p.legs) && p.legs.length > 1 ? p.legs : null;
+      // A later fill of a partial fill (parent_trade_id and fill_seq, set by the server)
+      const fill = Number(p.fill_seq) > 1 && p.parent_trade_id ? { of: p.parent_trade_id, n: Number(p.fill_seq) } : null;
+      const fillTag = fill ? ` – fill ${fill.n} of ${fill.of}` : "";
       const fullLegs = legs && legs.every((l) => l.principal_ngn != null && l.principal_ngn !== "");
       const legTag = (l) => ` – ${l.trade_id || l.key}${p.trade_id ? ` (batch ${p.trade_id})` : ""}`;
       const legEcon = (l) => c3Economics({ principal_ngn: l.principal_ngn, fee_ngn: l.fee_ngn, client_rate: l.client_rate, usd_owed: l.usd_owed, quoted_rate: p.quoted_rate, actual_rate: p.actual_rate });
@@ -436,7 +439,7 @@ export const RULES = [
             ),
             ...(fullLegs ? legs.flatMap((l) => revenue(legEcon(l), l.client_id ? { CUSTOMER: l.client_id } : {}, legTag(l))) : revenue({ usdOwed, spread, variance, fee })),
           ]
-        : [...clientFunds(principal + fee, ctx), ...revenue({ usdOwed, spread, variance, fee })];
+        : [...clientFunds(principal + fee, ctx, {}, fillTag), ...revenue({ usdOwed, spread, variance, fee }, {}, fillTag)];
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.rail, CUSTOMER: p.client_id },
         documents: [{ company: "STABYL-PAY", lines }],
@@ -445,6 +448,7 @@ export const RULES = [
         memo: {
           title: "Trade economics (OTC guide §4)",
           rows: [
+            ...(fill ? [[`Later fill of trade ${fill.of}`, `fill ${fill.n}`, ""]] : []),
             ...(prefunded ? [["Pre-funded (P2): 11010 instead of 21010", principal + fee, "NGN"]] : []),
             ["USD owed to beneficiary", usdOwed, "USD"],
             ["NGN paid to LP/Maker", ngnPaid, "NGN"],

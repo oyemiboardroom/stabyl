@@ -1,11 +1,15 @@
-// Tiny JSON-file store. Good enough for a demo; swap for Postgres in production.
+// Tiny state store: the whole console state is one JSON object.
+// With SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY set it lives in one row of a Supabase table
+// (SUPABASE_STATE_TABLE, default stabyl_state), so it survives restarts and serverless cold
+// starts; otherwise in server/data/db.json. Last write wins: fine for a demo, not for production.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_RATES } from "./domain.js";
 
-// On Vercel the deployment is read-only: keep the demo data in /tmp, which lasts only as long as
-// the function instance (a cold start re-seeds).
+// On Vercel without Supabase the deployment is read-only: keep the data in /tmp, which lasts only
+// as long as the function instance (a cold start re-seeds).
 const ON_VERCEL = !!process.env.VERCEL;
 const DIR = ON_VERCEL ? "/tmp/stabyl-data" : path.join(path.dirname(fileURLToPath(import.meta.url)), "data");
 const FILE = path.join(DIR, "db.json");
@@ -37,20 +41,58 @@ export function emptyState() {
 
 let state = null;
 let timer = null;
+let dirty = false; // changed since the last write
+let rev = null; // revision of the Supabase row we hold
+let writing = Promise.resolve();
 
-export function load() {
-  if (state) return state;
-  try {
-    state = JSON.parse(fs.readFileSync(FILE, "utf8"));
-  } catch {
-    state = null;
+// Read lazily: bcConfig.js loads .env after this module is imported.
+function supabase() {
+  const url = (process.env.SUPABASE_URL || "").trim().replace(/\/$/, "");
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (!url || !key) return null;
+  return { url, key, table: (process.env.SUPABASE_STATE_TABLE || "stabyl_state").trim(), id: (process.env.STABYL_STATE_ID || "default").trim() };
+}
+export const backend = () => (supabase() ? "supabase" : "file");
+
+async function sb(cfg, query, init = {}) {
+  const res = await fetch(`${cfg.url}/rest/v1/${cfg.table}?${query}`, {
+    ...init,
+    headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json", ...init.headers },
+  });
+  if (!res.ok) throw new Error(`Supabase ${init.method || "GET"} ${cfg.table}: ${res.status} ${await res.text()}`);
+  return res.status === 204 ? null : res.json();
+}
+
+// Load the state (null when there is none yet). fresh: re-read the Supabase row if another
+// instance has written since, unless this one holds changes it has not written yet.
+export async function load({ fresh = false } = {}) {
+  const cfg = supabase();
+  if (!cfg) {
+    if (state) return state;
+    try {
+      state = JSON.parse(fs.readFileSync(FILE, "utf8"));
+    } catch {
+      state = null;
+    }
+    return state;
   }
+  if (state && (!fresh || dirty)) return state;
+  const id = `id=eq.${encodeURIComponent(cfg.id)}`;
+  if (state) {
+    const [head] = await sb(cfg, `${id}&select=rev`);
+    if (head?.rev === rev) return state;
+  }
+  const [row] = await sb(cfg, `${id}&select=data,rev`);
+  state = row?.data ?? null;
+  rev = row?.rev ?? null;
   return state;
 }
 
 export function set(next) {
   state = next;
-  saveNow();
+  dirty = true;
+  if (!supabase()) saveNow();
+  else schedule();
   return state;
 }
 
@@ -59,13 +101,43 @@ export function get() {
 }
 
 export function save() {
+  dirty = true;
   // A serverless function may be frozen right after it responds, so write at once there.
-  if (ON_VERCEL) return saveNow();
+  if (!supabase() && ON_VERCEL) return saveNow();
+  schedule();
+}
+
+function schedule() {
   clearTimeout(timer);
-  timer = setTimeout(saveNow, 150);
+  timer = setTimeout(() => flush().catch((e) => console.error(e)), 150);
+}
+
+// Write pending changes now. The API awaits this before it answers each request.
+export function flush() {
+  clearTimeout(timer);
+  writing = writing.catch(() => {}).then(async () => {
+    if (!dirty || !state) return;
+    const cfg = supabase();
+    if (!cfg) return saveNow();
+    dirty = false;
+    const next = crypto.randomUUID();
+    try {
+      await sb(cfg, "on_conflict=id", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ id: cfg.id, data: state, rev: next, updated_at: new Date().toISOString() }),
+      });
+      rev = next;
+    } catch (e) {
+      dirty = true;
+      throw e;
+    }
+  });
+  return writing;
 }
 
 function saveNow() {
+  dirty = false;
   fs.mkdirSync(DIR, { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(state, null, 1));
 }

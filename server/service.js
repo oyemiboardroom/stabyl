@@ -353,6 +353,12 @@ function assignTradeId(event) {
   return event.payload.trade_id;
 }
 
+// Client naira still open on 21010 in a trade's deposits: what a later fill (C3) can convert
+function unfilledNgn(t) {
+  const ids = liveJournals().filter((j) => j.event_type === EV.C2 && j.payload?.trade_id === t.trade_id).map((j) => j.id);
+  return ids.length ? openIn(lotBookFor(ids), "21010", true) : 0;
+}
+
 // Trades a step can carry on, for the console's trade picker: GET /api/v1/trades?event_type=…
 //   C2 / P2: open rate locks (a C1 with no C2 or P2 yet); other per-trade steps: every live trade
 //   without that step yet. Linked steps (C3, A1, B1, C4, P3) take theirs from the funding link.
@@ -373,13 +379,22 @@ export function trades(eventType, valueDate) {
   }
   const has = (t, ...types) => t.steps.some((s) => types.includes(s.event_type));
   const rows = [...byTrade.values()].filter((t) =>
-    eventType === EV.C2 ? t.lock && !has(t, EV.P2, EV.C3) && (tradeDeposits(t.trade_id)?.remaining ?? 0) > 0.005 : eventType === EV.P2 ? t.lock && !has(t, EV.C2, EV.P2, EV.C3) : eventType ? !has(t, eventType) : true,
+    eventType === EV.C2
+      ? t.lock && !has(t, EV.P2, EV.C3) && (tradeDeposits(t.trade_id)?.remaining ?? 0) > 0.005
+      : eventType === EV.P2
+        ? t.lock && !has(t, EV.C2, EV.P2, EV.C3)
+        : eventType === EV.C3
+          ? !has(t, EV.C3) || unfilledNgn(t) > 0.005 // a partial fill can be completed later
+          : eventType
+            ? !has(t, eventType)
+            : true,
   );
   if (eventType === EV.C2)
     for (const t of rows) {
       const d = tradeDeposits(t.trade_id);
       if (d) Object.assign(t, { due: d.due, paid: d.paid, remaining: d.remaining, deposits: d.deposits.length });
     }
+  if (eventType === EV.C3) for (const t of rows) if (has(t, EV.C3)) t.unfilled_ngn = unfilledNgn(t);
   return { next_trade_id: nextTradeId(valueDate), rows: rows.reverse() };
 }
 
@@ -395,6 +410,7 @@ function resolveFunding(event, excludeId) {
   const spec = LINKS[event.event_type];
   if (!spec) return { payload: event.payload, book: bookFor(excludeId), errors: [], funding: null };
   const errors = [];
+  const warnings = [];
   const p = { ...event.payload };
   delete p.legs; // a batch C3's legs are built here, never taken from the payload
   const live = liveJournals(excludeId);
@@ -452,7 +468,29 @@ function resolveFunding(event, excludeId) {
   // A batch C3 converts several trades' deposits as one trade: it gets a trade ID of its own,
   // which the A1 / B1 / C4 linked to it inherit
   else if (!p.trade_id && tradeIds.length > 1) p.trade_id = assigned = nextTradeId(event.value_date);
-  else if (p.trade_id && targets.length === 1 && tradeIds[0] && tradeIds[0] !== p.trade_id) errors.push(`trade_id ${p.trade_id} doesn't match ${targets[0].id} (${tradeIds[0]})`);
+  else if (p.trade_id && targets.length === 1 && tradeIds[0] && tradeIds[0] !== p.trade_id && !(event.event_type === EV.C3 && p.parent_trade_id === tradeIds[0]))
+    errors.push(`trade_id ${p.trade_id} doesn't match ${targets[0].id} (${tradeIds[0]})`);
+
+  // A later fill: a C3 on deposits an earlier C3 has already part-converted (a partial fill
+  // completed later). It can't reuse the trade's Document Nos. (C3, A1, B1, C4, payouts), and a
+  // letter suffix would clash with step codes (A2B, A3B) or pass BC's 20 characters (A4A5), so
+  // the fill gets a trade ID of its own: the next serial, with parent_trade_id pointing back
+  // and fill_seq counting the fills. Its A1 / B1 / C4 and payouts then match on that ID.
+  if (event.event_type === EV.C3 && !errors.length) {
+    const earlier = live.filter((j) => j.event_type === EV.C3 && (j.funding?.sources || []).some((s) => sources.includes(s)) && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
+    if (earlier.length) {
+      const first = earlier[earlier.length - 1]; // journals are newest first
+      const parentId = first.payload?.parent_trade_id || first.payload?.trade_id || null;
+      const taken = new Set([parentId, ...earlier.map((j) => j.payload?.trade_id)].filter(Boolean));
+      if (!p.trade_id || taken.has(p.trade_id)) p.trade_id = assigned = nextTradeId(event.value_date);
+      if (parentId) p.parent_trade_id = parentId;
+      p.fill_seq = earlier.length + 1;
+      warnings.push(`Fill ${p.fill_seq} of trade ${parentId || first.id}: posts as trade ${p.trade_id}${assigned ? " (new trade ID for this fill)" : ""}`);
+    } else {
+      delete p.parent_trade_id;
+      delete p.fill_seq;
+    }
+  }
 
   // prefunded follows the source (C3, C4); A1 / B1 don't exist on a pre-funded trade (P2 did that)
   if (event.event_type === EV.C3 || event.event_type === "otc.margin_remitted") {
@@ -518,7 +556,6 @@ function resolveFunding(event, excludeId) {
   // A batch C3 over several trades: one leg per client trade, so client money and revenue post
   // by client (rules.js C3). Locks give each leg's principal, fee and USD owed.
   let lotBooks = {};
-  const warnings = [];
   if (event.event_type === EV.C3 && !errors.length) {
     const groups = new Map();
     for (const t of targets) {
@@ -896,6 +933,7 @@ export function resubmit(id, body, actor) {
     bc: null,
   });
   if (built.assignedTradeId) j.history.push({ at, ...assignedNote(built) });
+  if (!failed) noteTradeId(j.payload?.trade_id);
   if (built.funding) j.history.push({ at, action: "linked", by: "engine", note: fundingNote(built.funding) });
   j.history.push({ at, action: failed ? "resubmit_failed" : "resubmitted", by: actor, note: failed ? built.errors[0] : "Corrected and re-staged" });
   store.save();
