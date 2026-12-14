@@ -1,0 +1,229 @@
+// Set-up entities used by `npm run bc:setup`. The standard v2.0 accounts, dimensions and
+// dimensionValues entities are read-only, so the extension exposes insertable versions.
+
+page 50103 "Stabyl G/L Account API"
+{
+    PageType = API;
+    APIPublisher = 'stabyl';
+    APIGroup = 'posting';
+    APIVersion = 'v1.0';
+    EntityName = 'glAccount';
+    EntitySetName = 'glAccounts';
+    EntityCaption = 'G/L Account';
+    EntitySetCaption = 'G/L Accounts';
+    SourceTable = "G/L Account";
+    ODataKeyFields = SystemId;
+    DelayedInsert = true;
+    Extensible = false;
+
+    layout
+    {
+        area(Content)
+        {
+            repeater(Accounts)
+            {
+                field(id; Rec.SystemId) { Caption = 'Id'; Editable = false; }
+                field(number; Rec."No.") { Caption = 'No.'; }
+                field(name; Rec.Name) { Caption = 'Name'; }
+                field(incomeBalance; IncomeBalance) { Caption = 'Income/Balance (balanceSheet | incomeStatement)'; }
+                // Order matters: Account Type is validated before Totaling (Totaling needs a total type)
+                field(accountType; Rec."Account Type") { Caption = 'Account Type (Posting | Total | ...)'; }
+                field(totaling; Rec.Totaling) { Caption = 'Totaling'; }
+                field(indentation; Rec.Indentation) { Caption = 'Indentation'; }
+                field(directPosting; Rec."Direct Posting") { Caption = 'Direct Posting'; }
+                field(blocked; Rec.Blocked) { Caption = 'Blocked'; }
+                // Read by bc:check: Stabyl revalues these accounts itself (fx.revaluation), so BC's
+                // Exch. Rate Adjustment must not. bc:setup --fix-reval turns the flag off.
+                field(sourceCurrencyPosting; Rec."Source Currency Posting") { Caption = 'Source Currency Posting'; Editable = false; }
+                field(sourceCurrencyCode; Rec."Source Currency Code") { Caption = 'Source Currency Code'; Editable = false; }
+                field(sourceCurrencyRevaluation; Rec."Source Currency Revaluation") { Caption = 'Source Currency Revaluation'; }
+                field(unrealizedRevaluation; Rec."Unrealized Revaluation") { Caption = 'Unrealized Revaluation'; Editable = false; }
+            }
+        }
+    }
+
+    var
+        IncomeBalance: Text[30];
+
+    trigger OnAfterGetRecord()
+    begin
+        if Rec."Income/Balance" = Rec."Income/Balance"::"Income Statement" then
+            IncomeBalance := 'incomeStatement'
+        else
+            IncomeBalance := 'balanceSheet';
+    end;
+
+    trigger OnInsertRecord(BelowxRec: Boolean): Boolean
+    begin
+        // Account Type defaults to Posting; Total accounts send accountType + totaling
+        if IncomeBalance = 'incomeStatement' then
+            Rec.Validate("Income/Balance", Rec."Income/Balance"::"Income Statement")
+        else
+            Rec.Validate("Income/Balance", Rec."Income/Balance"::"Balance Sheet");
+        Rec.Insert(true);
+        exit(false);
+    end;
+}
+
+page 50104 "Stabyl Dimension API"
+{
+    PageType = API;
+    APIPublisher = 'stabyl';
+    APIGroup = 'posting';
+    APIVersion = 'v1.0';
+    EntityName = 'dimension';
+    EntitySetName = 'dimensions';
+    EntityCaption = 'Dimension';
+    EntitySetCaption = 'Dimensions';
+    SourceTable = Dimension;
+    ODataKeyFields = SystemId;
+    DelayedInsert = true;
+    Extensible = false;
+
+    layout
+    {
+        area(Content)
+        {
+            repeater(Dimensions)
+            {
+                field(id; Rec.SystemId) { Caption = 'Id'; Editable = false; }
+                field(code; Rec.Code) { Caption = 'Code'; }
+                field(name; Rec.Name) { Caption = 'Name'; }
+            }
+        }
+    }
+}
+
+page 50105 "Stabyl Dimension Value API"
+{
+    PageType = API;
+    APIPublisher = 'stabyl';
+    APIGroup = 'posting';
+    APIVersion = 'v1.0';
+    EntityName = 'dimensionValue';
+    EntitySetName = 'dimensionValues';
+    EntityCaption = 'Dimension Value';
+    EntitySetCaption = 'Dimension Values';
+    SourceTable = "Dimension Value";
+    ODataKeyFields = SystemId;
+    DelayedInsert = true;
+    Extensible = false;
+
+    layout
+    {
+        area(Content)
+        {
+            repeater(Values)
+            {
+                field(id; Rec.SystemId) { Caption = 'Id'; Editable = false; }
+                field(dimensionCode; Rec."Dimension Code") { Caption = 'Dimension Code'; }
+                field(code; Rec.Code) { Caption = 'Code'; }
+                field(name; Rec.Name) { Caption = 'Name'; }
+            }
+        }
+    }
+}
+
+page 50106 "Stabyl Currency API"
+{
+    PageType = API;
+    APIPublisher = 'stabyl';
+    APIGroup = 'posting';
+    APIVersion = 'v1.0';
+    EntityName = 'currency';
+    EntitySetName = 'currencies';
+    EntityCaption = 'Currency';
+    EntitySetCaption = 'Currencies';
+    SourceTable = Currency;
+    ODataKeyFields = SystemId;
+    DelayedInsert = true;
+    Extensible = false;
+
+    layout
+    {
+        area(Content)
+        {
+            repeater(Currencies)
+            {
+                field(id; Rec.SystemId) { Caption = 'Id'; Editable = false; }
+                field(code; Rec.Code) { Caption = 'Code'; }
+                field(description; Rec.Description) { Caption = 'Description'; }
+                field(realizedGainsAccount; Rec."Realized Gains Acc.") { Caption = 'Realized Gains Acc.'; }
+                field(realizedLossesAccount; Rec."Realized Losses Acc.") { Caption = 'Realized Losses Acc.'; }
+                field(unrealizedGainsAccount; Rec."Unrealized Gains Acc.") { Caption = 'Unrealized Gains Acc.'; }
+                field(unrealizedLossesAccount; Rec."Unrealized Losses Acc.") { Caption = 'Unrealized Losses Acc.'; }
+            }
+        }
+    }
+}
+
+page 50107 "Stabyl Exchange Rate API"
+{
+    PageType = API;
+    APIPublisher = 'stabyl';
+    APIGroup = 'posting';
+    APIVersion = 'v1.0';
+    EntityName = 'exchangeRate';
+    EntitySetName = 'exchangeRates';
+    EntityCaption = 'Currency Exchange Rate';
+    EntitySetCaption = 'Currency Exchange Rates';
+    SourceTable = "Currency Exchange Rate";
+    ODataKeyFields = SystemId;
+    DelayedInsert = true;
+    Extensible = false;
+
+    layout
+    {
+        area(Content)
+        {
+            repeater(Rates)
+            {
+                field(id; Rec.SystemId) { Caption = 'Id'; Editable = false; }
+                field(currencyCode; Rec."Currency Code") { Caption = 'Currency Code'; }
+                field(startingDate; Rec."Starting Date") { Caption = 'Starting Date'; }
+                field(exchangeRateAmount; Rec."Exchange Rate Amount") { Caption = 'Exchange Rate Amount (units of currency)'; }
+                field(relationalExchangeRateAmount; Rec."Relational Exch. Rate Amount") { Caption = 'Relational Exch. Rate Amount (units of LCY)'; }
+            }
+        }
+    }
+
+    trigger OnInsertRecord(BelowxRec: Boolean): Boolean
+    begin
+        Rec."Adjustment Exch. Rate Amount" := Rec."Exchange Rate Amount";
+        Rec."Relational Adjmt Exch Rate Amt" := Rec."Relational Exch. Rate Amount";
+        exit(true);
+    end;
+}
+
+page 50108 "Stabyl G/L Setup API"
+{
+    PageType = API;
+    APIPublisher = 'stabyl';
+    APIGroup = 'posting';
+    APIVersion = 'v1.0';
+    EntityName = 'generalLedgerSetup';
+    EntitySetName = 'generalLedgerSetups';
+    EntityCaption = 'General Ledger Setup';
+    EntitySetCaption = 'General Ledger Setups';
+    SourceTable = "General Ledger Setup";
+    ODataKeyFields = SystemId;
+    InsertAllowed = false;
+    DeleteAllowed = false;
+    Extensible = false;
+
+    layout
+    {
+        area(Content)
+        {
+            repeater(Setup)
+            {
+                field(id; Rec.SystemId) { Caption = 'Id'; Editable = false; }
+                field(lcyCode; Rec."LCY Code") { Caption = 'LCY Code'; }
+                field(allowPostingFrom; Rec."Allow Posting From") { Caption = 'Allow Posting From'; }
+                field(allowPostingTo; Rec."Allow Posting To") { Caption = 'Allow Posting To'; }
+                field(globalDimension1Code; Rec."Global Dimension 1 Code") { Caption = 'Global Dimension 1 Code'; Editable = false; }
+                field(globalDimension2Code; Rec."Global Dimension 2 Code") { Caption = 'Global Dimension 2 Code'; Editable = false; }
+            }
+        }
+    }
+}

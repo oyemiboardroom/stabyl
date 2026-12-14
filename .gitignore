@@ -1,0 +1,6 @@
+node_modules/
+dist/
+server/data/
+.env
+bc-extension/.alpackages/
+bc-extension/*.app

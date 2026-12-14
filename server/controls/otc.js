@@ -1,0 +1,430 @@
+// OTC daily controls and reconciliations (OTC guide §13). One function per control; each takes a
+// context from lib.context() and returns result(): { id, status, pass, rows, … }.
+// The outside side of a reconciliation comes from statements keyed in for the same date.
+import { accountByNo, IC } from "../domain.js";
+import { c3Economics } from "../rules.js";
+import { addBusinessDays, balance, linesOf, matchItems, missing, monthEnd, monthOf, near, num, openItems, previousMonth, r2, result, row, signed, statementFor } from "./lib.js";
+import { reconcile } from "./recon.js";
+
+const SP = "STABYL-PAY";
+const ST = "SETTYL";
+const isOtc = (l) => l.dims?.PRODUCT === "OTC";
+const C3 = "otc.conversion_executed";
+
+// One outside-source reconciliation: statement ± reconciling items = ledger. Fails on anything
+// unexplained (or no statement for the date); alerts when an item is overdue or stale.
+function recRow(cx, { rec, label, currency, ledger, statement, found, missingLabel, tol, ok = "Agreed", diff = "find the missing posting or raise a reconciling item", tickets, ...extra }) {
+  const rc = reconcile(cx, rec, { ledger, statement, tol });
+  // Ticket-level differences (payouts, LPs) count as explained when an open item has their reference
+  const refs = new Set(rc.items.map((i) => i.reference).filter(Boolean));
+  const loose = tickets ? [...tickets.different.map((t) => ({ ...t, kind: "different" })), ...tickets.ledger_only.map((t) => ({ ...t, kind: "ledger_only" })), ...tickets.statement_only.map((t) => ({ ...t, kind: "statement_only" }))].filter((t) => !refs.has(t.ref)) : [];
+  const suggested = loose.map((t) =>
+    t.kind === "ledger_only"
+      ? { rec, category: "TIMING", side: "ledger", amount: t.amount, reference: t.ref, reason: `${t.ref} in the ledger, not on the statement` }
+      : t.kind === "statement_only"
+        ? { rec, category: "NOT_POSTED", side: "statement", amount: t.amount, reference: t.ref, reason: `${t.ref} on the statement, not in the ledger` }
+        : { rec, category: "UNDER_INVESTIGATION", side: "ledger", amount: t.difference, reference: t.ref, reason: `${t.ref}: ledger ${t.ledger} vs statement ${t.statement}` },
+  );
+  const pass = rc.pass && !loose.length;
+  const explain =
+    statement == null
+      ? missing(missingLabel, found)
+      : !rc.pass
+        ? `Unexplained ${rc.unexplained}: ${diff}`
+        : loose.length
+          ? `Totals agree, but ${loose.length} ticket(s) differ: raise a reconciling item for each or correct them`
+          : rc.items.length
+            ? `Agreed after ${rc.items.length} reconciling item(s)${rc.late ? `; ${rc.late} overdue or open too long` : ""}`
+            : ok;
+  return row({ label, rec, currency, ledger: rc.ledger, external: statement, statement_id: found?.statement?.id || null, recon: rc, match: tickets || undefined, suggested_items: suggested, pass, status: pass && rc.alert ? "alert" : undefined, explain, ...extra });
+}
+
+// Executed trades (C3) by trade ID, for route, rail and client
+const tradesOf = (cx) => new Map(cx.posted.filter((j) => j.event_type === C3).map((j) => [j.payload?.trade_id || j.id, j]));
+// Who pays a route's USD out, and so whose pending-payout list it is on
+const payoutSource = (route, rail) => (route === "A" ? "BRIDGE" : route === "B-VIA" ? "IFX" : route === "B-INC" ? "MERCURY" : route === "B-DIRECT" ? rail || "LP" : "UNKNOWN");
+
+// 21020 open by trade: C3 credits it, payouts (A4–A5, B2, R2) debit it, R1 credits it again
+function openPayouts(cx) {
+  const trades = tradesOf(cx);
+  return openItems(linesOf(cx, SP, (l) => l.account_no === "21020"), {
+    opens: "credit",
+    keyOf: (l) => l.payload?.trade_id || l.journal_id,
+    extra: (l) => {
+      const t = trades.get(l.payload?.trade_id)?.payload || l.payload || {};
+      return { customer: l.dims?.CUSTOMER || t.client_id || null, client_name: t.client_name || null, route: t.route || l.dims?.ROUTE || null, rail: t.rail || l.dims?.RAIL || null };
+    },
+  }).map((i) => ({ ...i, source: payoutSource(i.route, i.rail) }));
+}
+
+// ── 1. Client funds ──────────────────────────────────────────────────────────────────────────
+export function clientFunds(cx, def) {
+  const tol = cx.settings.ngn_tolerance;
+  const held = balance(cx, ST, "10130", (l) => l.dims?.HOLDER === "CLIENT");
+  const owed = -balance(cx, SP, "21010");
+  const found = statementFor(cx, "PLATFORM_UNCONVERTED", "PLATFORM");
+  const kp = statementFor(cx, "KONGAPAY", "KONGAPAY", "10130");
+  const rows = [
+    recRow(cx, { rec: "KONGAPAY:10130", label: "Settyl 10130 vs KongaPay settlement account statement", account: "10130", currency: "NGN", ledger: balance(cx, ST, "10130", () => true, { opening: true }), statement: kp.statement ? r2(num(kp.statement.balance)) : null, found: kp, missingLabel: "KongaPay 10130", tol, external_label: "KongaPay", diff: "a deposit, payout or margin transfer not posted, or not on the statement" }),
+    row({
+      label: "Settyl 10130 (HOLDER = CLIENT) vs Stabyl Payments 21010",
+      currency: "NGN",
+      ledger: held,
+      external: owed,
+      external_label: "21010",
+      pass: near(held, owed, tol),
+      explain: near(held, owed, tol) ? "Equal" : held > owed ? "Stabyl margin or unsettled LP/desk legs still in Settyl's client account: post C4 / A1 / B1" : "Shortfall: client liability exceeds client naira held. Escalate the same day",
+    }),
+    recRow(cx, { rec: "PLATFORM_UNCONVERTED", label: "21010 vs platform unconverted deposits", currency: "NGN", ledger: owed, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: "platform unconverted deposits", tol, external_label: "Platform", ok: "Equal", diff: "a C2 or C3 posted on one side only" }),
+  ];
+  return result(def, cx, rows, { figures: { settyl_10130_client: held, stabyl_21010: owed, platform_unconverted: found.statement ? r2(num(found.statement.balance)) : null } });
+}
+
+// ── 2. Settyl own money ──────────────────────────────────────────────────────────────────────
+// 10131 explained by what may move it: facility drawdowns and repayments, pre-funded trades
+// (out in P2, back in P4), margin paid from own funds (C4 pre-funded) and the opening balance.
+const OWN_MONEY_SOURCES = {
+  "otc.facility_drawdown": "Facility drawdowns (P1)",
+  "otc.facility_repaid": "Facility repaid, with interest (P5)",
+  "otc.prefunded_funding": "Pre-funded trades paid out (P2)",
+  "otc.prefunded_released": "Settled pre-funded receivables in (P4)",
+  "otc.margin_remitted": "Margin remitted from own funds (C4, pre-funded)",
+  // KongaPay's payout fee is paid from own funds and recharged to Stabyl Payments on 13011
+  "otc.desk_funded": "KongaPay payout fees, desk payouts (A1)",
+  "otc.lp_funded": "KongaPay payout fees, LP payouts (B1)",
+  "otc.client_refund": "KongaPay payout fees, client refunds (C2R)",
+};
+export function settylOwnMoney(cx, def) {
+  const tol = cx.settings.ngn_tolerance;
+  const ls = linesOf(cx, ST, (l) => l.account_no === "10131");
+  const opening = r2(cx.state.openings?.[ST]?.["10131"] || 0);
+  const by = new Map(Object.keys(OWN_MONEY_SOURCES).map((k) => [k, 0]));
+  const other = [];
+  for (const l of ls) {
+    if (by.has(l.event_type)) by.set(l.event_type, by.get(l.event_type) + signed(l));
+    else other.push({ journal_id: l.journal_id, event_type: l.event_type, value_date: l.value_date, amount: r2(signed(l)) });
+  }
+  const total = balance(cx, ST, "10131", () => true, { opening: true });
+  const unexplained = r2(other.reduce((s, o) => s + o.amount, 0));
+  const clientTagged = ls.filter((l) => l.dims?.HOLDER !== "OWN");
+  // Borrowed money must never reach client funds: no journal may touch 25010/25020 and 10130 together
+  const borrowedInClient = cx.posted.filter((j) => {
+    const accts = new Set(j.documents.filter((d) => d.company === ST).flatMap((d) => d.lines.map((l) => l.account_no)));
+    return (accts.has("25010") || accts.has("25020")) && accts.has("10130");
+  });
+  const facility = -balance(cx, ST, "25010");
+  const breakdown = [{ label: "Opening balance", amount: opening }, ...[...by].map(([k, v]) => ({ label: OWN_MONEY_SOURCES[k], amount: r2(v) })), ...(other.length ? [{ label: "Other postings (unexplained)", amount: unexplained }] : [])];
+  const kp = statementFor(cx, "KONGAPAY", "KONGAPAY", "10131");
+  const rows = [
+    recRow(cx, { rec: "KONGAPAY:10131", label: "Settyl 10131 vs KongaPay manual settlement account statement", account: "10131", currency: "NGN", ledger: total, statement: kp.statement ? r2(num(kp.statement.balance)) : null, found: kp, missingLabel: "KongaPay 10131", tol, external_label: "KongaPay", diff: "a drawdown, repayment or pre-funding not posted, or not on the statement" }),
+    row({ label: "10131 explained by facility, pre-funded trades and own margin", currency: "NGN", ledger: total, external: r2(total - unexplained), external_label: "Explained", pass: Math.abs(unexplained) < tol, explain: Math.abs(unexplained) < tol ? "Explained in full" : `${other.length} posting(s) on 10131 from other events: explain or reverse them`, items: other }),
+    row({ label: "No borrowed money in 10130", currency: "NGN", pass: !borrowedInClient.length && !clientTagged.length, explain: borrowedInClient.length ? `Facility money posted straight to client funds in ${borrowedInClient.map((j) => j.id).join(", ")}: move it to 10131` : clientTagged.length ? `${clientTagged.length} line(s) on 10131 not tagged HOLDER = OWN` : "None", items: borrowedInClient.map((j) => ({ journal_id: j.id, event_type: j.event_type, value_date: j.value_date })) }),
+    row({ label: "10131 not overdrawn", currency: "NGN", ledger: total, pass: total > -tol, explain: total > -tol ? `Facility outstanding NGN ${r2(facility).toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "Own funds overdrawn: client money paid for Settyl's own costs. Top up from own funds" }),
+  ];
+  return result(def, cx, rows, { breakdown, figures: { balance_10131: total, facility_outstanding: facility } });
+}
+
+// ── 3. Intercompany ──────────────────────────────────────────────────────────────────────────
+export function intercompany(cx, def, { partialAlertMinutes = 15, now = Date.now() } = {}) {
+  const tol = cx.settings.ngn_tolerance;
+  const ngn = (l) => l.currency === "NGN";
+  // Settyl's position against Stabyl Payments (13011 Due From + 13012 Due To), and the mirror
+  const settyl = r2(balance(cx, ST, IC.DUE_FROM[SP], ngn) + balance(cx, ST, IC.DUE_TO[SP], ngn));
+  const spay = r2(balance(cx, SP, IC.DUE_FROM[ST], ngn) + balance(cx, SP, IC.DUE_TO[ST], ngn));
+  const partial = cx.state.journals
+    .filter((j) => j.status === "failed" && j.failure_stage === "bc_partial" && (!j.value_date || j.value_date <= cx.asOf))
+    .map((j) => {
+      const failedAt = [...(j.history || [])].reverse().find((h) => h.action === "bc_rejected")?.at || j.submitted_at;
+      const age = Math.round((now - new Date(failedAt).getTime()) / 60000);
+      return { journal_id: j.id, event_type: j.event_type, value_date: j.value_date, posted: (j.bc_partial_entries || []).filter((e) => e.gl_entry_from != null).map((e) => e.company), age_minutes: age, overdue: age >= partialAlertMinutes };
+    });
+  const rows = [
+    row({ label: "Settyl 13011/13012 vs Stabyl Payments 13013/13014 (MEM IC reconciliation)", currency: "NGN", ledger: settyl, external: -spay, external_label: "Stabyl Payments (sign reversed)", pass: near(settyl, -spay, tol), explain: near(settyl, -spay, tol) ? "Equal" : "The two sides disagree: find the intercompany journal posted on one side, or at a different amount" }),
+    row({ label: "Intercompany documents posted on one side only", pass: !partial.some((p) => p.overdue), status: partial.length && !partial.some((p) => p.overdue) ? "alert" : undefined, explain: partial.length ? "Fix the cause in BC, then post again: only the missing side is sent" : "None", items: partial }),
+  ];
+  return result(def, cx, rows, { figures: { settyl_position: settyl, stabyl_payments_position: spay } });
+}
+
+// ── 4. Payout liability ──────────────────────────────────────────────────────────────────────
+export function payoutLiability(cx, def) {
+  const tol = cx.settings.usd_tolerance;
+  const open = openPayouts(cx);
+  const total = -balance(cx, SP, "21020");
+  const sources = [...new Set([...open.map((i) => i.source), ...cx.statements.filter((s) => s.type === "PENDING_PAYOUTS" && s.as_of === cx.asOf).map((s) => s.source)])].sort();
+  const rows = sources.map((source) => {
+    const mine = open.filter((i) => i.source === source);
+    const ledger = r2(mine.reduce((s, i) => s + i.open, 0));
+    const found = statementFor(cx, "PENDING_PAYOUTS", source);
+    const tickets = found.statement?.items?.length || (found.statement && mine.length) ? matchItems(mine.map((i) => ({ ref: i.key, amount: i.open })), found.statement.items || [], tol) : null;
+    return recRow(cx, { rec: `PENDING_PAYOUTS:${source}`, label: `${source} pending payouts`, currency: "USD", ledger, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: `${source} pending-payout`, tol, external_label: source, ok: "Equal, ticket by ticket", diff: "a payout paid by the rail but not posted, or posted but not on its list", tickets, items: mine });
+  });
+  const sumOpen = r2(open.reduce((s, i) => s + i.open, 0));
+  rows.unshift(row({ label: "21020 total vs open items", currency: "USD", ledger: total, external: sumOpen, external_label: "Open items", pass: near(total, sumOpen, tol), explain: "21020 equals the sum of its open payouts" }));
+  return result(def, cx, rows, { figures: { balance_21020: total } });
+}
+
+// ── 5. LP ────────────────────────────────────────────────────────────────────────────────────
+// 11510 LP Receivable, 11520 (when set up) and 21510 LP Payable, by LP (RAIL), against each LP's
+// confirmation or statement. A positive balance is what the LP owes Stabyl Payments.
+export const LP_ACCOUNTS = ["11510", "11520", "21510"];
+export function lp(cx, def) {
+  const tol = cx.settings.usd_tolerance;
+  const accts = LP_ACCOUNTS.filter((a) => accountByNo(a));
+  const ls = linesOf(cx, SP, (l) => accts.includes(l.account_no));
+  const lps = [...new Set([...ls.map((l) => l.dims?.RAIL || "—"), ...cx.statements.filter((s) => s.type === "LP_STATEMENT" && s.as_of === cx.asOf).map((s) => s.source)])].sort();
+  const rows = lps.map((code) => {
+    const mine = ls.filter((l) => (l.dims?.RAIL || "—") === code);
+    const ledger = r2(mine.reduce((s, l) => s + signed(l), 0));
+    const byAccount = Object.fromEntries(accts.map((a) => [a, r2(mine.filter((l) => l.account_no === a).reduce((s, l) => s + signed(l), 0))]));
+    const tickets = openItems(mine.filter((l) => l.account_no === "11510"), { opens: "debit" }).map((i) => ({ ref: i.key, amount: i.open }));
+    const found = statementFor(cx, "LP_STATEMENT", code);
+    if (!found.statement && Math.abs(ledger) < tol && !tickets.length && !(cx.state.reconItems || []).some((i) => i.rec === `LP_STATEMENT:${code}` && !i.cleared_on))
+      return row({ label: `${code}`, currency: "USD", ledger, external: null, by_account: byAccount, items: tickets, status: "info", explain: "Nothing open with this LP" });
+    const match = found.statement && (found.statement.items?.length || tickets.length) ? matchItems(tickets, found.statement.items || [], tol) : null;
+    return recRow(cx, { rec: `LP_STATEMENT:${code}`, label: `${code}`, currency: "USD", ledger, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: `${code} confirmation`, tol, external_label: `${code} statement`, ok: "Matched by ticket", diff: "a funding (B1), confirmation (B2) or fee not posted, or not on the LP's statement", tickets: match, by_account: byAccount, items: tickets });
+  });
+  return result(def, cx, rows, { accounts: accts, note: accountByNo("11520") ? null : "11520 is not in the chart of accounts yet: only 11510 and 21510 are reconciled" });
+}
+
+// ── 6. Desk and wallets ──────────────────────────────────────────────────────────────────────
+export const WALLET_ACCOUNTS = [
+  { account: "10321", asset: "USDT" },
+  { account: "10322", asset: "USDC" },
+  { account: "10323", asset: "OUSD" },
+  { account: "10340", asset: "USD", name: "Gas token wallets (USD value)" },
+];
+export function deskAndWallets(cx, def) {
+  const rows = [];
+  const found = statementFor(cx, "DESK_LEDGER", "STABYLPRO");
+  rows.push(recRow(cx, { rec: "DESK_LEDGER", label: "10310 desk NGN vs Stabyl Pro desk ledger", account: "10310", currency: "NGN", ledger: balance(cx, SP, "10310", () => true, { opening: true }), statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: "Stabyl Pro desk ledger", tol: cx.settings.ngn_tolerance, external_label: "Desk ledger", ok: "Equal", diff: "a desk funding (A1) or purchase (A2) not posted" }));
+  for (const w of WALLET_ACCOUNTS) {
+    const ledger = balance(cx, SP, w.account, (l) => l.currency === w.asset || w.asset === "USD", { opening: true });
+    const client = balance(cx, SP, w.account, (l) => l.dims?.HOLDER === "CLIENT");
+    const stmts = cx.statements.filter((s) => s.type === "WALLET" && s.account === w.account && s.as_of === cx.asOf);
+    const older = cx.statements.filter((s) => s.type === "WALLET" && s.account === w.account && s.as_of < cx.asOf).sort((a, b) => b.as_of.localeCompare(a.as_of))[0];
+    rows.push(
+      recRow(cx, {
+        rec: `WALLET:${w.account}`,
+        label: `${w.account} ${w.name || `DFNS hot / treasury wallets – ${w.asset}`}`,
+        account: w.account,
+        currency: w.asset,
+        ledger,
+        statement: stmts.length ? r2(stmts.reduce((s, x) => s + num(x.balance), 0)) : null,
+        found: { statement: stmts[0] || null, latest: older },
+        missingLabel: `${w.account} on-chain`,
+        tol: w.asset === "USD" ? cx.settings.usd_tolerance : cx.settings.asset_tolerance,
+        external_label: "On-chain",
+        ok: "Equal by asset",
+        diff: "a transfer, swap or gas payment not posted",
+        by_holder: { CLIENT: client, OWN: r2(ledger - client) },
+        wallets: stmts.map((s) => ({ source: s.source, balance: num(s.balance), statement_id: s.id })),
+      }),
+    );
+  }
+  return result(def, cx, rows);
+}
+
+// ── 7. Bridge ────────────────────────────────────────────────────────────────────────────────
+export const bridgeFee = (usd, swift, payments, f) => r2((usd * f.ramp_bps) / 10000 + (swift ? (usd * f.swift_bps) / 10000 + f.swift_flat_usd * payments : 0));
+export function bridge(cx, def) {
+  const tol = cx.settings.usd_tolerance;
+  const ledger = balance(cx, SP, "10330", () => true, { opening: true });
+  const found = statementFor(cx, "BRIDGE_BALANCE", "BRIDGE");
+  const ext = found.statement ? r2(num(found.statement.balance)) : null;
+  const fees = [];
+  for (const j of cx.posted) {
+    const ls = j.documents.filter((d) => d.company === SP).flatMap((d) => d.lines).filter((l) => l.account_no === "50130" && isOtc(l));
+    if (!ls.length) continue;
+    const charged = r2(ls.reduce((s, l) => s + signed(l), 0));
+    if (j.event_type === "otc.bridge_payout") {
+      const p = j.payload || {};
+      const expected = bridgeFee(num(p.usd_amount), p.swift === true || p.swift === "true", num(p.payments, 1), cx.settings.bridge_fee);
+      fees.push({ journal_id: j.id, value_date: j.value_date, trade_id: p.trade_id || null, charged, expected, pass: near(charged, expected, tol) });
+    } else fees.push({ journal_id: j.id, value_date: j.value_date, trade_id: j.payload?.trade_id || null, event_type: j.event_type, charged, expected: null, pass: null, note: "Not a payout: check against the Bridge order form by hand" });
+  }
+  const off = fees.filter((f) => f.pass === false);
+  const rows = [
+    recRow(cx, { rec: "BRIDGE_BALANCE", label: "10330 Bridge balance vs Bridge statement", account: "10330", currency: "USD", ledger, statement: ext, found, missingLabel: "Bridge", tol, external_label: "Bridge", ok: "Equal", diff: "an off-ramp, payout or fee not posted" }),
+    row({ label: "50130 Bridge fees vs fee schedule", account: "50130", currency: "USD", ledger: r2(fees.reduce((s, f) => s + f.charged, 0)), external: fees.every((f) => f.expected != null) ? r2(fees.reduce((s, f) => s + f.expected, 0)) : null, external_label: "Schedule", pass: !off.length, explain: off.length ? `${off.length} payout(s) charged off schedule: raise with Bridge` : fees.length ? "Within the schedule" : "No Bridge fees posted", items: fees }),
+  ];
+  return result(def, cx, rows);
+}
+
+// ── 8. Margin remittance ─────────────────────────────────────────────────────────────────────
+export function marginRemittance(cx, def) {
+  const tol = cx.settings.ngn_tolerance;
+  const remitted = new Map();
+  for (const j of cx.posted.filter((x) => x.event_type === "otc.margin_remitted")) {
+    const k = j.payload?.trade_id || j.id;
+    remitted.set(k, r2((remitted.get(k) || 0) + num(j.payload?.amount_ngn)));
+  }
+  const trades = [...tradesOf(cx)].map(([tradeId, j]) => {
+    const margin = c3Economics(j.payload || {}).margin;
+    const paid = remitted.get(tradeId) || 0;
+    return { trade_id: tradeId, journal_id: j.id, value_date: j.value_date, route: j.payload?.route || null, client: j.payload?.client_name || j.payload?.client_id || null, prefunded: j.payload?.prefunded === true || j.payload?.prefunded === "true", margin, remitted: paid, outstanding: r2(margin - paid) };
+  });
+  const open = trades.filter((t) => Math.abs(t.outstanding) >= tol);
+  const day = trades.filter((t) => t.value_date === cx.asOf);
+  const dayMargin = r2(day.reduce((s, t) => s + t.margin, 0));
+  const dayRemitted = r2(cx.posted.filter((j) => j.event_type === "otc.margin_remitted" && j.value_date === cx.asOf).reduce((s, j) => s + num(j.payload?.amount_ngn), 0));
+  // What is left in Settyl's client account above what clients are owed
+  const surplus = r2(balance(cx, ST, "10130", (l) => l.dims?.HOLDER === "CLIENT") + balance(cx, SP, "21010"));
+  const rows = [
+    row({ label: `C4 remitted vs C3 margin on ${cx.asOf}`, currency: "NGN", ledger: dayRemitted, external: dayMargin, external_label: "C3 margin", pass: near(dayRemitted, dayMargin, tol), explain: near(dayRemitted, dayMargin, tol) ? (day.length ? "Equal" : "No trades executed on this date") : "Remit the day's margin (C4)" }),
+    row({ label: "Trades with margin not yet remitted", currency: "NGN", ledger: r2(open.reduce((s, t) => s + t.outstanding, 0)), pass: !open.length, explain: open.length ? `${open.length} trade(s): post C4 for each` : "None of Stabyl's margin left in Settyl", items: open }),
+  ];
+  return result(def, cx, rows, { trades, figures: { client_account_surplus: surplus } });
+}
+
+// ── 9. Facility ──────────────────────────────────────────────────────────────────────────────
+export function facility(cx, def) {
+  const tol = cx.settings.ngn_tolerance;
+  const principal = -balance(cx, ST, "25010", () => true, { opening: true });
+  const interest = -balance(cx, ST, "25020", () => true, { opening: true });
+  const found = statementFor(cx, "FACILITY", "KONGAPAY");
+  const s = found.statement;
+  const prefunded = new Set(cx.posted.filter((j) => j.event_type === "otc.prefunded_funding").map((j) => j.payload?.trade_id).filter(Boolean));
+  const receivable = openItems(linesOf(cx, SP, (l) => l.account_no === "11010"), { opens: "debit" }).map((i) => ({ ...i, prefunded: prefunded.has(i.key) }));
+  const stray = receivable.filter((i) => !i.prefunded);
+  const balance11010 = balance(cx, SP, "11010");
+  const rows = [
+    recRow(cx, { rec: "FACILITY:principal", label: "25010 principal vs KongaPay facility statement", account: "25010", currency: "NGN", ledger: principal, statement: s ? r2(num(s.balance)) : null, found, missingLabel: "KongaPay facility", tol, external_label: "KongaPay", ok: "Equal", diff: "a drawdown (P1) or repayment (P5) not posted" }),
+    recRow(cx, { rec: "FACILITY:interest", label: "25020 accrued interest vs KongaPay facility statement", account: "25020", currency: "NGN", ledger: interest, statement: s ? r2(num(s.interest)) : null, found, missingLabel: "KongaPay facility", tol, external_label: "KongaPay", ok: "Equal", diff: "daily interest (P6) or interest paid (P5) differs" }),
+    row({ label: "Pre-funded trades vs 11010 client trade receivable", account: "11010", currency: "NGN", ledger: balance11010, external: r2(receivable.filter((i) => i.prefunded).reduce((t, i) => t + i.open, 0)), external_label: "Open pre-funded trades", pass: !stray.length && near(balance11010, receivable.reduce((t, i) => t + i.open, 0), tol), explain: stray.length ? `${stray.length} item(s) on 11010 with no pre-funding (P2)` : receivable.length ? `${receivable.length} pre-funded trade(s) awaiting the client's naira (P3)` : "Nothing open", items: receivable }),
+  ];
+  return result(def, cx, rows);
+}
+
+// ── 10. Execution variance ───────────────────────────────────────────────────────────────────
+// USD volume per trade from C3's 21020 credit; variance is Stabyl Payments' LCY (USD) on 40190
+function c3Volume(cx, pred = () => true) {
+  return linesOf(cx, SP, (l) => l.account_no === "21020" && pred(l)).filter((l) => l.event_type === C3 && signed(l) < 0);
+}
+export function executionVariance(cx, def) {
+  const alertBps = cx.settings.execution_variance_alert_bps;
+  const groups = new Map();
+  const key = (l) => `${l.value_date}|${l.dims?.ROUTE || "—"}|${l.dims?.RAIL || "—"}`;
+  const g = (k) => groups.get(k) || groups.set(k, { variance_usd: 0, volume_usd: 0, trades: new Set() }).get(k);
+  for (const l of linesOf(cx, SP, (x) => x.account_no === "40190" && isOtc(x))) {
+    const x = g(key(l));
+    x.variance_usd += l.debit - l.credit; // unfavourable is a debit
+    x.trades.add(l.payload?.trade_id || l.journal_id);
+  }
+  for (const l of c3Volume(cx, isOtc)) g(key(l)).volume_usd += l.amount_fcy;
+  const rows = [...groups]
+    .map(([k, x]) => {
+      const [date, route, rail] = k.split("|");
+      const bps = x.volume_usd ? r2((x.variance_usd / x.volume_usd) * 10000) : null;
+      const alert = bps != null && bps > alertBps;
+      return row({ label: `${date} · ${route} · ${rail}`, date, route, rail, currency: "USD", ledger: r2(x.variance_usd), volume_usd: r2(x.volume_usd), bps, trades: x.trades.size, status: alert ? "alert" : "info", explain: alert ? `${bps} bps unfavourable, above the ${alertBps} bps threshold: review the fill with the ${rail === "STABYLPRO" ? "desk" : "LP"}` : bps == null ? "No volume" : `${bps} bps${bps < 0 ? " (favourable)" : ""}` });
+    })
+    .sort((a, b) => b.date.localeCompare(a.date) || a.label.localeCompare(b.label));
+  return result(def, cx, rows, { threshold_bps: alertBps });
+}
+
+// ── 11. Route margin ─────────────────────────────────────────────────────────────────────────
+// (40110 + 40120 − 40190 − 50110 to 50160) ÷ USD volume, month to date, by ROUTE (costs by RAIL)
+const COST_ACCOUNTS = ["50110", "50120", "50125", "50130", "50135", "50140", "50150", "50160"];
+export function routeMargin(cx, def) {
+  const from = `${monthOf(cx.asOf)}-01`;
+  const inPeriod = (l) => isOtc(l) && l.value_date >= from;
+  const routes = new Map();
+  const r = (route) => routes.get(route) || routes.set(route, { spread: 0, fee: 0, variance: 0, costs: 0, volume: 0, by_rail: {} }).get(route);
+  for (const l of linesOf(cx, SP, (x) => inPeriod(x) && ["40110", "40120", "40190", ...COST_ACCOUNTS].includes(x.account_no))) {
+    const x = r(l.dims?.ROUTE || "—");
+    const lcy = l.debit - l.credit;
+    if (l.account_no === "40110") x.spread -= lcy;
+    else if (l.account_no === "40120") x.fee -= lcy;
+    else if (l.account_no === "40190") x.variance += lcy;
+    else {
+      x.costs += lcy;
+      const rail = l.dims?.RAIL || "—";
+      x.by_rail[rail] = r2((x.by_rail[rail] || 0) + lcy);
+    }
+  }
+  for (const l of c3Volume(cx, inPeriod)) r(l.dims?.ROUTE || "—").volume += l.amount_fcy;
+  const targets = cx.settings.route_margin_target_bps || {};
+  const rows = [...routes]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([route, x]) => {
+      const margin = r2(x.spread + x.fee - x.variance - x.costs);
+      const bps = x.volume ? r2((margin / x.volume) * 10000) : null;
+      const target = targets[route] ?? null;
+      const below = target != null && bps != null && bps < target;
+      return row({
+        label: `Route ${route}`,
+        route,
+        currency: "USD",
+        ledger: margin,
+        volume_usd: r2(x.volume),
+        bps,
+        target_bps: target,
+        components: { spread_40110: r2(x.spread), fee_40120: r2(x.fee), variance_40190: r2(x.variance), costs_50110_50160: r2(x.costs), costs_by_rail: x.by_rail },
+        status: below ? "alert" : "info",
+        explain: bps == null ? "Costs with no volume this month" : target == null ? `${bps} bps month to date; no pricing-model target set for this route` : below ? `${bps} bps, below the ${target} bps target` : `${bps} bps, at or above the ${target} bps target`,
+      });
+    });
+  return result(def, cx, rows, { period_from: from, period_to: cx.asOf });
+}
+
+// ── 12. Fixed-cost allocation (monthly) ──────────────────────────────────────────────────────
+// For a month: Settyl's service fee (C5) and cost of funds (P7) posted with every line split by
+// ROUTE and CORRIDOR, and Stabyl, Inc.'s recharge to Stabyl Payments posted (Cr 13016).
+export function fixedCostAllocation(cx, def, { period } = {}) {
+  // Mid-month, the month to check is the last closed one
+  const p = period || (cx.asOf === monthEnd(monthOf(cx.asOf)) ? monthOf(cx.asOf) : previousMonth(monthOf(cx.asOf)));
+  const close = monthEnd(p);
+  const all = cx.state.journals.filter((j) => (j.payload?.period || String(j.value_date).slice(0, 7)) === p);
+  const rows = [];
+  for (const [code, step, acct] of [["otc.settlement_service_fee", "C5", "50150"], ["otc.cost_of_funds_recharge", "P7", "50160"]]) {
+    const js = all.filter((j) => j.event_type === code && j.status !== "rejected");
+    const posted = js.filter((j) => j.status === "posted");
+    const unallocated = posted.flatMap((j) => j.documents.filter((d) => d.company === SP).flatMap((d) => d.lines)).filter((l) => l.account_no === acct && (!l.dims?.ROUTE || !l.dims?.CORRIDOR));
+    const pending = js.filter((j) => j.status !== "posted");
+    rows.push(
+      row({
+        label: `${step} ${code === "otc.settlement_service_fee" ? "settlement service fee" : "cost-of-funds recharge"} for ${p}`,
+        account: acct,
+        currency: "NGN",
+        ledger: r2(posted.reduce((s, j) => s + num(j.payload?.amount_ngn ?? j.amount), 0)),
+        pass: !pending.length && !unallocated.length && (posted.length > 0 || step === "P7"),
+        explain: pending.length ? `${pending.map((j) => `${j.id} (${j.status})`).join(", ")}: post before the close` : unallocated.length ? `${unallocated.length} ${acct} line(s) without ROUTE and CORRIDOR` : posted.length ? "Posted and split by route and corridor" : step === "P7" ? "None: no pre-funding interest this month" : "Not posted: Settyl's fee for the month is missing",
+        items: js.map((j) => ({ journal_id: j.id, status: j.status, value_date: j.value_date })),
+      }),
+    );
+  }
+  const recharge = all.filter((j) => j.status === "posted" && !String(j.event_type).startsWith("otc.mercury") && j.documents.some((d) => d.company === SP && d.lines.some((l) => l.account_no === IC.DUE_TO["STABYL-INC"] && l.credit > 0)));
+  rows.push(row({ label: `Stabyl, Inc. recharge to Stabyl Payments for ${p}`, account: IC.DUE_TO["STABYL-INC"], pass: recharge.length > 0 && recharge.every((j) => j.value_date <= close), explain: recharge.length ? "Posted" : "Not posted: book Stabyl, Inc.'s Mercury fees and shared costs (Stabyl Payments Dr expense / Cr 13016) before the close", items: recharge.map((j) => ({ journal_id: j.id, value_date: j.value_date })) }));
+  return result(def, cx, rows, { period: p, close_date: close });
+}
+
+// ── 13. FX sanity ────────────────────────────────────────────────────────────────────────────
+export function fxSanity(cx, def) {
+  const tol = cx.settings.fx_sanity_tolerance_usd;
+  const rows = [];
+  for (const company of [SP, ST]) {
+    const ls = linesOf(cx, company, (l) => l.account_no === "79010" && isOtc(l));
+    const lcy = company === ST ? "NGN" : "USD";
+    const net = r2(ls.reduce((s, l) => s + l.debit - l.credit, 0));
+    const usd = lcy === "USD" ? net : r2(net / (cx.rates.NGN || 1));
+    const byCorridor = {};
+    for (const l of ls) byCorridor[l.dims?.CORRIDOR || "—"] = r2((byCorridor[l.dims?.CORRIDOR || "—"] || 0) + l.debit - l.credit);
+    rows.push(row({ label: `79010 (PRODUCT = OTC) · ${company}`, currency: lcy, ledger: net, usd, lines: ls.length, by_corridor: byCorridor, pass: Math.abs(usd) <= tol, explain: Math.abs(usd) <= tol ? `Close to zero (${net >= 0 ? "loss" : "gain"} ${Math.abs(net)} ${lcy})` : `Above USD ${tol}: check the deal and book rates on the largest lines` }));
+  }
+  return result(def, cx, rows, { tolerance_usd: tol });
+}
+
+// ── 14. Payout ageing ────────────────────────────────────────────────────────────────────────
+export function payoutAgeing(cx, def) {
+  const days = cx.settings.payout_ageing_business_days;
+  const all = openPayouts(cx).map((i) => ({ ...i, due_by: addBusinessDays(i.value_date, days) }));
+  const items = all.filter((i) => i.open > 0);
+  const overpaid = all.filter((i) => i.open < 0);
+  const late = items.filter((i) => cx.asOf > i.due_by);
+  const rows = [
+    row({ label: `21020 items older than T+${days}`, currency: "USD", ledger: r2(late.reduce((s, i) => s + i.open, 0)), pass: !late.length, explain: late.length ? `${late.length} payout(s) late: chase the rail, or post the payout or return (R1)` : items.length ? `${items.length} payout(s) open, all within T+${days}` : "Nothing open", items: late.length ? late : items }),
+  ];
+  if (overpaid.length)
+    rows.push(row({ label: "21020 paid out with no open liability", currency: "USD", ledger: r2(overpaid.reduce((s, i) => s + i.open, 0)), pass: false, explain: `${overpaid.length} payout(s) posted before, or above, the C3 that owes them: post the C3 or check the trade ID`, items: overpaid }));
+  return result(def, cx, rows);
+}

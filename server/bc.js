@@ -1,0 +1,209 @@
+// Microsoft Dynamics 365 Business Central adapter.
+// Builds the OData $batch request the Stabyl integration sends, then either
+//   - simulates posting locally (BC_MODE=simulated, the default), or
+//   - sends it to a real Business Central environment (BC_MODE=live, see docs/BC-SETUP.md).
+//
+// Why a custom API (api/stabyl/posting/v1.0, AL extension in bc-extension/)? The standard
+// v2.0 journalLines entity has no currency code or currency factor, and OTC lines must post
+// at the deal rate (OTC guide §12.3). The extension exposes Gen. Journal Line with
+// currencyCode + amountLCY (BC derives the currency factor) and deep-insert dimensions.
+import { companyById, COMPANY_DIM } from "./domain.js";
+import { bcConfig, customApiPath, serviceRoot } from "./bcConfig.js";
+import { BcError, bcCall, bcFetch, eq, errorMessage, filter, glEntriesFor, resolveBatchId, resolveCompanies } from "./bcClient.js";
+
+export const BATCH_BY_PRODUCT = { OTC: "OTC", PRO: "PRO", TREASURY: "TREASURY", CNGN: "CNGN", REBALANCING: "REBAL" };
+export const ALL_BATCHES = [...Object.values(BATCH_BY_PRODUCT), "MANUAL", "GENERAL"];
+
+export const batchFor = (journal) => (journal.event_type === "manual.journal" ? "MANUAL" : BATCH_BY_PRODUCT[journal.product] || "GENERAL");
+
+/**
+ * @param ctx.companyIds  Stabyl company id -> BC company GUID (live); falls back to domain.js ids
+ * @param ctx.batchIds    Stabyl company id -> journal batch GUID (live); falls back to a placeholder
+ */
+// The batch is all-or-nothing through the "Isolation: snapshot" header. BC rejects OData change
+// sets ("Multiple requests within the same change set are not supported"), so requests carry no
+// atomicityGroup; BC runs them in order, so each post action follows its lines.
+export function buildBcRequest(journal, settings, ctx = {}) {
+  const batch = batchFor(journal);
+  const template = bcConfig.journalTemplate;
+  const requests = [];
+  journal.documents.forEach((doc, di) => {
+    const company = companyById(doc.company);
+    const companyGuid = ctx.companyIds?.[doc.company] || company.bcCompanyId;
+    const base = `companies(${companyGuid})`;
+    for (const l of doc.lines) {
+      const sign = l.debit > 0 ? 1 : -1;
+      const body = {
+        journalTemplateName: template,
+        journalBatchName: batch,
+        lineNumber: l.line_no, // engine numbers lines 10000, 20000, ...
+        postingDate: journal.value_date,
+        documentNumber: doc.document_no,
+        // the source system's ID (KongaPay, Bridge, Codex…), so statements auto-match; Document No. carries the trade
+        externalDocumentNumber: String(journal.reference ?? journal.external_id ?? "").slice(0, 35),
+        accountType: "G/L Account",
+        accountNumber: l.account_no,
+        description: String(l.description || "").slice(0, 100),
+        currencyCode: l.currency === company.lcy ? "" : l.currency,
+        amount: sign * l.amount_fcy,
+        amountLCY: sign * (l.debit || l.credit),
+        // COMPANY is Global Dimension 1; set from the company so journals stored before it existed still carry it
+        dimensionSetLines: Object.entries({ [COMPANY_DIM]: company.dimCode, ...l.dims, [COMPANY_DIM]: company.dimCode }).map(([code, valueCode]) => ({ code, valueCode })),
+      };
+      if (bcConfig.sendIcPartner && l.ic_partner) body.icPartnerCode = l.ic_partner;
+      requests.push({ id: `${di + 1}.${l.line_no}`, method: "POST", url: `${base}/journalLines`, headers: { "Content-Type": "application/json" }, body });
+    }
+    const batchId = ctx.batchIds?.[doc.company] || `{${template}/${batch} batch id}`;
+    requests.push({
+      id: `${di + 1}.post`,
+      method: "POST",
+      url: `${base}/journalBatches(${batchId})/Microsoft.NAV.post`,
+      headers: { "Content-Type": "application/json" },
+      body: {},
+    });
+  });
+
+  return {
+    method: "POST",
+    url: `${serviceRoot().replace("{tenant}", settings.tenant)}/${customApiPath()}/$batch`,
+    headers: {
+      Authorization: "Bearer <Entra ID token: client-credentials, scope https://api.businesscentral.dynamics.com/.default>",
+      "Content-Type": "application/json",
+      Isolation: "snapshot",
+      "Data-Access-Intent": "ReadWrite",
+    },
+    body: { requests },
+  };
+}
+
+/** Simulate BC posting. Returns { ok, status, body, entries } */
+export function simulatePost(journal, state) {
+  const { allowPostingFrom, allowPostingTo } = state.settings;
+  if (journal.value_date < allowPostingFrom || journal.value_date > allowPostingTo) {
+    return {
+      ok: false,
+      status: 400,
+      body: {
+        error: {
+          code: "Application_DialogException",
+          message: `Posting Date ${journal.value_date} is not within your range of allowed posting dates (${allowPostingFrom} to ${allowPostingTo}). CorrelationId: ${cid()}.`,
+        },
+      },
+    };
+  }
+  const entries = journal.documents.map((doc) => {
+    const from = state.seq.gl[doc.company] + 1;
+    const to = from + doc.lines.length - 1;
+    state.seq.gl[doc.company] = to;
+    return { company: doc.company, document_no: doc.document_no, gl_entry_from: from, gl_entry_to: to };
+  });
+  const responses = [];
+  journal.documents.forEach((doc, di) => {
+    doc.lines.forEach((l) => responses.push({ id: `${di + 1}.${l.line_no}`, status: 201 }));
+    responses.push({ id: `${di + 1}.post`, status: 204 });
+  });
+  return { ok: true, status: 200, body: { responses }, entries };
+}
+
+const entryRange = (company, documentNo, rows) => {
+  const nos = rows.map((r) => r.entryNumber);
+  return { company, document_no: documentNo, gl_entry_from: Math.min(...nos), gl_entry_to: Math.max(...nos) };
+};
+
+/**
+ * Post a journal to a real Business Central environment.
+ * Returns { ok, status, body, entries, request }. Throws BcError only for set-up problems
+ * (no token, company or batch not found) before anything is written.
+ */
+export async function livePost(journal, settings) {
+  const companyIds = await resolveCompanies();
+
+  // Idempotency: if BC already holds G/L entries for these document numbers (e.g. an earlier
+  // attempt timed out after BC committed), don't post again.
+  const existing = await Promise.all(journal.documents.map((d) => glEntriesFor(companyIds[d.company], d.document_no)));
+  const todo = journal.documents.filter((_, i) => !existing[i].length);
+  if (!todo.length) {
+    const entries = journal.documents.map((d, i) => entryRange(d.company, d.document_no, existing[i]));
+    return { ok: true, status: 200, body: { note: "Already posted in Business Central; no request sent" }, entries, request: null };
+  }
+
+  const batch = batchFor(journal);
+  const batchIds = {};
+  for (const d of todo) batchIds[d.company] ??= await resolveBatchId(companyIds[d.company], batch);
+
+  // A BC transaction can't span companies ("Could not open the company ... another company was
+  // already open"), so each company's document goes as its own all-or-nothing $batch. If a later
+  // company fails, the journal keeps its document numbers and posting again sends only the
+  // documents BC doesn't hold yet (checked above).
+  const request = { ...buildBcRequest(journal, settings, { companyIds, batchIds }), note: "Sent as one $batch per company: BC transactions can't span companies" };
+  const responses = [];
+  const sent = [];
+  for (const doc of todo) {
+    const part = buildBcRequest({ ...journal, documents: [doc] }, settings, { companyIds, batchIds });
+    await clearLeftoverLines(companyIds[doc.company], batch, doc.document_no);
+    const res = await bcFetch(`${customApiPath()}/$batch`, {
+      method: "POST",
+      body: part.body,
+      headers: { Isolation: "snapshot", "Data-Access-Intent": "ReadWrite" },
+      retryOn: [429], // never resend a posting batch BC may already have run
+    });
+    const inner = res.data?.responses || [];
+    responses.push({ company: doc.company, document_no: doc.document_no, status: res.status, responses: inner });
+    const failedInner = inner.find((r) => r.status >= 300);
+    if (!res.ok || failedInner || inner.length !== part.body.requests.length) {
+      const errBody = failedInner?.body || res.data;
+      const done = [...journal.documents.filter((_, i) => existing[i].length), ...sent];
+      const partial = done.length > 0;
+      const message = errorMessage(errBody);
+      return {
+        ok: false,
+        status: failedInner?.status || res.status,
+        body: {
+          error: {
+            code: partial ? "Stabyl_PartiallyPosted" : errBody?.error?.code || "BusinessCentral_Error",
+            message: partial
+              ? `${doc.company} ${doc.document_no} failed: ${message} Already in BC: ${done.map((d) => `${d.company} ${d.document_no}`).join(", ")}. Fix the cause in BC, then post again: only the missing document is sent.`
+              : message,
+          },
+          responses,
+        },
+        entries: await entriesFor(journal, companyIds),
+        request,
+      };
+    }
+    sent.push(doc);
+  }
+
+  return { ok: true, status: 200, body: { responses }, entries: await entriesFor(journal, companyIds), request };
+}
+
+// The batch must be empty before posting: the post action posts every line in it. A failed earlier
+// attempt can leave unposted lines (BC doesn't always roll a failed $batch back): lines for this
+// document (the G/L check above showed it isn't posted) and blank stubs (no account, zero amount)
+// are removed. Any other line belongs to something else, so posting stops before writing anything.
+async function clearLeftoverLines(companyGuid, batchName, documentNo) {
+  const base = `${customApiPath()}/companies(${companyGuid})`;
+  const { value = [] } = await bcCall(`${base}/journalLines?${filter(eq("journalBatchName", batchName))}&$select=id,documentNumber,lineNumber,accountNumber,amount`);
+  const stale = (l) => l.documentNumber === documentNo || (!l.accountNumber && !Number(l.amount));
+  const foreign = value.filter((l) => !stale(l));
+  if (foreign.length) {
+    throw new BcError(
+      `Journal batch ${batchName} already holds unposted lines (${foreign.map((l) => `${l.documentNumber} line ${l.lineNumber}`).join(", ")}). Posting would post them too: post or delete them in Business Central first.`,
+    );
+  }
+  for (const l of value) await bcCall(`${base}/journalLines(${l.id})`, { method: "DELETE", headers: { "If-Match": "*" } });
+}
+
+async function entriesFor(journal, companyIds) {
+  const posted = await Promise.all(journal.documents.map((d) => glEntriesFor(companyIds[d.company], d.document_no)));
+  return journal.documents.map((d, i) =>
+    posted[i].length ? entryRange(d.company, d.document_no, posted[i]) : { company: d.company, document_no: d.document_no, gl_entry_from: null, gl_entry_to: null },
+  );
+}
+
+function cid() {
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}

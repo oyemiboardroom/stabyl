@@ -1,0 +1,136 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 42 30% 97%;
+    --foreground: 200 18% 11%;
+    --card: 40 40% 99.5%;
+    --card-foreground: 200 18% 11%;
+    --popover: 40 40% 99.5%;
+    --popover-foreground: 200 18% 11%;
+    --primary: 158 52% 21%;
+    --primary-foreground: 40 40% 98%;
+    --secondary: 40 20% 93%;
+    --secondary-foreground: 200 18% 15%;
+    --muted: 40 20% 93%;
+    --muted-foreground: 200 8% 43%;
+    --accent: 40 26% 91%;
+    --accent-foreground: 200 18% 15%;
+    --destructive: 2 62% 43%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 40 13% 86%;
+    --input: 40 13% 83%;
+    --ring: 158 45% 28%;
+    --chart-1: 158 45% 28%;
+    --chart-2: 38 62% 52%;
+    --chart-3: 205 35% 38%;
+    --chart-4: 12 52% 55%;
+    --chart-5: 168 24% 55%;
+    --radius: 0.35rem;
+    --font-display: "Instrument Serif", ui-serif, Georgia, serif;
+    --font-heading: "Inter Tight", ui-sans-serif, system-ui, sans-serif;
+    --font-body: "Inter Tight", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sidebar-background: 42 26% 95%;
+    --sidebar-foreground: 200 12% 30%;
+    --sidebar-primary: 158 52% 21%;
+    --sidebar-primary-foreground: 40 40% 98%;
+    --sidebar-accent: 40 24% 90%;
+    --sidebar-accent-foreground: 200 18% 12%;
+    --sidebar-border: 40 13% 86%;
+    --sidebar-ring: 158 45% 28%;
+  }
+
+  .dark {
+    --background: 200 18% 8%;
+    --foreground: 40 30% 95%;
+    --card: 200 16% 11%;
+    --card-foreground: 40 30% 95%;
+    --popover: 200 18% 10%;
+    --popover-foreground: 40 30% 96%;
+    --primary: 156 38% 62%;
+    --primary-foreground: 200 20% 10%;
+    --secondary: 200 12% 18%;
+    --secondary-foreground: 40 30% 94%;
+    --muted: 200 12% 18%;
+    --muted-foreground: 200 8% 62%;
+    --accent: 200 12% 20%;
+    --accent-foreground: 40 30% 94%;
+    --destructive: 2 55% 48%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 200 10% 22%;
+    --input: 200 10% 24%;
+    --ring: 156 38% 62%;
+    --sidebar-background: 200 18% 10%;
+    --sidebar-foreground: 40 12% 82%;
+    --sidebar-primary: 156 38% 62%;
+    --sidebar-primary-foreground: 200 20% 10%;
+    --sidebar-accent: 200 12% 18%;
+    --sidebar-accent-foreground: 40 30% 94%;
+    --sidebar-border: 200 10% 20%;
+    --sidebar-ring: 156 38% 62%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply bg-background text-foreground font-body;
+    font-feature-settings: "ss01" 1, "cv05" 1;
+  }
+
+  ::selection {
+    background: hsl(var(--primary) / 0.16);
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  .eyebrow {
+    @apply font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground;
+  }
+}
+@layer utilities {
+  .tone-ok {
+    @apply border-[hsl(158_45%_28%/0.22)] bg-[hsl(158_45%_28%/0.08)] text-[hsl(158_52%_21%)];
+  }
+  .tone-warn {
+    @apply border-[hsl(38_62%_52%/0.32)] bg-[hsl(38_62%_52%/0.12)] text-[hsl(32_60%_30%)];
+  }
+  .tone-bad {
+    @apply border-[hsl(2_62%_43%/0.24)] bg-[hsl(2_62%_43%/0.10)] text-[hsl(2_62%_38%)];
+  }
+  .tone-info {
+    @apply border-[hsl(205_35%_38%/0.22)] bg-[hsl(205_35%_38%/0.08)] text-[hsl(205_38%_32%)];
+  }
+  .field {
+    @apply h-9 rounded-sm border border-input bg-card px-2.5 text-[12.5px] outline-none transition-colors focus:border-primary;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-sm border px-3 py-1.5 text-[12px] font-medium tracking-tight transition-colors disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-primary {
+    @apply border-primary bg-primary text-primary-foreground hover:bg-primary/90;
+  }
+  .btn-ghost {
+    @apply border-border bg-card text-foreground hover:bg-secondary;
+  }
+  .btn-danger {
+    @apply border-destructive/30 bg-card text-destructive hover:bg-destructive/10;
+  }
+  .th {
+    @apply px-4 py-2.5 font-mono text-[10px] font-normal uppercase tracking-[0.16em] text-muted-foreground;
+  }
+}

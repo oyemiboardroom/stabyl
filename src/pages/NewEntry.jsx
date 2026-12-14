@@ -1,0 +1,854 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { AlertTriangle, CheckCircle2, Send, Braces, ListChecks } from "lucide-react";
+import { api, API_KEY } from "@/lib/api";
+import { useMeta } from "@/lib/meta";
+import { notify } from "@/lib/toast";
+import { PRODUCTS, PRODUCT_LABELS } from "@/lib/products";
+import GlLinesTable from "@/components/GlLinesTable";
+import LinesEditor from "@/components/LinesEditor";
+import JsonBlock from "@/components/JsonBlock";
+import { Panel, PageHeader, Tabs, Loading } from "@/components/Panel";
+import { formatMoney } from "@/lib/format";
+
+const ASSETS = ["NGN", "USD", "USDT", "USDC", "OUSD", "CNGN"];
+const ENUMS = {
+  route: ["A", "B-DIRECT", "B-VIA", "B-INC"],
+  corridor: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"],
+  asset: ASSETS,
+  from_asset: ASSETS,
+  to_asset: ASSETS,
+  sent_asset: ASSETS,
+  received_asset: ASSETS,
+  presentation: ["GROSS", "NET"],
+  counterparty: ["EXTERNAL", "DESK", "ATRIUM", "LP"],
+  trigger: ["WITHDRAWAL", "TOPUP", "MIX"],
+  rail: ["BRIDGE", "OPENFX", "LEMFI", "CODEX", "CIRCLE", "IFX", "STABYLPRO", "LP01", "LP02", "AUGUSTUS"],
+  lp_code: ["LP01", "LP02", "LP03"],
+  reason: ["CANCELLED", "UNFILLED", "EXCESS"],
+  payee: ["BENEFICIARY", "CLIENT"],
+};
+// Today's date in the user's time zone (toISOString would give UTC's date)
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+// Steps that settle a trade's naira link to the step that funded it (server: LINKS in service.js)
+const LINKED = {
+  "otc.conversion_executed": { multi: true, label: "C2 / P2", hint: "the client deposit(s) or pre-funding this trade converts; pick several for a batch" },
+  // fromC3: fields the server takes from the linked C3 (service.js FROM_C3); shown, not typed
+  "otc.desk_funded": { label: "C3", hint: "the conversion whose naira funds the desk", fromC3: ["amount_ngn", "rate", "route", "corridor"], formula: "amount = the C3's NGN paid (USD owed × actual rate), at the actual rate" },
+  "otc.lp_funded": { label: "C3", hint: "the conversion whose naira pays the LP", fromC3: ["amount_ngn", "rate", "route", "corridor", "lp_code"], formula: "amount = the C3's NGN paid (USD owed × actual rate), at the actual rate; lp_code = the C3's rail" },
+  "otc.margin_remitted": { label: "C3", hint: "the conversion whose margin is remitted", fromC3: ["amount_ngn", "corridor"], formula: "amount = the C3's margin (principal + fee − NGN paid)" },
+  "otc.prefunded_client_paid": { label: "P2", hint: "the pre-funding this client payment settles" },
+  "otc.client_refund": { label: "C2", hint: "the client deposit whose open naira is refunded" },
+};
+const LINK_FIELDS = ["funding_journal_id", "funding_journal_ids"];
+const linkedIds = (p) => [...(Array.isArray(p?.funding_journal_ids) ? p.funding_journal_ids : []), ...(p?.funding_journal_id ? [p.funding_journal_id] : [])];
+const newExternalId = () => `DEMO-${Date.now().toString(36).toUpperCase()}`;
+
+export default function NewEntry() {
+  const search = useSearch({ strict: false });
+  const navigate = useNavigate();
+  const meta = useMeta();
+  const [rules, setRules] = useState(null);
+  const [mode, setMode] = useState("event");
+  const [product, setProduct] = useState("OTC");
+  const [code, setCode] = useState(search.rule || "otc.conversion_executed");
+  const [externalId, setExternalId] = useState(newExternalId);
+  const [valueDate, setValueDate] = useState(today);
+  const [payload, setPayload] = useState({});
+  const [jsonMode, setJsonMode] = useState(false);
+  const [jsonText, setJsonText] = useState("{}");
+  const [jsonError, setJsonError] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(null); // journal being corrected
+
+  // manual journal state
+  const [mjCompany, setMjCompany] = useState("STABYL-PAY");
+  const [mjProduct, setMjProduct] = useState("OTC");
+  const [mjNarration, setMjNarration] = useState("");
+  const [mjDims, setMjDims] = useState({ CORRIDOR: "NGN-USD", ROUTE: "A", RAIL: "BRIDGE", HOLDER: "", ASSET: "" });
+  const [mjLines, setMjLines] = useState([
+    { account_no: "", account_name: "", description: "", debit: 0, credit: 0 },
+    { account_no: "", account_name: "", description: "", debit: 0, credit: 0 },
+  ]);
+
+  useEffect(() => {
+    api("/rules").then(setRules);
+  }, []);
+
+  // Load a journal for correction
+  useEffect(() => {
+    if (!search.from) return;
+    api(`/journals/${search.from}`).then((j) => {
+      setEditing(j);
+      setExternalId(j.reference ?? j.external_id);
+      setValueDate(j.value_date);
+      if (j.event_type === "manual.journal") {
+        setMode("manual");
+        setMjCompany(j.payload.company);
+        setMjProduct(j.payload.product || "OTC");
+        setMjNarration(j.payload.narration || "");
+        setMjDims({ CORRIDOR: "", ROUTE: "", RAIL: "", HOLDER: "", ASSET: "", ...(j.payload.lines?.[0]?.dims || {}) });
+        setMjLines((j.payload.lines || []).map((l) => ({ account_no: l.account_no, account_name: "", description: l.description, debit: l.debit, credit: l.credit })));
+      } else {
+        setMode("event");
+        setCode(j.event_type);
+        setProduct(j.product);
+        setPayload(j.payload);
+        setJsonText(JSON.stringify(j.payload, null, 2));
+      }
+    });
+  }, [search.from]);
+
+  const rule = rules?.find((r) => r.code === code);
+
+  // When the rule changes (not while correcting), load its sample payload
+  useEffect(() => {
+    if (!rule) return;
+    if (rule.product) setProduct(rule.product);
+    if (editing) return;
+    // Never start from the sample's trade ID: a new trade gets one assigned, a linked step
+    // inherits its link's, and other per-trade steps pick an existing trade
+    const sample = { ...rule.sample };
+    for (const k of LINKED[rule.code]?.fromC3 || []) delete sample[k];
+    if (rule.trade_step) {
+      if (LINKED[rule.code]) delete sample.trade_id;
+      else sample.trade_id = "";
+    }
+    setPayload(sample);
+    setJsonText(JSON.stringify(sample, null, 2));
+  }, [rule?.code]);
+
+  const companyAccounts = useMemo(
+    () => (meta?.accounts || []).filter((a) => a.companies.includes(mjCompany) && a.type === "Posting").map((a) => ({ account_no: a.no, name: a.name, currency: a.currency })),
+    [meta, mjCompany],
+  );
+  const lcy = meta?.companies.find((c) => c.id === mjCompany)?.lcy || "USD";
+
+  const manualPayload = useMemo(() => {
+    const dims = Object.fromEntries(Object.entries(mjDims).filter(([, v]) => v));
+    return {
+      company: mjCompany,
+      product: mjProduct,
+      narration: mjNarration,
+      lines: mjLines
+        .filter((l) => l.account_no)
+        .map((l) => ({
+          account_no: l.account_no,
+          debit: Number(l.debit) || 0,
+          credit: Number(l.credit) || 0,
+          currency: companyAccounts.find((a) => a.account_no === l.account_no)?.currency || lcy,
+          description: l.description || mjNarration,
+          dims,
+        })),
+    };
+  }, [mjCompany, mjProduct, mjNarration, mjDims, mjLines, companyAccounts, lcy]);
+
+  const envelope =
+    mode === "manual"
+      ? { event_type: "manual.journal", external_id: externalId, value_date: valueDate, payload: manualPayload }
+      : { event_type: code, external_id: externalId, value_date: valueDate, payload };
+
+  // Live preview (dry run)
+  const envKey = JSON.stringify(envelope);
+  useEffect(() => {
+    if (mode === "event" && !rule) return;
+    const t = setTimeout(() => {
+      api("/events/preview", { method: "POST", body: envelope })
+        .then(setPreview)
+        .catch((e) => setPreview({ valid: false, errors: [e.message], documents: [] }));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [envKey]);
+
+  function setField(key, value) {
+    setFields({ [key]: value });
+  }
+  function setFields(patch) {
+    const next = { ...payload, ...patch };
+    for (const [k, v] of Object.entries(patch)) if (v === undefined) delete next[k];
+    setPayload(next);
+    setJsonText(JSON.stringify(next, null, 2));
+  }
+
+  // Funding link: which C2 / P2 / C3 this step settles
+  const link = mode === "event" ? LINKED[code] : null;
+  const [sources, setSources] = useState(null);
+  useEffect(() => {
+    setSources(null);
+    if (!link) return;
+    api(`/funding-sources?event_type=${code}`).then(setSources).catch(() => setSources([]));
+  }, [code, !!link]);
+  const picked = linkedIds(payload);
+
+  function pickSources(ids) {
+    const rows = ids.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
+    const patch = link.multi ? { funding_journal_ids: ids, funding_journal_id: undefined } : { funding_journal_id: ids[0] || "", funding_journal_ids: undefined };
+    const one = (k) => {
+      const vals = [...new Set(rows.map((r) => r[k]).filter(Boolean))];
+      return vals.length === 1 ? vals[0] : undefined;
+    };
+    patch.trade_id = undefined; // the server takes it from the link (a batch C3 gets a new one)
+    for (const k of ["client_id", "client_name", "corridor"]) if (one(k) && k in payload) patch[k] = one(k);
+    if (one("route") && "route" in payload) patch.route = one("route");
+    if (code === "otc.conversion_executed" && rows.length) {
+      patch.prefunded = rows[0].step === "P2";
+      // One trade (a deposit and its top-ups): take the lock's terms
+      const lock = rows.length && rows.every((r) => r.trade_id && r.trade_id === rows[0].trade_id) ? rows[0].lock : null;
+      // A batch over several trades, each with a lock: the sums of the locks (the server splits it by client)
+      const byTrade = [...new Map(rows.map((r) => [r.trade_id || r.id, r])).values()];
+      const batchLocks = byTrade.length > 1 && byTrade.every((r) => r.lock) ? byTrade.map((r) => r.lock) : null;
+      const sum = (f) => batchLocks.reduce((t, l) => t + (Number(l[f]) || 0), 0);
+      if (lock) Object.assign(patch, { principal_ngn: lock.principal_ngn, fee_ngn: lock.fee_ngn, client_rate: lock.client_rate, usd_owed: undefined, ...(lock.quoted_rate ? { quoted_rate: lock.quoted_rate } : {}) });
+      else if (batchLocks)
+        Object.assign(patch, {
+          principal_ngn: sum("principal_ngn"),
+          fee_ngn: sum("fee_ngn"),
+          usd_owed: Math.round(batchLocks.reduce((t, l) => t + Math.floor((Number(l.principal_ngn) / Number(l.client_rate)) * 100) / 100, 0) * 100) / 100,
+          client_rate: batchLocks[0].client_rate,
+          ...(batchLocks[0].quoted_rate ? { quoted_rate: batchLocks[0].quoted_rate } : {}),
+        });
+    }
+    for (const k of link.fromC3 || []) patch[k] = undefined; // the server takes them from the C3
+    if (code === "otc.margin_remitted" && rows[0]) {
+      if (rows[0].prefunded) patch.prefunded = true;
+      else patch.prefunded = undefined;
+    }
+    if (code === "otc.prefunded_client_paid" && rows[0]) patch.amount_ngn = rows[0].open["11010"]?.ngn ?? payload.amount_ngn;
+    // C2R refunds what's still open on 21010, less any cancellation fee kept
+    if (code === "otc.client_refund" && rows[0]) patch.amount_ngn = Math.max(0, Math.round(((rows[0].open["21010"]?.ngn ?? 0) - (Number(payload.cancellation_fee_ngn) || 0)) * 100) / 100);
+    setFields(patch);
+  }
+
+  // Trade: a step that starts one (C1, C2, P2) gets a new ID or carries on an open rate lock;
+  // other per-trade steps without a funding link pick an existing trade
+  const tradeMode = mode !== "event" || !rule?.trade_step || editing ? null : link ? "linked" : code === "otc.rate_agreed" ? "new" : rule.starts_trade ? "lock" : "existing";
+  const [trades, setTrades] = useState(null);
+  useEffect(() => {
+    setTrades(null);
+    if (tradeMode !== "lock" && tradeMode !== "existing") return;
+    api(`/trades?event_type=${code}&value_date=${valueDate}`).then(setTrades).catch(() => setTrades({ rows: [] }));
+  }, [code, tradeMode, valueDate]);
+
+  // Client: C1 / C2 pick from the client list; a rate lock or a funding link fixes it
+  const CLIENT_KEYS = ["client_id", "client_name"];
+  const hasClientFields = CLIENT_KEYS.some((k) => k in { ...(rule?.sample || {}), ...payload });
+  const clientMode =
+    mode !== "event" || !hasClientFields
+      ? null
+      : ["otc.rate_agreed", "otc.client_deposit"].includes(code)
+        ? tradeMode === "lock" && payload.trade_id
+          ? "locked"
+          : "pick"
+        : link
+          ? "linked"
+          : null;
+  const [clients, setClients] = useState(null);
+  useEffect(() => {
+    if (clientMode !== "pick" || clients) return;
+    api("/clients?status=active").then(setClients).catch(() => setClients([]));
+  }, [clientMode]);
+  function pickClient(id) {
+    const c = clients?.find((x) => x.id === id);
+    if (!c) return setFields({ client_id: "", client_name: "" });
+    const patch = { client_id: c.id, client_name: c.name };
+    if (c.default_route && "route" in payload) patch.route = c.default_route;
+    if (c.default_corridor && "corridor" in payload) patch.corridor = c.default_corridor;
+    setFields(patch);
+  }
+
+  function pickTrade(tradeId) {
+    const t = trades?.rows.find((r) => r.trade_id === tradeId);
+    const patch = { trade_id: tradeId };
+    if (t) {
+      for (const k of ["client_id", "client_name", "corridor", "route"]) if (t[k] && k in payload) patch[k] = t[k];
+      // C2: the client pays principal + fee agreed at the lock
+      // C2: what's still due on the lock (principal + fee, less any earlier deposit)
+      if (code === "otc.client_deposit" && t.lock?.principal_ngn) patch.amount_ngn = t.remaining ?? (Number(t.lock.principal_ngn) || 0) + (Number(t.lock.fee_ngn) || 0);
+    }
+    setFields(patch);
+  }
+
+  function onJson(text) {
+    setJsonText(text);
+    try {
+      setPayload(JSON.parse(text));
+      setJsonError(null);
+    } catch (e) {
+      setJsonError(e.message);
+    }
+  }
+
+  async function submit() {
+    setBusy(true);
+    try {
+      const j = editing
+        ? await api(`/journals/${editing.id}/resubmit`, { method: "POST", body: { value_date: valueDate, payload: envelope.payload } })
+        : await api("/events", { method: "POST", body: envelope });
+      notify(j.status === "failed" ? `${j.id} staged with errors` : `${j.id} staged: waiting for a checker`, j.status === "failed" ? "warn" : "ok");
+      navigate({ to: "/transactions/$transactionId", params: { transactionId: j.id } });
+    } catch (e) {
+      notify(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const productRules = (rules || []).filter((r) => r.product === product);
+  const curl = `curl -X POST ${window.location.origin}/api/v1/events \\
+  -H "Authorization: Bearer ${API_KEY}" \\
+  -H "Content-Type: application/json" \\
+  -d '${JSON.stringify(envelope)}'`;
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow={editing ? `Correcting ${editing.id}` : "New entry"}
+        title={editing ? "Correct and re-stage" : "Send an event to the GL"}
+        description={
+          editing
+            ? "Fix the payload and re-stage it. The external ID stays the same, so the platform's idempotency key still holds."
+            : "Choose a platform event, adjust the payload and watch the posting engine build the journal live. Staging does not post anything: a checker must approve it first."
+        }
+        actions={
+          !editing && (
+            <Tabs
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "event", label: "Platform event" },
+                { value: "manual", label: "Manual journal" },
+              ]}
+            />
+          )
+        }
+      />
+
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,440px)_minmax(0,1fr)]">
+        {/* ─── left: input ─── */}
+        <div className="space-y-6">
+          <Panel eyebrow="Envelope" title="Event header">
+            <div className="grid gap-3 p-5 sm:grid-cols-2">
+              <Field label="external_id (idempotency key)">
+                <input value={externalId} onChange={(e) => setExternalId(e.target.value)} disabled={!!editing} className="field w-full font-mono" />
+              </Field>
+              <Field label="value_date (posting date)">
+                <input type="date" value={valueDate} onChange={(e) => setValueDate(e.target.value)} className="field w-full" />
+              </Field>
+            </div>
+          </Panel>
+
+          {mode === "event" ? (
+            <Panel
+              eyebrow="Payload"
+              title={rule ? rule.title : "Event"}
+              action={
+                <button type="button" onClick={() => setJsonMode((v) => !v)} className="btn btn-ghost">
+                  {jsonMode ? <ListChecks className="h-3.5 w-3.5" /> : <Braces className="h-3.5 w-3.5" />} {jsonMode ? "Form" : "JSON"}
+                </button>
+              }
+            >
+              <div className="space-y-4 p-5">
+                {!editing && (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PRODUCTS.map((p) => (
+                        <button
+                          key={p.value}
+                          type="button"
+                          onClick={() => {
+                            setProduct(p.value);
+                            const first = rules?.find((r) => r.product === p.value);
+                            if (first) setCode(first.code);
+                          }}
+                          className={`btn ${product === p.value ? "btn-primary" : "btn-ghost"} !px-2.5 !py-1 !text-[11px]`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <Field label="event_type">
+                      <select value={code} onChange={(e) => setCode(e.target.value)} className="field w-full">
+                        {productRules.map((r) => (
+                          <option key={r.code} value={r.code}>
+                            {r.step} · {r.title}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  </>
+                )}
+                {rule && <p className="text-[12px] leading-relaxed text-muted-foreground">{rule.description}</p>}
+                {link && <FundingPicker link={link} sources={sources} picked={picked} onPick={pickSources} payload={payload} />}
+                {mode === "event" && rule?.trade_step && !jsonMode && (
+                  <TradePicker mode={tradeMode} trades={trades} value={payload.trade_id} onPick={pickTrade} preview={preview} editing={!!editing} picked={picked.length > 0} />
+                )}
+                {link?.fromC3 && !jsonMode && <FromC3 link={link} derived={picked.length ? preview?.derived : null} />}
+                {clientMode && !jsonMode && <ClientPicker mode={clientMode} clients={clients} payload={payload} onPick={pickClient} />}
+
+                {!rules ? (
+                  <Loading />
+                ) : jsonMode ? (
+                  <div>
+                    <textarea value={jsonText} onChange={(e) => onJson(e.target.value)} spellCheck={false} rows={16} className="w-full rounded-sm border border-input bg-background p-3 font-mono text-[11.5px] leading-relaxed outline-none focus:border-primary" />
+                    {jsonError && <p className="mt-1 text-[11px] text-destructive">{jsonError}</p>}
+                  </div>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key)).map((key) => (
+                      <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} required={rule?.required?.includes(key)} onChange={(v) => setField(key, v)} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Panel>
+          ) : (
+            <Panel eyebrow="Manual journal" title="Finance-keyed entry">
+              <div className="grid gap-3 p-5 sm:grid-cols-2">
+                <Field label="Company">
+                  <select value={mjCompany} onChange={(e) => setMjCompany(e.target.value)} className="field w-full">
+                    {(meta?.companies || []).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.lcy})
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="PRODUCT">
+                  <select value={mjProduct} onChange={(e) => setMjProduct(e.target.value)} className="field w-full">
+                    {PRODUCTS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <div className="sm:col-span-2">
+                  <Field label="Narration">
+                    <input value={mjNarration} onChange={(e) => setMjNarration(e.target.value)} placeholder="e.g. Bridge minimum-fee accrual" className="field w-full" />
+                  </Field>
+                </div>
+                {Object.keys(mjDims).map((k) => (
+                  <Field key={k} label={`${k} (all lines)`}>
+                    <input value={mjDims[k]} onChange={(e) => setMjDims({ ...mjDims, [k]: e.target.value.toUpperCase() })} className="field w-full font-mono" />
+                  </Field>
+                ))}
+              </div>
+              <div className="border-t border-border">
+                <LinesEditor lines={mjLines} accounts={companyAccounts} currency={lcy} onChange={setMjLines} />
+                <p className="px-4 pb-4 text-[11px] text-muted-foreground">Amounts are in each account's source currency (LCY where it has none). The engine translates at the BC daily rate.</p>
+              </div>
+            </Panel>
+          )}
+
+          <JsonBlock title="Same request with curl" value={curl} maxHeight={200} />
+        </div>
+
+        {/* ─── right: live preview ─── */}
+        <div className="space-y-6">
+          <Panel
+            eyebrow="Live preview · POST /api/v1/events/preview"
+            title="What will be staged"
+            action={
+              preview &&
+              (preview.valid ? (
+                <span className="inline-flex items-center gap-1.5 border tone-ok px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.12em]">
+                  <CheckCircle2 className="h-3 w-3" /> Valid · balanced
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 border tone-bad px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.12em]">
+                  <AlertTriangle className="h-3 w-3" /> {preview.errors.length} error(s)
+                </span>
+              ))
+            }
+          >
+            {!preview ? (
+              <Loading label="Building" />
+            ) : (
+              <div>
+                {preview.errors.length > 0 && (
+                  <ul className="m-4 list-disc space-y-1 rounded-sm border tone-bad py-3 pl-8 pr-4 text-[12px]">
+                    {preview.errors.map((e) => (
+                      <li key={e}>{e}</li>
+                    ))}
+                  </ul>
+                )}
+                {preview.warnings?.map((w) => (
+                  <p key={w} className="mx-4 mt-3 rounded-sm border tone-warn px-3 py-2 text-[11.5px]">
+                    {w}
+                  </p>
+                ))}
+                {preview.memo && (
+                  <dl className="mx-4 mt-4 grid gap-x-6 rounded-sm border border-border bg-secondary/30 px-4 py-2 sm:grid-cols-2">
+                    {preview.memo.rows.map(([k, v, ccy]) => (
+                      <div key={k} className="flex justify-between gap-3 py-1 text-[11.5px]">
+                        <dt className="text-muted-foreground">{k}</dt>
+                        <dd className="font-mono tabular">{typeof v === "number" ? formatMoney(v, ccy) : v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+                {preview.valid && preview.memo_only && (
+                  <p className="mx-4 mt-3 rounded-sm border tone-info px-3 py-2 text-[11.5px]">Memo only: no G/L entry in any company. It is recorded so open locked quotes can be reported at month-end.</p>
+                )}
+                {preview.documents.map((d) => (
+                  <div key={d.company} className="mt-4 border-t border-border first:border-t-0">
+                    <div className="flex items-baseline justify-between px-4 py-3">
+                      <p className="text-[13px] font-medium tracking-tight">
+                        {d.company_name} <span className="font-mono text-[10px] text-muted-foreground">LCY {d.lcy}</span>
+                      </p>
+                      <span className="font-mono text-[10.5px] text-muted-foreground">{d.document_no}</span>
+                    </div>
+                    <GlLinesTable lines={d.lines} currency={d.lcy} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <span className="text-[11.5px] text-muted-foreground">{preview?.intercompany ? "Posts in two companies as one MEM intercompany journal. " : ""}Invalid events are still staged as Failed, so nothing is lost.</span>
+            {link && !picked.length && <span className="text-[11.5px] text-destructive">Pick the {link.label} this step settles.</span>}
+            {clientMode === "pick" && !payload.client_id && <span className="text-[11.5px] text-destructive">Pick the client.</span>}
+            {tradeMode === "existing" && !payload.trade_id && <span className="text-[11.5px] text-destructive">Pick the trade this step belongs to.</span>}
+            <button
+              type="button"
+              disabled={busy || (mode === "event" && !rule) || !!jsonError || (!!link && !picked.length) || (tradeMode === "existing" && !payload.trade_id) || (clientMode === "pick" && !payload.client_id)}
+              onClick={submit}
+              className="btn btn-primary !px-4 !py-2"
+            >
+              <Send className="h-3.5 w-3.5" /> {editing ? "Re-stage journal" : "Stage to GL"}
+            </button>
+          </div>
+
+          {mode === "event" && rule && (
+            <p className="text-right font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              {PRODUCT_LABELS[rule.product]} · guide step {rule.step} · entities {rule.entities.join(", ")}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// "Funded by": the C2 / P2 (for C3) or C3 (for A1, B1, C4) or P2 (for P3) this step settles.
+// The server relieves the naira at that lot's own carrying rate.
+function FundingPicker({ link, sources, picked, onPick, payload }) {
+  const openAcct = link.label === "C2 / P2" || link.label === "C2" ? "21010" : link.label === "P2" ? "11010" : "13013";
+  const describe = (s) => {
+    const open = s.open[openAcct];
+    return [
+      s.id,
+      s.step,
+      s.trade_id || s.document_no,
+      s.client_name || s.client_id,
+      s.value_date,
+      s.step === "P2" && link.multi ? "pre-funded" : open ? `open ${openAcct} ${formatMoney(open.ngn, "NGN")}${open.book_rate ? ` @ ${open.book_rate.toFixed(2)}` : ""}` : null,
+      s.status === "posted" ? null : s.status,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
+  const stale = picked.filter((id) => !sources?.some((s) => s.id === id)); // e.g. the link of a journal being corrected
+  const head = (
+    <span>
+      Funded by ({link.label}) <span className="text-destructive">*</span>
+    </span>
+  );
+  if (!sources) return <Loading label="Loading open trades" />;
+  if (!link.multi) {
+    return (
+      <div className="rounded-sm border border-border bg-secondary/30 p-3">
+        <Field label={head}>
+          <select value={picked[0] || ""} onChange={(e) => onPick(e.target.value ? [e.target.value] : [])} className="field w-full">
+            <option value="">{sources.length ? `— pick the ${link.label} —` : `No open ${link.label}: stage it first`}</option>
+            {stale.map((id) => (
+              <option key={id} value={id}>
+                {id} (current link)
+              </option>
+            ))}
+            {sources.map((s) => (
+              <option key={s.id} value={s.id}>
+                {describe(s)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <p className="mt-1.5 text-[11px] text-muted-foreground">Pick {link.hint}. Its naira is relieved at that trade's own rate. You can stage now; it can be approved once the {link.label} is posted.</p>
+        {link.label === "C3" && sources.find((s) => s.id === picked[0]) && <Prefunded yes={sources.find((s) => s.id === picked[0]).prefunded} />}
+      </div>
+    );
+  }
+  const rows = picked.map((id) => sources.find((s) => s.id === id)).filter(Boolean);
+  const kind = rows[0]?.step;
+  const openTotal = rows.reduce((t, s) => t + (s.open["21010"]?.ngn || 0), 0);
+  const needed = (Number(payload.principal_ngn) || 0) + (Number(payload.fee_ngn) || 0);
+  const toggle = (id) => onPick(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id]);
+  return (
+    <div className="rounded-sm border border-border bg-secondary/30 p-3">
+      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{head}</span>
+      {!sources.length && !stale.length ? (
+        <p className="text-[12px] text-destructive">No open client deposit (C2) or pre-funding (P2): stage it first.</p>
+      ) : (
+        <ul className="max-h-56 space-y-1 overflow-auto">
+          {stale.map((id) => (
+            <li key={id} className="flex items-center gap-2 text-[11.5px]">
+              <input type="checkbox" checked onChange={() => toggle(id)} /> <span className="font-mono">{id}</span> (current link)
+            </li>
+          ))}
+          {sources.map((s) => {
+            const blocked = kind && kind !== s.step && !picked.includes(s.id);
+            return (
+              <li key={s.id}>
+                <label className={`flex items-start gap-2 text-[11.5px] ${blocked ? "opacity-40" : ""}`}>
+                  <input type="checkbox" className="mt-0.5" checked={picked.includes(s.id)} disabled={blocked} onChange={() => toggle(s.id)} />
+                  <span className="font-mono">{describe(s)}</span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="mt-1.5 text-[11px] text-muted-foreground">
+        Pick {link.hint}. Deposits and pre-funding can't be mixed. A staged deposit can be picked; the C3 can be approved once it's posted.
+        {new Set(rows.map((r) => r.trade_id || r.id)).size > 1 && ` Batch of ${new Set(rows.map((r) => r.trade_id || r.id)).size} trades: it gets its own trade ID and posts client money and revenue by client (CUSTOMER), so each trade still reconciles.`}
+        {kind === "C2" && (
+          <>
+            {" "}
+            Selected open: <span className="font-mono">{formatMoney(openTotal, "NGN")}</span> · principal + fee: <span className={`font-mono ${needed - openTotal > 0.005 ? "text-destructive" : ""}`}>{formatMoney(needed, "NGN")}</span>
+          </>
+        )}
+      </p>
+      {kind === "C2" && openTotal - needed > 0.005 && (
+        <p className="mt-1.5 rounded-sm border tone-warn px-2 py-1.5 text-[11px]">
+          <span className="font-mono">{formatMoney(openTotal - needed, "NGN")}</span> stays open on 21010 as the client's money, for a later C3 or a refund.
+        </p>
+      )}
+      {kind && <Prefunded yes={kind === "P2"} />}
+    </div>
+  );
+}
+
+// Trade ID: never typed. New trades get TRD-<value date>-<next serial> when staged; C2 / P2 can
+// carry on an open rate lock (C1); linked steps inherit the link's; other steps pick a trade.
+function TradePicker({ mode, trades, value, onPick, preview, editing, picked }) {
+  const assigned = preview?.assigned_trade_id;
+  const shown = preview?.payload?.trade_id;
+  const label = <span>Trade ID{mode === "existing" && <span className="text-destructive"> *</span>}</span>;
+  const note = (text) => <p className="mt-1.5 text-[11px] text-muted-foreground">{text}</p>;
+  const Id = ({ id }) => <b className="font-mono font-medium text-foreground">{id}</b>;
+  const box = (children) => <div className="rounded-sm border border-border bg-secondary/30 p-3">{children}</div>;
+
+  if (editing || !mode)
+    return box(
+      <>
+        <Field label="Trade ID">
+          <p className="font-mono text-[12px]">{value || "—"}</p>
+        </Field>
+        {note("Kept from the journal being corrected.")}
+      </>,
+    );
+  if (mode === "linked")
+    return box(
+      <>
+        <Field label="Trade ID">
+          <p className="font-mono text-[12px]">{picked ? shown || "—" : "from the link"}</p>
+        </Field>
+        {note(assigned ? <>Several trades converted together: this batch gets a new trade ID (<Id id={assigned} />) when staged, and its later steps link to it.</> : "Taken from the step it's funded by, so every step of the trade shares one ID.")}
+      </>,
+    );
+  if (mode === "new")
+    return box(
+      <>
+        <Field label="Trade ID">
+          <p className="font-mono text-[12px]">{assigned || shown || "assigned on staging"}</p>
+        </Field>
+        {note("Assigned when staged: TRD-<value date YYMMDD>-<next serial for that date>. The preview shows the ID it will get.")}
+      </>,
+    );
+  if (!trades) return <Loading label="Loading trades" />;
+  const describe = (t) =>
+    [
+      t.trade_id,
+      t.client_name || t.client_id,
+      t.lock?.principal_ngn ? `${formatMoney(Number(t.lock.principal_ngn) + (Number(t.lock.fee_ngn) || 0), "NGN")} @ ${t.lock.client_rate}` : null,
+      t.deposits ? `short ${formatMoney(t.remaining, "NGN")}` : null,
+      t.steps.map((s) => s.step).join(" "),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const known = trades.rows.some((t) => t.trade_id === value);
+  return box(
+    <>
+      <Field label={label}>
+        <select value={mode === "lock" && !value ? "" : value || ""} onChange={(e) => onPick(e.target.value)} className="field w-full">
+          {mode === "lock" ? <option value="">New trade (ID assigned on staging)</option> : <option value="">{trades.rows.length ? "— pick the trade —" : "No open trades: stage its first step"}</option>}
+          {value && !known && <option value={value}>{value}</option>}
+          {trades.rows.map((t) => (
+            <option key={t.trade_id} value={t.trade_id}>
+              {mode === "lock" ? "Rate lock · " : ""}
+              {describe(t)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {mode === "lock"
+        ? note(value ? lockNote(trades.rows.find((t) => t.trade_id === value)) : <>A new trade gets <Id id={assigned || trades.next_trade_id} /> (the next serial for the value date). Or pick an open rate lock (C1) to carry on its trade.</>)
+        : note("Trades with no such step yet. Steps of one trade share its ID, so BC can show the whole trade with one filter.")}
+    </>,
+  );
+}
+
+// Client: picked from the client list (C1, a C2 starting a new trade), or fixed by the rate lock
+// or the funding link and shown read-only
+function ClientPicker({ mode, clients, payload, onPick }) {
+  const box = (children) => <div className="rounded-sm border border-border bg-secondary/30 p-3">{children}</div>;
+  const readOnly = (from) =>
+    box(
+      <>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="client_id">
+            <p className="font-mono text-[12px]">{payload.client_id || "—"}</p>
+          </Field>
+          <Field label="client_name">
+            <p className="text-[12.5px]">{payload.client_name || "—"}</p>
+          </Field>
+        </div>
+        <p className="mt-1.5 text-[11px] text-muted-foreground">{from}</p>
+      </>,
+    );
+  if (mode === "locked") return readOnly("From the rate lock (C1): a deposit on a locked trade is for the lock's client.");
+  if (mode === "linked") return readOnly(payload.client_id ? "From the step it's funded by." : "Filled in from the funding link.");
+  if (!clients) return <Loading label="Loading clients" />;
+  const current = payload.client_id && !clients.some((c) => c.id === payload.client_id) ? payload.client_id : null;
+  return box(
+    <>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field
+          label={
+            <span>
+              client_name <span className="text-destructive">*</span>
+            </span>
+          }
+        >
+          <select value={payload.client_id || ""} onChange={(e) => onPick(e.target.value)} className="field w-full">
+            <option value="">{clients.length ? "— pick the client —" : "No active clients: add one"}</option>
+            {current && <option value={current}>{payload.client_name || current} · {current} (not active)</option>}
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} · {c.id}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="client_id">
+          <p className="py-2 font-mono text-[12px]">{payload.client_id || "—"}</p>
+        </Field>
+      </div>
+      <p className="mt-1.5 text-[11px] text-muted-foreground">
+        Picking a client fills its default route and corridor.{" "}
+        <Link to="/clients" className="text-primary underline-offset-2 hover:underline">
+          Manage clients
+        </Link>
+      </p>
+    </>,
+  );
+}
+
+// A1 / B1 / C4: what the server takes from the linked C3, read-only
+function FromC3({ link, derived }) {
+  return (
+    <div className="rounded-sm border border-border bg-secondary/30 p-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        {link.fromC3.map((k) => (
+          <Field key={k} label={k}>
+            <p className={`text-[12.5px] ${typeof derived?.[k] === "number" ? "font-mono tabular" : ""}`}>
+              {derived?.[k] === undefined ? "—" : typeof derived[k] === "number" && k === "amount_ngn" ? formatMoney(derived[k], "NGN") : String(derived[k])}
+            </p>
+          </Field>
+        ))}
+      </div>
+      <p className="mt-1.5 text-[11px] text-muted-foreground">{derived ? `From the C3: ${link.formula}.` : "Filled in from the C3 once it's picked."}</p>
+    </div>
+  );
+}
+
+// What a C2 on a picked lock is: the first deposit, or a top-up of a short one
+function lockNote(t) {
+  if (!t?.deposits) return "Carries on the rate lock (C1): same trade ID and client. The amount is the lock's principal + fee.";
+  const letter = String.fromCharCode(65 + t.deposits);
+  return `Top-up ${letter}: ${formatMoney(t.paid, "NGN")} of ${formatMoney(t.due, "NGN")} is already deposited on this trade, so the amount is the ${formatMoney(t.remaining, "NGN")} still due.`;
+}
+
+// prefunded follows the link (a P2 source): shown, not edited
+function Prefunded({ yes }) {
+  return (
+    <p className="mt-1.5 text-[11px] text-muted-foreground">
+      Pre-funded: <b className="font-medium text-foreground">{yes ? "yes" : "no"}</b> (from the link{yes ? ": 11010 Client Trade Receivable instead of 21010" : ""})
+    </p>
+  );
+}
+
+function Field({ label, children }) {
+  return (
+    <label className="block">
+      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function PayloadField({ name, value, sample, required, onChange }) {
+  const label = `${name}${required ? " *" : ""}`;
+  const kind = typeof (sample ?? value);
+  if (ENUMS[name]) {
+    return (
+      <Field label={label}>
+        <select value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="field w-full">
+          <option value="">— none —</option>
+          {[...new Set([...ENUMS[name], ...(value ? [value] : [])])].map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </Field>
+    );
+  }
+  if (kind === "boolean") {
+    return (
+      <Field label={label}>
+        <select value={String(value ?? false)} onChange={(e) => onChange(e.target.value === "true")} className="field w-full">
+          <option value="false">false</option>
+          <option value="true">true</option>
+        </select>
+      </Field>
+    );
+  }
+  if (kind === "object") {
+    return (
+      <div className="sm:col-span-2">
+        <Field label={`${label} (JSON: use JSON mode to edit)`}>
+          <pre className="max-h-40 overflow-auto rounded-sm border border-input bg-background p-2 font-mono text-[10.5px]">{JSON.stringify(value, null, 2)}</pre>
+        </Field>
+      </div>
+    );
+  }
+  return (
+    <Field label={label}>
+      <input
+        value={value ?? ""}
+        inputMode={kind === "number" ? "decimal" : undefined}
+        onChange={(e) => {
+          const v = e.target.value;
+          onChange(kind === "number" ? (v === "" || v.endsWith(".") || isNaN(Number(v)) ? v : Number(v)) : v);
+        }}
+        className={`field w-full ${kind === "number" ? "text-right font-mono tabular" : ""}`}
+      />
+    </Field>
+  );
+}

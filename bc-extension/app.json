@@ -1,0 +1,16 @@
+{
+  "id": "9cc6abf8-8b55-47c9-9325-18fa6c05cf6c",
+  "name": "Stabyl Posting API",
+  "publisher": "Stabyl",
+  "version": "1.0.0.6",
+  "brief": "API for the Stabyl GL staging service to post general journals at deal rates.",
+  "description": "Exposes api/stabyl/posting/v1.0: journal lines with currency code, LCY amount (sets the currency factor) and deep-insert dimensions; journal batches with a post action; and set-up entities (G/L accounts, dimensions, currencies, exchange rates, posting-date window).",
+  "dependencies": [],
+  "platform": "25.0.0.0",
+  "application": "25.0.0.0",
+  "runtime": "14.0",
+  "target": "Cloud",
+  "idRanges": [{ "from": 50100, "to": 50149 }],
+  "resourceExposurePolicy": { "allowDebugging": true, "allowDownloadingSource": true, "includeSourceInSymbolFile": true },
+  "features": ["NoImplicitWith", "TranslationFile"]
+}

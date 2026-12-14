@@ -1,0 +1,97 @@
+/// <summary>
+/// POST companies({id})/journalLines with a deep-inserted dimensionSetLines array.
+/// Fields are bound to variables and applied in OnInsertRecord so the validation order is fixed:
+/// posting date, account, currency, currency factor (from amountLCY), amount, dimensions.
+/// </summary>
+page 50100 "Stabyl Journal Line API"
+{
+    PageType = API;
+    APIPublisher = 'stabyl';
+    APIGroup = 'posting';
+    APIVersion = 'v1.0';
+    EntityName = 'journalLine';
+    EntitySetName = 'journalLines';
+    EntityCaption = 'Journal Line';
+    EntitySetCaption = 'Journal Lines';
+    SourceTable = "Gen. Journal Line";
+    ODataKeyFields = SystemId;
+    DelayedInsert = true;
+    Extensible = false;
+
+    layout
+    {
+        area(Content)
+        {
+            repeater(Lines)
+            {
+                field(id; Rec.SystemId) { Caption = 'Id'; Editable = false; }
+                field(journalTemplateName; Rec."Journal Template Name") { Caption = 'Journal Template Name'; }
+                field(journalBatchName; Rec."Journal Batch Name") { Caption = 'Journal Batch Name'; }
+                field(lineNumber; Rec."Line No.") { Caption = 'Line No.'; }
+                field(postingDate; PostingDate) { Caption = 'Posting Date'; }
+                field(documentNumber; DocumentNo) { Caption = 'Document No.'; }
+                field(externalDocumentNumber; ExternalDocNo) { Caption = 'External Document No.'; }
+                field(accountType; AccountType) { Caption = 'Account Type'; }
+                field(accountNumber; AccountNo) { Caption = 'Account No.'; }
+                field(description; Description) { Caption = 'Description'; }
+                field(currencyCode; CurrencyCode) { Caption = 'Currency Code'; }
+                field(amount; Amount) { Caption = 'Amount'; }
+                field(amountLCY; AmountLCY) { Caption = 'Amount (LCY)'; }
+                field(icPartnerCode; ICPartnerCode) { Caption = 'IC Partner Code'; }
+                field(currencyFactor; Rec."Currency Factor") { Caption = 'Currency Factor'; Editable = false; }
+                field(dimensionSetId; Rec."Dimension Set ID") { Caption = 'Dimension Set ID'; Editable = false; }
+                part(dimensionSetLines; "Stabyl Dim. Line API")
+                {
+                    Caption = 'Dimension Set Lines';
+                    EntityName = 'dimensionSetLine';
+                    EntitySetName = 'dimensionSetLines';
+                    SubPageLink = "Journal Template Name" = field("Journal Template Name"), "Journal Batch Name" = field("Journal Batch Name"), "Journal Line No." = field("Line No.");
+                }
+            }
+        }
+    }
+
+    var
+        StabylPostingMgt: Codeunit "Stabyl Posting Mgt.";
+        DeepInsertCtx: Codeunit "Stabyl Deep Insert Ctx";
+        PostingDate: Date;
+        DocumentNo: Code[20];
+        ExternalDocNo: Code[35];
+        AccountType: Text[30];
+        AccountNo: Code[20];
+        Description: Text[100];
+        CurrencyCode: Code[10];
+        Amount: Decimal;
+        AmountLCY: Decimal;
+        ICPartnerCode: Code[20];
+
+    trigger OnAfterGetRecord()
+    begin
+        PostingDate := Rec."Posting Date";
+        DocumentNo := Rec."Document No.";
+        ExternalDocNo := Rec."External Document No.";
+        AccountType := Format(Rec."Account Type");
+        AccountNo := Rec."Account No.";
+        Description := Rec.Description;
+        CurrencyCode := Rec."Currency Code";
+        Amount := Rec.Amount;
+        AmountLCY := Rec."Amount (LCY)";
+        ICPartnerCode := Rec."IC Partner Code";
+    end;
+
+    trigger OnInsertRecord(BelowxRec: Boolean): Boolean
+    begin
+        StabylPostingMgt.InitJournalLine(Rec, Rec."Journal Template Name", Rec."Journal Batch Name", Rec."Line No.", PostingDate, DocumentNo, ExternalDocNo,
+            AccountType, AccountNo, Description, CurrencyCode, Amount, AmountLCY, ICPartnerCode);
+        DeepInsertCtx.SetCurrentLine(Rec."Journal Template Name", Rec."Journal Batch Name", Rec."Line No.");
+        // Let the platform insert the prepared record: it then holds the real record (SystemId, keys),
+        // which the deep-inserted dimensionSetLines link to. Inserting here and returning false leaves
+        // the platform with a blank copy ("Gen. Journal Line does not exist ... Line No.='0'").
+        exit(true);
+    end;
+
+    trigger OnModifyRecord(): Boolean
+    begin
+        Error('Journal lines are insert-only through this API. Delete the line in Business Central and post it again.');
+    end;
+}

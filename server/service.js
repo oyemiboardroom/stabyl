@@ -1,0 +1,1926 @@
+// Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
+import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, CREDIT_TERMS_DAYS, IC, OS_PAYMENT_DAYS, OUSD_WALLETS } from "./domain.js";
+import { buildJournal, ledgerFrom, lotFrom } from "./engine.js";
+import { buildBcRequest, livePost, simulatePost } from "./bc.js";
+import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
+import { bcConfig, isLive } from "./bcConfig.js";
+import { RULES, ruleByCode, c3Economics, lockUsdOwed, OTC_CHARGE_DEFAULTS } from "./rules.js";
+import * as store from "./store.js";
+import { ratesOn } from "./rateHistory.js";
+import * as ctl from "./controls/index.js";
+
+const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const now = () => new Date().toISOString();
+
+export class ApiError extends Error {
+  constructor(status, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
+  }
+}
+
+const S = () => store.get();
+
+// BC's Document No. is Code[20], so numbers stay short: e.g. OTC-261210-0031, REB-261210-0032.
+// Corridor and route are not repeated here: every line carries them as dimensions.
+const DOC_PREFIX = { OTC: "OTC", PRO: "PRO", TREASURY: "TRS", CNGN: "CNGN", REBALANCING: "REB" };
+
+function docNoFactory(state, dryRun) {
+  return ({ product, valueDate, eventType }) => {
+    const seq = dryRun ? state.seq.doc + 1 : ++state.seq.doc;
+    const d = String(valueDate || "").replaceAll("-", "").slice(2); // YYMMDD
+    const n = String(seq).padStart(4, "0");
+    const prefix = eventType === "manual.journal" ? "MJ" : DOC_PREFIX[product] || "GL";
+    return `${prefix}-${d}-${n}`;
+  };
+}
+
+function normaliseEvent(body) {
+  if (!body || typeof body !== "object") throw new ApiError(400, "Request body must be a JSON object");
+  const { event_type, external_id, value_date, payload } = body;
+  if (!event_type) throw new ApiError(400, "event_type is required");
+  return { event_type, external_id: external_id ? String(external_id) : null, value_date, payload: payload || {} };
+}
+
+// Statuses whose lines are (or will be) in the ledger. Their balances give the carrying rate at
+// which a later event relieves an NGN account (engine ledgerFrom; rules.js relieve).
+const LEDGER_STATUSES = ["draft", "queued", "posted"];
+// A journal posted in the other BC mode (simulated demo postings once live, say) is not in the
+// ledger these journals post to, so it does not count toward carrying balances.
+const inThisLedger = (j) => !j.bc?.mode || j.bc.mode === (isLive() ? "live" : "simulated");
+const bookFor = (excludeId) =>
+  ledgerFrom(S().journals.filter((j) => j.id !== excludeId && LEDGER_STATUSES.includes(j.status) && inThisLedger(j)));
+
+// ── Funding links ────────────────────────────────────────────────────────────────────────────
+// A step that relieves a trade's naira links to the step that funded it, and relieves at that
+// funding lot's own carrying rate instead of the account's pooled average:
+//   C3 → one or more C2 (client deposits; several for a batch) or P2 (pre-funding), never mixed
+//   A1 / B1 / C4 → the trade's C3 (they inherit its C2 / P2 sources)
+//   P3 → the trade's P2
+// The API may leave the link out: it is matched by trade_id. Unmatched, the journal fails validation.
+const EV = { C2: "otc.client_deposit", P2: "otc.prefunded_funding", C3: "otc.conversion_executed" };
+const STEP_OF = { [EV.C2]: "C2", [EV.P2]: "P2", [EV.C3]: "C3" };
+const ngn = (v) => Number(v) || 0;
+export const LINKS = {
+  [EV.C3]: { targets: [EV.C2, EV.P2], multi: true, relieves: (p) => (p.prefunded ? null : { account: "21010", credit: true, amount: ngn(p.principal_ngn) + ngn(p.fee_ngn) }) },
+  "otc.desk_funded": { targets: [EV.C3], relieves: (p) => ({ account: IC.DUE_FROM.SETTYL, amount: ngn(p.amount_ngn) }) },
+  "otc.lp_funded": { targets: [EV.C3], relieves: (p) => ({ account: IC.DUE_FROM.SETTYL, amount: ngn(p.amount_ngn) }) },
+  "otc.margin_remitted": { targets: [EV.C3], relieves: (p) => ({ account: IC.DUE_FROM.SETTYL, amount: ngn(p.amount_ngn) }) },
+  "otc.prefunded_client_paid": { targets: [EV.P2], relieves: (p) => ({ account: "11010", amount: ngn(p.amount_ngn) }) },
+  // C2R: a cancelled trade, or the unfilled / excess rest of a deposit, refunded from its C2 lot
+  "otc.client_refund": { targets: [EV.C2], multi: true, relieves: (p) => ({ account: "21010", credit: true, amount: ngn(p.amount_ngn) + ngn(p.cancellation_fee_ngn) }) },
+};
+const isTrue = (v) => v === true || v === "true";
+// What A1 / B1 / C4 take from the C3 they settle (rules.js c3Economics)
+const FROM_C3 = {
+  "otc.desk_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(c.actual_rate), route: c.route, corridor: c.corridor }),
+  "otc.lp_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(c.actual_rate), route: c.route, corridor: c.corridor, ...(/^LP\d+$/.test(c.rail || "") ? { lp_code: c.rail } : {}) }),
+  "otc.margin_remitted": (c, e) => ({ amount_ngn: e.margin, corridor: c.corridor }),
+};
+const fmtNum = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const liveJournals = (excludeId) => S().journals.filter((j) => j.id !== excludeId && LEDGER_STATUSES.includes(j.status) && inThisLedger(j));
+const lotBookFor = (sources, excludeId) => lotFrom(liveJournals(excludeId), sources);
+// Open NGN on an account in a lot: debit balance for 13013 / 11010, credit balance for 21010
+const openIn = (book, account, credit = false) => r2((credit ? -1 : 1) * (book("STABYL-PAY", account, "NGN")?.fcy || 0));
+
+function linkIdsOf(p) {
+  const many = Array.isArray(p.funding_journal_ids) ? p.funding_journal_ids : p.funding_journal_ids ? String(p.funding_journal_ids).split(",") : [];
+  return [...new Set([...many, ...(p.funding_journal_id ? [p.funding_journal_id] : [])].map((s) => String(s).trim()).filter(Boolean))];
+}
+
+// ── Clients ──────────────────────────────────────────────────────────────────────────────────
+// The client list. Console C1 / C2 pick from it; platform (API) events add an unknown client_id
+// when staged. A C2 on a rate-locked trade must be for the lock's client.
+const ROUTES = ["A", "B-DIRECT", "B-VIA", "B-INC"];
+const CLIENT_ID = /^CL-(\d+)$/;
+function ensureClients() {
+  const s = S();
+  if (Array.isArray(s.clients)) return s.clients;
+  const seen = new Map();
+  for (const j of s.journals.slice().reverse()) {
+    const p = j.payload || {};
+    if (!p.client_id) continue;
+    const id = String(p.client_id).trim();
+    const c = seen.get(id) || { id, name: null, status: "active", default_route: null, default_corridor: null, email: null, phone: null, created_at: j.submitted_at || now(), created_by: "engine", history: [] };
+    if (p.client_name) c.name = String(p.client_name).trim();
+    seen.set(id, c);
+  }
+  s.clients = [...seen.values()].map((c) => ({ ...c, name: c.name || c.id, history: [{ at: now(), action: "seeded", by: "engine", note: "From existing journals" }] }));
+  s.seq.client = Math.max(0, ...s.clients.map((c) => Number(CLIENT_ID.exec(c.id)?.[1] || 0)));
+  store.save();
+  return s.clients;
+}
+const clientById = (id) => ensureClients().find((c) => c.id === String(id || "").trim());
+const isConsole = (source) => source === "console";
+
+export function listClients({ status } = {}) {
+  const usage = new Map();
+  for (const j of S().journals) {
+    const id = j.payload?.client_id;
+    if (!id || j.status === "rejected") continue;
+    const u = usage.get(id) || { trades: new Set(), last: null };
+    if (j.payload.trade_id) u.trades.add(j.payload.trade_id);
+    if (!u.last || j.value_date > u.last) u.last = j.value_date;
+    usage.set(id, u);
+  }
+  return ensureClients()
+    .filter((c) => !status || status === "all" || c.status === status)
+    .map((c) => ({ ...c, trades: usage.get(c.id)?.trades.size || 0, last_activity: usage.get(c.id)?.last || null }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+export function getClient(id) {
+  const c = clientById(id);
+  if (!c) throw new ApiError(404, `Client ${id} not found`);
+  return c;
+}
+function cleanClient(body, current) {
+  const out = {};
+  if (body.name !== undefined) {
+    const name = String(body.name || "").trim();
+    if (!name) throw new ApiError(400, "name is required");
+    const dup = ensureClients().find((c) => c.id !== current?.id && c.name.toLowerCase() === name.toLowerCase());
+    if (dup) throw new ApiError(409, `${dup.id} is already called ${dup.name}`);
+    out.name = name;
+  }
+  if (body.status !== undefined) {
+    if (!["active", "inactive"].includes(body.status)) throw new ApiError(400, "status is active or inactive");
+    out.status = body.status;
+  }
+  if (body.default_route !== undefined) {
+    if (body.default_route && !ROUTES.includes(body.default_route)) throw new ApiError(400, `default_route is one of ${ROUTES.join(", ")}`);
+    out.default_route = body.default_route || null;
+  }
+  if (body.default_corridor !== undefined) out.default_corridor = String(body.default_corridor || "").trim().toUpperCase() || null;
+  if (body.email !== undefined) {
+    const e = String(body.email || "").trim();
+    if (e && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new ApiError(400, "email doesn't look like an email address");
+    out.email = e || null;
+  }
+  if (body.phone !== undefined) out.phone = String(body.phone || "").trim() || null;
+  return out;
+}
+function addClient(fields, actor, note, id) {
+  const s = S();
+  const list = ensureClients();
+  const c = {
+    id: id || `CL-${String(++s.seq.client).padStart(4, "0")}`,
+    name: fields.name,
+    status: "active",
+    default_route: null,
+    default_corridor: null,
+    email: null,
+    phone: null,
+    ...fields,
+    created_at: now(),
+    created_by: actor,
+    history: [{ at: now(), action: "created", by: actor, note }],
+  };
+  list.push(c);
+  store.save();
+  return c;
+}
+export function createClient(body, actor) {
+  if (body?.name === undefined) throw new ApiError(400, "name is required");
+  return addClient(cleanClient(body || {}), actor, "Added in the console");
+}
+export function updateClient(id, body, actor) {
+  const c = getClient(id);
+  const fields = cleanClient(body || {}, c);
+  const changed = Object.keys(fields).filter((k) => fields[k] !== c[k]);
+  if (!changed.length) return c;
+  c.history.push({ at: now(), action: "updated", by: actor, note: changed.map((k) => `${k}: ${c[k] ?? "—"} → ${fields[k] ?? "—"}`).join("; ") });
+  Object.assign(c, fields);
+  store.save();
+  return c;
+}
+
+// Check an event's client. Returns { payload, errors, warnings, add } (add: a client to create when staged)
+const CLIENT_STEPS = new Set(["otc.rate_agreed", "otc.client_deposit"]);
+function resolveClient(event, source) {
+  const p = { ...event.payload };
+  const errors = [], warnings = [];
+  let add = null;
+  const id = String(p.client_id || "").trim();
+  if (isConsole(source) && CLIENT_STEPS.has(event.event_type) && !id) errors.push("Pick the client");
+  if (id) {
+    const c = clientById(id);
+    if (!c) {
+      if (isConsole(source) && CLIENT_STEPS.has(event.event_type)) errors.push(`${id} isn't on the client list: add it under Clients first`);
+      else {
+        add = { id, name: String(p.client_name || "").trim() || id };
+        warnings.push(`Client ${id} is new: it will be added to the client list when staged`);
+      }
+    } else if (isConsole(source) && CLIENT_STEPS.has(event.event_type)) {
+      if (c.status !== "active") errors.push(`${c.id} (${c.name}) is inactive: reactivate it under Clients, or pick another client`);
+      p.client_name = c.name; // the list's name, so it can't drift from the ID
+    }
+  }
+  // A deposit on a rate-locked trade is for the lock's client
+  if (event.event_type === EV.C2 && p.trade_id) {
+    const lock = S().journals.find((j) => j.event_type === "otc.rate_agreed" && j.status === "recorded" && j.payload?.trade_id === p.trade_id);
+    const lockClient = lock?.payload?.client_id;
+    if (lockClient && id && lockClient !== id) errors.push(`Trade ${p.trade_id} was locked for ${lockClient}${lock.payload.client_name ? ` (${lock.payload.client_name})` : ""}, not ${id}`);
+  }
+  return { payload: p, errors, warnings, add };
+}
+// A rate-locked trade's deposits: the lock fixes what's due (principal + fee). A short deposit can
+// be topped up on the same trade (C2B, C2C…) until it's paid; a C3 or a full payment closes it.
+const jrnNo = (id) => Number(String(id || "").replace(/\D/g, "")) || 0;
+function tradeDeposits(tradeId, excludeId) {
+  if (!tradeId) return null;
+  const lock = S().journals.find((j) => j.event_type === "otc.rate_agreed" && j.status === "recorded" && j.payload?.trade_id === tradeId);
+  if (!lock) return null;
+  const live = liveJournals(excludeId).filter((j) => j.payload?.trade_id === tradeId);
+  const deposits = live.filter((j) => j.event_type === EV.C2);
+  const due = r2(ngn(lock.payload.principal_ngn) + ngn(lock.payload.fee_ngn));
+  const paid = r2(deposits.reduce((t, j) => t + ngn(j.payload?.amount_ngn), 0));
+  return { lock, deposits, due, paid, remaining: r2(due - paid), converted: live.some((j) => j.event_type === EV.C3) };
+}
+const fmtNgn = (n) => `NGN ${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function resolveDeposit(event, excludeId) {
+  const p = { ...event.payload };
+  const errors = [], warnings = [];
+  delete p.deposit_seq;
+  const t = tradeDeposits(p.trade_id, excludeId);
+  if (t) {
+    const before = excludeId ? t.deposits.filter((j) => jrnNo(j.id) < jrnNo(excludeId)) : t.deposits;
+    if (t.deposits.length) p.deposit_seq = before.length + 1;
+    if (p.deposit_seq > 26) errors.push(`Trade ${p.trade_id} has 26 deposits already: start a new trade`);
+    if (t.converted) errors.push(`Trade ${p.trade_id} is already converted (C3): start a new trade for a further deposit`);
+    else if (t.deposits.length && t.paid >= t.due - 0.005)
+      errors.push(`Trade ${p.trade_id} is already funded (${fmtNgn(t.paid)} paid of ${fmtNgn(t.due)}): start a new trade for a further deposit`);
+    else {
+      const total = r2(t.paid + ngn(p.amount_ngn));
+      const prior = t.deposits.length ? ` (with ${fmtNgn(t.paid)} already deposited)` : "";
+      if (total - t.due > 0.005) warnings.push(`${fmtNgn(total - t.due)} more than the lock's principal + fee (${fmtNgn(t.due)})${prior}: the excess stays open on 21010 as the client's money`);
+      else if (t.due - total > 0.005) warnings.push(`${fmtNgn(t.due - total)} short of the lock's principal + fee (${fmtNgn(t.due)})${prior}: stage a top-up deposit (C2) on this trade before the C3`);
+    }
+  }
+  return { payload: p, errors, warnings };
+}
+
+// Payouts clear 21020 by client, as the trade's C3 credited it: one client, or a batch's legs
+const PAYOUTS = new Set(["otc.bridge_payout", "otc.lp_confirmed", "otc.ifx_payout", "otc.mercury_payout", "otc.payout_returned", "otc.payout_resent"]);
+// A failed payout (R1) and its re-send or refund (R2) follow the trade's route; B-direct's LP is the C3's rail
+const RETURNS = new Set(["otc.payout_returned", "otc.payout_resent"]);
+function resolvePayout(event, excludeId) {
+  const p = { ...event.payload };
+  delete p.payout_split; // built here, never taken from the payload
+  const c3 = p.trade_id && liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id);
+  const usd = ngn(p.usd_amount);
+  if (c3 && RETURNS.has(event.event_type)) {
+    const cp = c3.payload;
+    for (const k of ["route", "corridor", "client_id", "client_name"]) if ((p[k] === undefined || p[k] === null || p[k] === "") && cp[k]) p[k] = cp[k];
+    if (!p.lp_code && p.route === "B-DIRECT" && /^LP\d+$/.test(cp.rail || "")) p.lp_code = cp.rail;
+  }
+  if (c3 && usd) {
+    const cp = c3.payload;
+    const legs = Array.isArray(cp.legs) && cp.legs.every((l) => l.usd_owed != null) ? cp.legs : null;
+    if (legs) {
+      const owed = r2(legs.reduce((t, l) => t + ngn(l.usd_owed), 0));
+      let left = usd;
+      p.payout_split = legs.map((l, i) => {
+        const share = i === legs.length - 1 ? r2(left) : Math.abs(usd - owed) < 0.005 ? ngn(l.usd_owed) : r2((usd * ngn(l.usd_owed)) / owed);
+        left = r2(left - share);
+        return { client_id: l.client_id, trade_id: l.trade_id, usd: share };
+      });
+    } else if (cp.client_id) p.payout_split = [{ client_id: cp.client_id, trade_id: cp.trade_id, usd }];
+  }
+  event.payload = p;
+}
+
+// P2 pre-funds the beneficiary's USD before the client pays: it should be what the lock owes
+function resolvePrefunding(event) {
+  const p = event.payload;
+  const warnings = [];
+  const t = tradeDeposits(p.trade_id);
+  if (t && Number(p.rate)) {
+    const lock = t.lock.payload;
+    const owed = lockUsdOwed(lock);
+    const usd = r2(ngn(p.amount_ngn) / Number(p.rate));
+    const diff = r2(usd - owed);
+    if (Math.abs(diff) > 0.01)
+      warnings.push(`Pre-funds USD ${fmtNum(usd)}; the lock owes the beneficiary USD ${fmtNum(owed)} (NGN ${fmtNum(ngn(lock.principal_ngn))} ÷ ${lock.client_rate}): USD ${fmtNum(Math.abs(diff))} ${diff < 0 ? "short" : "over"}`);
+    if (lock.route && p.route && lock.route !== p.route) warnings.push(`Route ${p.route} differs from the lock's (${lock.route})`);
+  }
+  return { errors: [], warnings };
+}
+
+function syncClient(built, event, actor, source) {
+  if (!built.clientToAdd || clientById(built.clientToAdd.id)) return;
+  addClient({ name: built.clientToAdd.name }, actor, `Added from ${event.event_type} via ${source}`, built.clientToAdd.id);
+  const n = Number(CLIENT_ID.exec(built.clientToAdd.id)?.[1] || 0);
+  if (n > S().seq.client) S().seq.client = n;
+}
+
+// ── Trade IDs ────────────────────────────────────────────────────────────────────────────────
+// TRD-<value date YYMMDD>-<serial>, e.g. TRD-261212-0006. The serial counts up per value date
+// (IDs in the older TRD-YYYYMMDD-NNNN form count toward the same date's serial). A step that starts a
+// trade (C1 rate lock, C2 deposit, P2 pre-funding) sent with no trade_id, or "new", gets the next
+// free one; the platform's own IDs are kept as sent. Linked steps inherit theirs from the link.
+const TRADE_ID = /^TRD-(?:20)?(\d{6})-(\d{4,})$/; // TRD-YYMMDD-NNNN, or the older TRD-YYYYMMDD-NNNN
+const TRADE_DOC = /^TRD-(\d{6})-(\d{4,})-/; // Document No.: TRD-YYMMDD-NNNN-STEP
+export const STARTS_TRADE = new Set(["otc.rate_agreed", EV.C2, EV.P2]);
+const isNewTradeId = (v) => v === undefined || v === null || ["", "new"].includes(String(v).trim().toLowerCase());
+export function nextTradeId(valueDate) {
+  const day = String(valueDate || now().slice(0, 10)).replace(/-/g, "").slice(2, 8); // YYMMDD
+  // A journal rejected or refused before it reached BC never used its ID in the ledger
+  const unused = (j) => !j.bc && (j.status === "rejected" || (j.status === "failed" && j.failure_stage === "validation"));
+  // Serials already handed out survive a clear (seq.trade), so a trade ID BC has seen isn't reused
+  let max = Number(S().seq?.trade?.[day] || 0);
+  for (const j of S().journals) {
+    if (unused(j)) continue;
+    const a = TRADE_ID.exec(String(j.payload?.trade_id || "").trim());
+    if (a && a[1] === day) max = Math.max(max, Number(a[2]));
+    const b = TRADE_DOC.exec(String(j.document_no || ""));
+    if (b && b[1] === day) max = Math.max(max, Number(b[2]));
+  }
+  return `TRD-${day}-${String(max + 1).padStart(4, "0")}`;
+}
+// Remember the highest serial handed out per day (kept through a clear)
+function noteTradeId(id) {
+  const m = TRADE_ID.exec(String(id || ""));
+  if (!m) return;
+  const s = S();
+  s.seq.trade = s.seq.trade || {};
+  s.seq.trade[m[1]] = Math.max(Number(s.seq.trade[m[1]] || 0), Number(m[2]));
+}
+// Fill in a starting step's trade_id. Returns the ID assigned, or null when one was sent.
+function assignTradeId(event) {
+  if (!STARTS_TRADE.has(event.event_type) || !isNewTradeId(event.payload.trade_id)) return null;
+  event.payload = { ...event.payload, trade_id: nextTradeId(event.value_date) };
+  return event.payload.trade_id;
+}
+
+// Trades a step can carry on, for the console's trade picker: GET /api/v1/trades?event_type=…
+//   C2 / P2: open rate locks (a C1 with no C2 or P2 yet); other per-trade steps: every live trade
+//   without that step yet. Linked steps (C3, A1, B1, C4, P3) take theirs from the funding link.
+export function trades(eventType, valueDate) {
+  const js = S().journals.filter((j) => (LEDGER_STATUSES.includes(j.status) || j.status === "recorded") && inThisLedger(j) && j.payload?.trade_id);
+  const byTrade = new Map();
+  for (const j of js.slice().reverse()) {
+    const id = String(j.payload.trade_id);
+    const t = byTrade.get(id) || { trade_id: id, steps: [], value_date: j.value_date, client_id: null, client_name: null, route: null, corridor: null, lock: null };
+    t.steps.push({ id: j.id, step: j.step, event_type: j.event_type, status: j.status });
+    const p = j.payload;
+    t.client_id ||= p.client_id || null;
+    t.client_name ||= p.client_name || null;
+    t.route ||= p.route || null;
+    t.corridor ||= p.corridor || null;
+    if (j.event_type === "otc.rate_agreed") t.lock = { id: j.id, principal_ngn: p.principal_ngn, fee_ngn: p.fee_ngn, client_rate: p.client_rate, quoted_rate: p.quoted_rate };
+    byTrade.set(id, t);
+  }
+  const has = (t, ...types) => t.steps.some((s) => types.includes(s.event_type));
+  const rows = [...byTrade.values()].filter((t) =>
+    eventType === EV.C2 ? t.lock && !has(t, EV.P2, EV.C3) && (tradeDeposits(t.trade_id)?.remaining ?? 0) > 0.005 : eventType === EV.P2 ? t.lock && !has(t, EV.C2, EV.P2, EV.C3) : eventType ? !has(t, eventType) : true,
+  );
+  if (eventType === EV.C2)
+    for (const t of rows) {
+      const d = tradeDeposits(t.trade_id);
+      if (d) Object.assign(t, { due: d.due, paid: d.paid, remaining: d.remaining, deposits: d.deposits.length });
+    }
+  return { next_trade_id: nextTradeId(valueDate), rows: rows.reverse() };
+}
+
+/**
+ * Resolve and check an event's funding link. Returns the payload to build with (link ids, trade_id
+ * and prefunded filled in), the pricing book to build with, and any errors. Unlinked event types
+ * get the pooled book unchanged.
+ */
+function resolveFunding(event, excludeId) {
+  // A C2 or P2 starts a lot: nothing before it is its own, so it posts at its value (C2 the daily
+  // rate, P2 the deal rate) and relieves nothing at another trade's rate (no 79010)
+  if (event.event_type === EV.C2 || event.event_type === EV.P2) return { payload: event.payload, book: () => null, errors: [], funding: null };
+  const spec = LINKS[event.event_type];
+  if (!spec) return { payload: event.payload, book: bookFor(excludeId), errors: [], funding: null };
+  const errors = [];
+  const p = { ...event.payload };
+  delete p.legs; // a batch C3's legs are built here, never taken from the payload
+  const live = liveJournals(excludeId);
+  const label = spec.targets.map((t) => STEP_OF[t]).join(" or ");
+  let ids = linkIdsOf(p);
+  let auto = false;
+
+  if (!ids.length) {
+    if (p.trade_id) {
+      const found = live.filter((j) => spec.targets.includes(j.event_type) && j.payload?.trade_id === p.trade_id);
+      // Matched only when it's unambiguous: one live C2 / P2 / C3 carries this trade ID
+      // A C3 takes all of a trade's deposits (a short deposit and its top-ups)
+      if (found.length > 1 && !(spec.multi && found.every((j) => j.event_type === EV.C2))) {
+        errors.push(`Trade ${p.trade_id} has ${found.length} live ${label} journals (${found.map((j) => j.id).join(", ")}): send funding_journal_id${spec.multi ? "s" : ""}`);
+        return { payload: p, book: bookFor(excludeId), errors, funding: null };
+      }
+      ids = found.map((j) => j.id);
+      auto = ids.length > 0;
+    }
+    if (!ids.length) {
+      errors.push(
+        p.trade_id
+          ? `No live ${label} found for trade ${p.trade_id} in this ledger: stage it first, or send funding_journal_id${spec.multi ? "s" : ""}`
+          : `funding_journal_id${spec.multi ? "s" : ""} is required (the ${label} this step settles), or send trade_id to match it`,
+      );
+      return { payload: p, book: bookFor(excludeId), errors, funding: null };
+    }
+  }
+  if (!spec.multi && ids.length > 1) errors.push(`Link one ${label} only (got ${ids.join(", ")})`);
+
+  const targets = [];
+  for (const id of ids) {
+    const t = S().journals.find((j) => j.id === id);
+    if (!t) errors.push(`funding journal ${id} not found`);
+    else if (!spec.targets.includes(t.event_type)) errors.push(`${id} is ${t.step || t.event_type}: this step links to ${label}`);
+    else if (t.id === excludeId) errors.push(`A journal can't fund itself`);
+    else if (!LEDGER_STATUSES.includes(t.status)) errors.push(`${id} is ${t.status}: link a staged, queued or posted ${label}`);
+    else if (!inThisLedger(t)) errors.push(`${id} was posted to the ${t.bc.mode} ledger, not this one: restage the trade here`);
+    else targets.push(t);
+  }
+  if (errors.length) return { payload: p, book: bookFor(excludeId), errors, funding: null };
+
+  // A C3's sources are its C2s or P2s; other steps inherit the sources of what they link to
+  const sources = [...new Set(targets.flatMap((t) => (t.event_type === EV.C3 ? t.funding?.sources || [] : [t.id])))];
+  if (!sources.length) errors.push(`${targets[0].id} (C3) has no funding link of its own: correct it first`);
+  const kinds = new Set(targets.map((t) => (t.event_type === EV.C3 ? (isTrue(t.payload?.prefunded) ? EV.P2 : EV.C2) : t.event_type)));
+  if (kinds.size > 1) errors.push("Don't mix client deposits (C2) and pre-funding (P2) in one trade");
+  const prefundedLot = kinds.has(EV.P2);
+
+  // trade_id: inherit from a single link; a different one is a mistake
+  const tradeIds = [...new Set(targets.map((t) => t.payload?.trade_id).filter(Boolean))];
+  let assigned = null;
+  if (isNewTradeId(p.trade_id)) delete p.trade_id;
+  if (!p.trade_id && tradeIds.length === 1) p.trade_id = tradeIds[0];
+  // A batch C3 converts several trades' deposits as one trade: it gets a trade ID of its own,
+  // which the A1 / B1 / C4 linked to it inherit
+  else if (!p.trade_id && tradeIds.length > 1) p.trade_id = assigned = nextTradeId(event.value_date);
+  else if (p.trade_id && targets.length === 1 && tradeIds[0] && tradeIds[0] !== p.trade_id) errors.push(`trade_id ${p.trade_id} doesn't match ${targets[0].id} (${tradeIds[0]})`);
+
+  // prefunded follows the source (C3, C4); A1 / B1 don't exist on a pre-funded trade (P2 did that)
+  if (event.event_type === EV.C3 || event.event_type === "otc.margin_remitted") {
+    if (p.prefunded !== undefined && p.prefunded !== "" && isTrue(p.prefunded) !== prefundedLot)
+      errors.push(prefundedLot ? "Linked to pre-funding (P2): prefunded must be true" : "Linked to a client deposit (C2): prefunded must be false");
+    p.prefunded = prefundedLot;
+  } else if ((event.event_type === "otc.desk_funded" || event.event_type === "otc.lp_funded") && prefundedLot) {
+    errors.push(`Trade ${p.trade_id || ""} is pre-funded: the desk / LP was funded at P2, so there is no ${event.event_type === "otc.desk_funded" ? "A1" : "B1"}`.replace("  ", " "));
+  }
+
+  // A1 / B1 / C4 take their amounts from the C3 they settle: a value sent must match it
+  let derived = null;
+  const c3 = targets.length === 1 && targets[0].event_type === EV.C3 ? targets[0] : null;
+  if (c3 && FROM_C3[event.event_type]) {
+    const cp = c3.payload || {};
+    const route = String(cp.route || "");
+    if (!route) errors.push(`${c3.id} (C3) has no route: correct the C3 first`);
+    else if (event.event_type === "otc.desk_funded" && route !== "A") errors.push(`${c3.id} is a route ${route} trade: only route A funds the desk wallet (A1); use B1`);
+    else if (event.event_type === "otc.lp_funded" && !route.startsWith("B")) errors.push(`${c3.id} is a route ${route} trade: only route B pays a fiat LP (B1); use A1`);
+    derived = FROM_C3[event.event_type](cp, c3Economics(cp));
+    for (const [k, v] of Object.entries(derived)) {
+      if (v === undefined || v === null || v === "") {
+        delete derived[k];
+        continue;
+      }
+      const sent = p[k];
+      if (sent !== undefined && sent !== null && sent !== "") {
+        const differs = typeof v === "number" ? Math.abs(Number(sent) - v) > 0.005 : String(sent) !== String(v);
+        if (differs) errors.push(`${k} ${typeof v === "number" ? fmtNum(Number(sent)) : sent} doesn't match the C3 ${c3.id} (${typeof v === "number" ? fmtNum(v) : v}): leave it out to take it from the C3`);
+      }
+      p[k] = v;
+    }
+  }
+  // P3: a client paying in parts posts each payment as a top-up (P3B, P3C…) on the same P2
+  if (event.event_type === "otc.prefunded_client_paid" && targets.length === 1) {
+    const before = live.filter((j) => j.event_type === event.event_type && (j.funding?.links || []).includes(targets[0].id) && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
+    if (before.length) p.payment_seq = before.length + 1;
+    else delete p.payment_seq;
+    if (p.payment_seq > 26) errors.push(`${targets[0].id} has 26 client payments already`);
+  }
+  // C2R: a second refund from the same deposits posts as C2RB, C2RC…
+  if (event.event_type === "otc.client_refund") {
+    const before = live.filter((j) => j.event_type === event.event_type && (j.funding?.sources || []).some((s) => sources.includes(s)) && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
+    if (before.length) p.refund_seq = before.length + 1;
+    else delete p.refund_seq;
+    if (p.refund_seq > 26) errors.push(`${sources.join(", ")} has 26 refunds already`);
+    // KongaPay's payout fee on the refund posts to 50110, which carries ROUTE: take it from the
+    // trade's rate lock (C1) when the platform leaves it out
+    if (!p.route && p.trade_id) {
+      const route = tradeDeposits(p.trade_id, excludeId)?.lock?.payload?.route;
+      if (route) p.route = route;
+    }
+  }
+
+  if (spec.multi) {
+    p.funding_journal_ids = ids;
+    delete p.funding_journal_id;
+  } else {
+    p.funding_journal_id = ids[0];
+    delete p.funding_journal_ids;
+  }
+
+  // A batch C3 over several trades: one leg per client trade, so client money and revenue post
+  // by client (rules.js C3). Locks give each leg's principal, fee and USD owed.
+  let lotBooks = {};
+  const warnings = [];
+  if (event.event_type === EV.C3 && !errors.length) {
+    const groups = new Map();
+    for (const t of targets) {
+      const key = t.payload?.trade_id || t.id;
+      groups.set(key, [...(groups.get(key) || []), t]);
+    }
+    if (groups.size > 1) {
+      const legs = [...groups.entries()].map(([key, ts]) => {
+        const lock = tradeDeposits(ts[0].payload?.trade_id)?.lock?.payload || null;
+        const cp = ts[0].payload || {};
+        const ids = ts.map((t) => t.id);
+        const lotBook = lotBookFor(ids, excludeId);
+        return {
+          key,
+          trade_id: cp.trade_id || null,
+          client_id: lock?.client_id || cp.client_id || null,
+          client_name: lock?.client_name || cp.client_name || null,
+          sources: ids,
+          ...(lock ? { principal_ngn: ngn(lock.principal_ngn), fee_ngn: ngn(lock.fee_ngn), client_rate: Number(lock.client_rate), usd_owed: lockUsdOwed(lock) } : {}),
+          amount_ngn: prefundedLot ? null : openIn(lotBook, "21010", true),
+          lotBook,
+        };
+      });
+      const full = legs.every((l) => l.principal_ngn != null);
+      const sum = (k) => r2(legs.reduce((t, l) => t + ngn(l[k]), 0));
+      const list = (k) => legs.map((l) => `${l.key} ${fmtNum(l[k])}`).join(" + ");
+      let split = true;
+      if (full) {
+        if (Math.abs(sum("principal_ngn") - ngn(p.principal_ngn)) > 0.005) errors.push(`principal_ngn ${fmtNum(ngn(p.principal_ngn))} doesn't match the batch's rate locks: ${list("principal_ngn")} = ${fmtNum(sum("principal_ngn"))}`);
+        if (Math.abs(sum("fee_ngn") - ngn(p.fee_ngn)) > 0.005) errors.push(`fee_ngn ${fmtNum(ngn(p.fee_ngn))} doesn't match the batch's rate locks: ${list("fee_ngn")} = ${fmtNum(sum("fee_ngn"))}`);
+        if (p.usd_owed === undefined || p.usd_owed === null || p.usd_owed === "") p.usd_owed = sum("usd_owed");
+        else if (Math.abs(ngn(p.usd_owed) - sum("usd_owed")) > 0.005) errors.push(`usd_owed ${fmtNum(ngn(p.usd_owed))} doesn't match the batch's rate locks (each client rounded down): ${list("usd_owed")} = ${fmtNum(sum("usd_owed"))}`);
+        if (!prefundedLot)
+          for (const l of legs) {
+            const due = r2(l.principal_ngn + l.fee_ngn);
+            if (due - l.amount_ngn > 0.005) errors.push(`${l.key} has NGN ${fmtNum(l.amount_ngn)} deposited, short of its lock's NGN ${fmtNum(due)}: stage a top-up deposit first`);
+          }
+      } else {
+        const unlocked = legs.filter((l) => l.principal_ngn == null).map((l) => l.key);
+        // Without locks the client split is the deposits themselves: only when they are exactly the batch
+        if (prefundedLot || Math.abs(sum("amount_ngn") - r2(ngn(p.principal_ngn) + ngn(p.fee_ngn))) > 0.005) {
+          split = false;
+          warnings.push(`${unlocked.join(", ")} ${unlocked.length > 1 ? "have" : "has"} no rate lock, and the deposits don't match the batch exactly: the C3 isn't split by client`);
+        } else warnings.push(`${unlocked.join(", ")} ${unlocked.length > 1 ? "have" : "has"} no rate lock: client money is split by client, revenue isn't`);
+      }
+      if (split) {
+        p.legs = legs.map(({ lotBook, ...l }) => l);
+        lotBooks = Object.fromEntries(legs.map((l) => [l.key, l.lotBook]));
+      }
+    }
+  }
+
+  const book = lotBookFor(sources, excludeId);
+  const rel = spec.relieves(p);
+  const fmt = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (rel && !errors.length) {
+    const open = openIn(book, rel.account, rel.credit);
+    if (rel.amount - open > 0.005)
+      errors.push(
+        event.event_type === "otc.prefunded_client_paid"
+          ? `NGN ${fmt(rel.amount)} is more than the NGN ${fmt(open)} still due on 11010 for ${sources.join(", ")}: the client paid more than the receivable; book the excess as a client deposit (C2)`
+          : `NGN ${fmt(rel.amount)} is more than the NGN ${fmt(open)} open on ${rel.account} for ${sources.join(", ")}`,
+      );
+    // A client paying part of a pre-funded trade: the rest is still due
+    else if (event.event_type === "otc.prefunded_client_paid" && open - rel.amount > 0.005)
+      warnings.push(`NGN ${fmt(r2(open - rel.amount))} still due on 11010 for ${sources.join(", ")}: stage a top-up payment (P3) when the client pays the rest`);
+    // A deposit larger than the trade: the rest stays the client's money on 21010
+    else if (event.event_type === EV.C3 && open - rel.amount > 0.005)
+      warnings.push(`NGN ${fmt(r2(open - rel.amount))} stays open on 21010 for ${sources.join(", ")}: it can fund a later C3 or be refunded`);
+  }
+  return { payload: p, book, lotBooks, errors, warnings, funding: { links: ids, sources, auto }, assigned, derived };
+}
+
+// What a step can link to, with each lot's open naira: GET /api/v1/funding-sources?event_type=…
+export function fundingSources(eventType) {
+  const spec = LINKS[eventType];
+  if (!spec) throw new ApiError(400, `${eventType || "event_type"} doesn't take a funding link`);
+  const live = liveJournals();
+  const lockOf = (tradeId) => tradeId && live.concat(S().journals.filter((j) => j.status === "recorded")).find((j) => j.event_type === "otc.rate_agreed" && j.payload?.trade_id === tradeId);
+  const rows = [];
+  for (const t of live.filter((j) => spec.targets.includes(j.event_type))) {
+    const sources = t.event_type === EV.C3 ? t.funding?.sources || [] : [t.id];
+    if (!sources.length) continue;
+    const book = lotBookFor(sources);
+    const open = {};
+    for (const [acct, credit] of [["21010", true], ["13013", false], ["11010", false]]) {
+      const b = book("STABYL-PAY", acct, "NGN");
+      const amt = openIn(book, acct, credit);
+      if (Math.abs(amt) > 0.005) open[acct] = { ngn: amt, book_rate: b?.lcy ? Math.abs(b.fcy / b.lcy) : null };
+    }
+    const prefunded = t.event_type === EV.P2 || (t.event_type === EV.C3 && isTrue(t.payload?.prefunded));
+    const linked = live.filter((j) => (j.funding?.links || []).includes(t.id)).map((j) => ({ id: j.id, step: j.step, status: j.status }));
+    // Only what this step can still use
+    const usable =
+      eventType === "otc.client_refund"
+        ? (open["21010"]?.ngn || 0) > 0.005
+        : eventType === EV.C3
+        ? t.event_type === EV.C2
+          ? (open["21010"]?.ngn || 0) > 0.005
+          : !live.some((j) => j.event_type === EV.C3 && (j.funding?.sources || []).includes(t.id))
+        : eventType === "otc.prefunded_client_paid"
+          ? (open["11010"]?.ngn || 0) > 0.005
+          : (open["13013"]?.ngn || 0) > 0.005 && !(prefunded && eventType !== "otc.margin_remitted");
+    if (!usable) continue;
+    const p = t.payload || {};
+    const lock = lockOf(p.trade_id)?.payload;
+    rows.push({
+      id: t.id,
+      step: STEP_OF[t.event_type],
+      status: t.status,
+      document_no: t.document_no,
+      trade_id: p.trade_id || null,
+      client_id: p.client_id || lock?.client_id || null,
+      client_name: p.client_name || lock?.client_name || null,
+      route: p.route || lock?.route || null,
+      corridor: p.corridor || null,
+      value_date: t.value_date,
+      amount_ngn: ngn(p.amount_ngn) || ngn(p.principal_ngn) + ngn(p.fee_ngn),
+      prefunded,
+      sources,
+      open,
+      lock: lock ? { principal_ngn: lock.principal_ngn, fee_ngn: lock.fee_ngn, client_rate: lock.client_rate, quoted_rate: lock.quoted_rate } : null,
+      linked,
+    });
+  }
+  return rows;
+}
+
+// A journal's funding links both ways, with its lot's open naira: GET /api/v1/journals/:id/funding
+export function journalFunding(id) {
+  const j = find(id);
+  const brief = (x) => ({ id: x.id, step: x.step, document_no: x.document_no, status: x.status, value_date: x.value_date });
+  const fundedBy = (j.funding?.links || []).map((l) => S().journals.find((x) => x.id === l)).filter(Boolean).map(brief);
+  const linked = S().journals.filter((x) => (x.funding?.links || []).includes(j.id)).map(brief).reverse();
+  // A deposit converted in a batch shares the batch C3's lot: show that whole lot, not its own slice
+  const joined = [EV.C2, EV.P2].includes(j.event_type) && liveJournals().find((x) => x.event_type === EV.C3 && (x.funding?.sources || []).includes(j.id));
+  const sources = [EV.C2, EV.P2].includes(j.event_type) ? joined?.funding.sources || [j.id] : j.funding?.sources || [];
+  const open = {};
+  if (sources.length && LEDGER_STATUSES.includes(j.status)) {
+    const book = lotBookFor(sources);
+    for (const [acct, credit] of [["21010", true], ["13013", false], ["11010", false]]) {
+      const b = book("STABYL-PAY", acct, "NGN");
+      if (b && (Math.abs(b.fcy) > 0.005 || Math.abs(b.lcy) > 0.005)) open[acct] = { ngn: openIn(book, acct, credit), usd: r2((credit ? -1 : 1) * b.lcy), book_rate: b.lcy ? Math.abs(b.fcy / b.lcy) : null };
+    }
+  }
+  // A deposit converted in a batch: the batch's trade ID, so the trade's trail shows where it went
+  const batchedInto = joined && joined.payload?.trade_id !== j.payload?.trade_id ? { id: joined.id, trade_id: joined.payload?.trade_id || null } : null;
+  return { funded_by: fundedBy, linked, sources, auto: !!j.funding?.auto, backfilled: !!j.funding?.backfilled, open, batched_into: batchedInto };
+}
+
+// One-off: link journals staged before funding links existed, oldest first, by trade_id (a C3
+// with no trade-matched C2 falls back to the same client and amount). Records the link only;
+// amounts already posted don't change. POST /api/v1/admin/backfill-funding
+export function backfillFunding() {
+  const live = liveJournals().slice().reverse();
+  const used = new Set(live.flatMap((j) => j.funding?.sources || []));
+  const linked = [], unlinked = [];
+  for (const j of live) {
+    const spec = LINKS[j.event_type];
+    if (!spec || j.funding) continue;
+    const p = j.payload || {};
+    const before = live.slice(0, live.indexOf(j));
+    let targets = p.trade_id ? before.filter((t) => spec.targets.includes(t.event_type) && t.payload?.trade_id === p.trade_id) : [];
+    if (!targets.length && j.event_type === EV.C3 && !isTrue(p.prefunded)) {
+      const amt = r2(ngn(p.principal_ngn) + ngn(p.fee_ngn));
+      targets = before.filter((t) => t.event_type === EV.C2 && !used.has(t.id) && t.payload?.client_id === p.client_id && r2(ngn(t.payload?.amount_ngn)) === amt).slice(0, 1);
+    }
+    if (!spec.multi) targets = targets.slice(0, 1);
+    const sources = [...new Set(targets.flatMap((t) => (t.event_type === EV.C3 ? t.funding?.sources || [] : [t.id])))];
+    if (!sources.length) {
+      unlinked.push({ id: j.id, step: j.step, trade_id: p.trade_id || null });
+      continue;
+    }
+    sources.forEach((s) => used.add(s));
+    j.funding = { links: targets.map((t) => t.id), sources, auto: true, backfilled: true };
+    j.history.push({ at: now(), action: "linked", by: "engine", note: `${fundingNote(j.funding)} (backfilled; amounts unchanged)` });
+    linked.push({ id: j.id, step: j.step, links: j.funding.links });
+  }
+  store.save();
+  return { linked, unlinked };
+}
+
+// Build with the funding link resolved: the link's errors fail the journal like any other
+function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
+  const started = assignTradeId(event);
+  const client = resolveClient(event, source);
+  event.payload = client.payload;
+  if (PAYOUTS.has(event.event_type)) resolvePayout(event, excludeId);
+  const deposit = event.event_type === EV.C2 ? resolveDeposit(event, excludeId) : event.event_type === EV.P2 ? resolvePrefunding(event) : { errors: [], warnings: [] };
+  if (deposit.payload) event.payload = deposit.payload;
+  const link = resolveFunding(event, excludeId);
+  event.payload = link.payload;
+  const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {} });
+  built.errors.unshift(...client.errors, ...deposit.errors, ...link.errors);
+  built.warnings.push(...client.warnings, ...deposit.warnings, ...(link.warnings || []));
+  built.clientToAdd = client.add;
+  built.funding = link.funding;
+  built.assignedTradeId = started || link.assigned || null;
+  built.derived = link.derived || null;
+  return built;
+}
+const assignedNote = (built) => built.assignedTradeId && { action: "trade_id", by: "engine", note: `Trade ID ${built.assignedTradeId} assigned (next serial for ${built.assignedTradeId.slice(4, 10)})` };
+const fundingNote = (f) => f && `Linked to ${f.links.join(", ")}${f.auto ? " (matched by trade_id)" : ""}; lot ${f.sources.join(", ")}`;
+
+// The platform's own ID for an event (its idempotency key, and BC's External Document No.)
+const refOf = (j) => j.reference ?? j.external_id;
+
+// Per-transaction OTC steps post under trade ID + step code. The same step twice for one trade
+// would reuse a Document No., and posting checks BC by Document No. before sending, so the second
+// would be taken as already posted. Refuse it at staging instead.
+function checkTradeDocument(built, selfId) {
+  if (!built.tradeDocument || built.errors.length) return;
+  const other = S().journals.find((j) => j.id !== selfId && j.document_no === built.documentNo && j.status !== "rejected" && !(j.status === "failed" && j.failure_stage === "validation"));
+  if (other)
+    built.errors.push(
+      `Document No. ${built.documentNo} is already used by ${other.id} (${other.step}, ${refOf(other)}): this trade already has step ${built.documentNo.split("-").pop()}. Correct or reject that journal, or check the trade_id.`,
+    );
+}
+
+function flatten(documents) {
+  return documents.flatMap((d) => d.lines.map((l) => ({ ...l, company: d.company })));
+}
+
+function toUsd(amount, currency, date) {
+  const r = ratesOn(S(), date).rates[currency];
+  return r ? r2(amount / r) : null;
+}
+
+// Build at the rates of the event's value date (rate history), and say so on the lines that use them.
+function build(event, state, opts) {
+  const on = ratesOn(state, event.value_date);
+  const built = buildJournal(event, { ...opts, rates: on.rates, charges: otcCharges(state) });
+  const daily = built.documents.flatMap((d) => d.lines.filter((l) => l.rate_source === "BC daily rate" && l.currency !== d.lcy));
+  for (const l of daily) l.rate_date = on.rate_date;
+  if (daily.length && !on.exact && event.value_date)
+    built.warnings.push(on.rate_date ? `No daily rates for ${event.value_date}; used ${on.rate_date}'s` : `No daily rates for ${event.value_date}; used the current rates`);
+  return built;
+}
+
+export function preview(body, { source = "api" } = {}) {
+  const event = normaliseEvent(body);
+  const state = S();
+  const built = buildLinked(event, state, docNoFactory(state, true), undefined, source);
+  checkTradeDocument(built);
+  return shapePreview(event, built);
+}
+
+function shapePreview(event, built) {
+  return {
+    event_type: event.event_type,
+    step: built.rule?.step,
+    product: built.product,
+    valid: built.errors.length === 0,
+    document_no: built.documentNo || null,
+    errors: built.errors,
+    warnings: built.warnings,
+    documents: built.documents,
+    memo: built.memo,
+    headline: built.headline,
+    intercompany: built.documents.length > 1,
+    memo_only: !!built.memoOnly,
+    funding: built.funding || null,
+    assigned_trade_id: built.assignedTradeId || null,
+    derived: built.derived || null,
+    payload: event.payload,
+  };
+}
+
+export function submit(body, actor, { source = "api" } = {}) {
+  const event = normaliseEvent(body);
+  const state = S();
+  if (!event.external_id) throw new ApiError(400, "external_id is required (the Stabyl platform transaction or batch ID; used for idempotency)");
+  const dup = state.journals.find((j) => refOf(j) === event.external_id);
+  if (dup) throw new ApiError(409, `external_id ${event.external_id} was already received`, { journal_id: dup.id, existing_status: dup.status });
+
+  const built = buildLinked(event, state, docNoFactory(state, false), undefined, source);
+  checkTradeDocument(built);
+  if (!built.errors.length) syncClient(built, event, actor, source);
+  const at = now();
+  const failed = built.errors.length > 0;
+  const headline = built.headline || { amount: 0, currency: "USD" };
+  const journal = {
+    id: `JRN-${String(++state.seq.journal).padStart(6, "0")}`,
+    reference: event.external_id, // the platform's ID: idempotency key and BC External Document No.
+    // trade ID + step for per-transaction OTC; a journal that fails validation keeps the platform's ID until corrected
+    external_id: built.tradeDocument && !failed ? built.documentNo : event.external_id,
+    event_type: event.event_type,
+    step: built.rule?.step || null,
+    title: built.rule?.title || event.event_type,
+    product: built.product || null,
+    route: built.route || null,
+    corridor: built.corridor || null,
+    value_date: event.value_date,
+    transaction_date: event.value_date,
+    status: failed ? "failed" : built.memoOnly ? "recorded" : "draft",
+    failure_stage: failed ? "validation" : null,
+    source,
+    payload: event.payload,
+    funding: built.funding || null,
+    documents: built.documents,
+    lines: flatten(built.documents),
+    document_no: built.documentNo || null,
+    errors: built.errors,
+    warnings: built.warnings,
+    memo: built.memo,
+    intercompany: built.documents.length > 1,
+    amount: headline.amount,
+    currency: headline.currency,
+    reporting_amount: toUsd(headline.amount, headline.currency, event.value_date),
+    counterparty: headline.counterparty || "",
+    submitted_by: actor,
+    submitted_at: at,
+    approved_by: null,
+    approved_at: null,
+    posted_at: null,
+    bc: null,
+    history: [
+      { at, action: "received", by: actor, note: `${event.event_type} via ${source}` },
+      ...(built.assignedTradeId ? [{ at, ...assignedNote(built) }] : []),
+      ...(built.funding ? [{ at, action: "linked", by: "engine", note: fundingNote(built.funding) }] : []),
+    ],
+  };
+  journal.history.push(
+    failed
+      ? { at, action: "validation_failed", by: "engine", note: `${built.errors.length} error(s)` }
+      : built.memoOnly
+        ? { at, action: "recorded", by: "engine", note: `Memo only (${built.rule.step}): no G/L entry, nothing to approve or post` }
+        : { at, action: "staged", by: "engine", note: `${journal.documents.length} document(s), ${journal.lines.length} lines, balanced` },
+  );
+  state.journals.unshift(journal);
+  if (!failed) noteTradeId(journal.payload?.trade_id); // a journal refused at validation never used its ID
+  store.save();
+  return journal;
+}
+
+export function resubmit(id, body, actor) {
+  const state = S();
+  const j = find(id);
+  if (!["failed", "draft", "rejected", "recorded"].includes(j.status)) throw new ApiError(409, `Only staged, recorded, failed or rejected journals can be corrected (status is ${j.status})`);
+  if (j.status === "failed" && RETRYABLE_STAGES.includes(j.failure_stage)) {
+    throw new ApiError(409, "Business Central may already hold some of this journal's documents; post it again instead (it sends only what's missing). Correcting would assign new document numbers.");
+  }
+  requireNoDependents(j, "corrected");
+  const event = normaliseEvent({ event_type: j.event_type, external_id: refOf(j), value_date: body.value_date || j.value_date, payload: body.payload || j.payload });
+  const source = actor === "stabyl-platform" ? "api" : "console";
+  const built = buildLinked(event, state, docNoFactory(state, false), j.id, source);
+  checkTradeDocument(built, j.id);
+  if (!built.errors.length) syncClient(built, event, actor, source);
+  const at = now();
+  const failed = built.errors.length > 0;
+  const headline = built.headline || { amount: j.amount, currency: j.currency };
+  Object.assign(j, {
+    value_date: event.value_date,
+    transaction_date: event.value_date,
+    payload: event.payload,
+    funding: built.funding || null,
+    documents: built.documents,
+    lines: flatten(built.documents),
+    document_no: built.documentNo,
+    reference: event.external_id,
+    external_id: built.tradeDocument && !failed ? built.documentNo : event.external_id,
+    errors: built.errors,
+    warnings: built.warnings,
+    memo: built.memo,
+    route: built.route || null,
+    corridor: built.corridor || null,
+    status: failed ? "failed" : built.memoOnly ? "recorded" : "draft",
+    failure_stage: failed ? "validation" : null,
+    amount: headline.amount,
+    currency: headline.currency,
+    reporting_amount: toUsd(headline.amount, headline.currency, event.value_date),
+    counterparty: headline.counterparty || j.counterparty,
+    approved_by: null,
+    approved_at: null,
+    bc: null,
+  });
+  if (built.assignedTradeId) j.history.push({ at, ...assignedNote(built) });
+  if (built.funding) j.history.push({ at, action: "linked", by: "engine", note: fundingNote(built.funding) });
+  j.history.push({ at, action: failed ? "resubmit_failed" : "resubmitted", by: actor, note: failed ? built.errors[0] : "Corrected and re-staged" });
+  store.save();
+  return j;
+}
+
+export function find(id) {
+  const j = S().journals.find((x) => x.id === id || x.external_id === id || x.reference === id);
+  if (!j) throw new ApiError(404, `Journal ${id} not found`);
+  return j;
+}
+
+export function list({ status, product, q, company, account, from, to, limit } = {}) {
+  let rows = S().journals;
+  if (status && status !== "all") rows = rows.filter((j) => j.status === status);
+  if (product && product !== "all") rows = rows.filter((j) => j.product === product);
+  if (company) rows = rows.filter((j) => j.documents.some((d) => d.company === company));
+  if (account && account !== "all") rows = rows.filter((j) => j.lines.some((l) => l.account_no === account));
+  if (from) rows = rows.filter((j) => j.value_date >= from);
+  if (to) rows = rows.filter((j) => j.value_date <= to);
+  if (q) {
+    const s = q.toLowerCase();
+    rows = rows.filter((j) => [j.id, j.external_id, j.reference, j.counterparty, j.title, j.document_no, j.event_type, ...j.lines.map((l) => l.description)].some((v) => String(v || "").toLowerCase().includes(s)));
+  }
+  return limit ? rows.slice(0, Number(limit)) : rows;
+}
+
+// Guards on funding links. A linked step waits for what funds it to be posted, so BC never holds
+// a relief before the balance it relieves. And a C2 / P2 / C3 that other steps link to can't be
+// rejected or corrected while those steps stand: they were built on its amounts and rate.
+function requireFundingPosted(j, verb) {
+  const pending = (j.funding?.links || []).map((id) => S().journals.find((x) => x.id === id) || { id, step: "?", status: "missing" }).filter((t) => t.status !== "posted");
+  if (pending.length)
+    throw new ApiError(409, `${j.id} can't be ${verb} until what funds it is posted: ${pending.map((t) => `${t.id} (${t.step}, ${t.status})`).join(", ")}`, { pending: pending.map((t) => t.id) });
+}
+function requireNoDependents(j, verb) {
+  const deps = S().journals.filter((x) => x.id !== j.id && x.status !== "rejected" && (x.funding?.links || []).includes(j.id));
+  if (deps.length) {
+    const many = deps.length > 1;
+    throw new ApiError(409, `${j.id} can't be ${verb}: ${deps.map((x) => `${x.id} (${x.step}, ${x.status})`).join(", ")} ${many ? "are" : "is"} linked to it. Reject ${many ? "them" : "it"} first.`, { dependents: deps.map((x) => x.id) });
+  }
+}
+
+export function approve(id, actor) {
+  const j = find(id);
+  if (j.status !== "draft") throw new ApiError(409, `Only staged journals can be approved (status is ${j.status})`);
+  requireFundingPosted(j, "approved");
+  if (S().settings.makerChecker && j.submitted_by === actor) throw new ApiError(403, "Maker-checker: the person who submitted a journal cannot approve it");
+  j.status = "queued";
+  j.approved_by = actor;
+  j.approved_at = now();
+  j.history.push({ at: j.approved_at, action: "approved", by: actor, note: "Queued for Business Central" });
+  store.save();
+  return j;
+}
+
+export function reject(id, actor, reason) {
+  const j = find(id);
+  if (!["draft", "queued", "failed", "recorded"].includes(j.status)) throw new ApiError(409, `Cannot reject a ${j.status} journal`);
+  requireNoDependents(j, "rejected");
+  j.status = "rejected";
+  j.history.push({ at: now(), action: "rejected", by: actor, note: reason || "Rejected" });
+  store.save();
+  return j;
+}
+
+export function bcRequestFor(id) {
+  return buildBcRequest(find(id), S().settings);
+}
+
+function recordPost(j, actor, request, res, started, mode) {
+  const state = S();
+  const at = now();
+  const log = {
+    id: `BC-${String(++state.seq.bc).padStart(5, "0")}`,
+    at,
+    mode,
+    journal_id: j.id,
+    external_id: j.external_id,
+    companies: j.documents.map((d) => d.company),
+    lines: j.lines.length,
+    status: res.status,
+    ok: res.ok,
+    duration_ms: Date.now() - started + (mode === "live" ? 0 : 180 + Math.round(Math.random() * 320)),
+    request,
+    response: res.body,
+  };
+  state.bcLog.unshift(log);
+  state.bcLog = state.bcLog.slice(0, 300);
+  if (res.ok) {
+    j.status = "posted";
+    // a retried partial or transport failure: clear what the earlier failure recorded
+    j.errors = [];
+    delete j.failure_stage;
+    delete j.bc_partial_entries;
+    j.posted_at = at;
+    j.bc = { request_id: log.id, mode, entries: res.entries };
+    j.history.push({ at, action: "posted", by: actor, note: res.entries.map((e) => `${e.company} G/L ${e.gl_entry_from ?? "?"}–${e.gl_entry_to ?? "?"}`).join(" · ") });
+  } else {
+    j.status = "failed";
+    // Transport failures and partial posts keep their document numbers so they can be posted again
+    // safely (see findPostable): posting again checks BC first and sends only what's missing
+    const code = res.body.error.code;
+    j.failure_stage = code === "Stabyl_Transport" ? "bc_transport" : code === "Stabyl_PartiallyPosted" ? "bc_partial" : "business_central";
+    if (res.entries?.some((e) => e.gl_entry_from != null)) j.bc_partial_entries = res.entries;
+    j.errors = [`Business Central ${res.status}: ${res.body.error.message}`];
+    j.bc = { request_id: log.id, mode, error: res.body.error };
+    j.history.push({ at, action: "bc_rejected", by: "Business Central", note: res.body.error.message });
+  }
+  store.save();
+  return j;
+}
+
+// Failures where BC may hold some or all of the documents: post again (same numbers), never resubmit
+const RETRYABLE_STAGES = ["bc_transport", "bc_partial"];
+
+function findPostable(id) {
+  const j = find(id);
+  const retryable = j.status === "failed" && RETRYABLE_STAGES.includes(j.failure_stage);
+  if (j.status !== "queued" && !retryable) throw new ApiError(409, `Only approved (queued) journals can be posted (status is ${j.status})`);
+  requireFundingPosted(j, "posted");
+  return j;
+}
+
+/** Post synchronously against the local simulator (used by the seed, and in simulated mode). */
+export function postSimulated(id, actor) {
+  const state = S();
+  const j = findPostable(id);
+  const started = Date.now();
+  const request = buildBcRequest(j, state.settings);
+  return recordPost(j, actor, request, simulatePost(j, state), started, "simulated");
+}
+
+/** Post to Business Central: a real environment when BC_MODE=live, otherwise the simulator. */
+export async function post(id, actor) {
+  if (!isLive()) return postSimulated(id, actor);
+  const state = S();
+  const j = findPostable(id);
+  j.status = "posting"; // blocks a second post while the request is in flight
+  const started = Date.now();
+  let res;
+  try {
+    res = await livePost(j, state.settings);
+  } catch (e) {
+    if (e instanceof BcError && !e.status) {
+      // Set-up problem found before anything was written (settings, company, batch): stay queued
+      j.status = "queued";
+      throw new ApiError(502, e.message);
+    }
+    // Transport failure: BC may or may not have committed. Posting again (after resubmit) checks
+    // BC for existing G/L entries on these document numbers before sending anything.
+    res = {
+      ok: false,
+      status: e.status || 502,
+      body: { error: { code: "Stabyl_Transport", message: `${e.message}. Post again to retry: it checks Business Central for existing entries first.` } },
+      entries: [],
+      request: null,
+    };
+  }
+  return recordPost(j, actor, res.request || buildBcRequest(j, state.settings), res, started, "live");
+}
+
+export async function bulk(action, ids, actor) {
+  const results = [];
+  // Oldest first, so a C2 is posted before the C3 linked to it; rejects newest first, so linked
+  // steps go before what funds them
+  const ordered = [...ids].sort((a, b) => (action === "reject" ? b.localeCompare(a) : a.localeCompare(b)));
+  for (const id of ordered) {
+    try {
+      const j = action === "approve" ? approve(id, actor) : action === "post" ? await post(id, actor) : reject(id, actor, "Bulk reject");
+      results.push({ id, ok: true, status: j.status });
+    } catch (e) {
+      results.push({ id, ok: false, error: e.message });
+    }
+  }
+  return { action, results, ok: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
+}
+
+// ───────────────────────── Ledger views ─────────────────────────
+
+function movements(company) {
+  const map = {};
+  for (const j of S().journals) {
+    const kind = j.status === "posted" ? "posted" : j.status === "draft" || j.status === "queued" ? "pending" : null;
+    if (!kind) continue;
+    for (const d of j.documents) {
+      if (d.company !== company) continue;
+      for (const l of d.lines) {
+        const m = (map[l.account_no] ||= { posted: 0, pending: 0 });
+        m[kind] += l.debit - l.credit;
+      }
+    }
+  }
+  return map;
+}
+
+export function balances(company = "STABYL-PAY") {
+  if (!companyById(company)) throw new ApiError(404, `Unknown company ${company}`);
+  const mv = movements(company);
+  const openings = S().openings[company] || {};
+  const rows = ACCOUNTS.filter((a) => a.companies.includes(company)).map((a) => {
+    const opening = openings[a.no] || 0;
+    const movement = r2(mv[a.no]?.posted || 0);
+    const pending = r2(mv[a.no]?.pending || 0);
+    const net = r2(opening + movement);
+    return {
+      account_no: a.no,
+      name: a.name,
+      category: a.category,
+      currency: a.currency,
+      account_type: a.type,
+      indentation: a.indentation || 0,
+      opening_balance: opening,
+      movement,
+      pending,
+      net, // this account's own postings only, so trial balances never count a total twice
+      balance: Math.abs(net),
+      side: net > 0 ? "Dr" : net < 0 ? "Cr" : "",
+    };
+  });
+  // Total accounts (e.g. 13010) display the sum of the accounts in their totaling range, as BC does
+  for (const t of rows.filter((r) => r.account_type === "Total")) {
+    const [from, to] = accountByNo(t.account_no).totaling.split("..");
+    const sum = r2(rows.filter((r) => r.account_type === "Posting" && r.account_no >= from && r.account_no <= to).reduce((s, r) => s + r.net, t.net));
+    Object.assign(t, { total_net: sum, balance: Math.abs(sum), side: sum > 0 ? "Dr" : sum < 0 ? "Cr" : "" });
+  }
+  return rows;
+}
+
+export function setOpening(company, accountNo, amount) {
+  if (!companyById(company)) throw new ApiError(404, `Unknown company ${company}`);
+  const a = accountByNo(accountNo);
+  if (!a || !a.companies.includes(company)) throw new ApiError(404, `Account ${accountNo} is not set up in ${company}`);
+  if (a.type !== "Posting") throw new ApiError(400, `${accountNo} ${a.name} is a ${a.type} account; enter opening balances on ${a.totaling}`);
+  S().openings[company][accountNo] = r2(amount);
+  store.save();
+  return { company, account_no: accountNo, opening_balance: r2(amount) };
+}
+
+export function accountHistory(company, accountNo) {
+  const a = accountByNo(accountNo);
+  if (!a) throw new ApiError(404, `Account ${accountNo} not found`);
+  const rows = [];
+  for (const j of S().journals) {
+    if (!["posted", "draft", "queued"].includes(j.status)) continue;
+    for (const d of j.documents) {
+      if (d.company !== company) continue;
+      for (const l of d.lines) {
+        if (l.account_no !== accountNo) continue;
+        rows.push({ journal_id: j.id, reference: refOf(j), status: j.status, value_date: j.value_date, document_no: d.document_no, description: l.description, currency: l.currency, amount_fcy: l.amount_fcy, debit: l.debit, credit: l.credit, dims: l.dims, step: j.step });
+      }
+    }
+  }
+  rows.sort((x, y) => (x.value_date < y.value_date ? -1 : x.value_date > y.value_date ? 1 : x.journal_id < y.journal_id ? -1 : 1));
+  let run = S().openings[company]?.[accountNo] || 0;
+  for (const r of rows) {
+    if (r.status === "posted") run = r2(run + r.debit - r.credit);
+    r.running_balance = r.status === "posted" ? run : null;
+  }
+  const company_ = companyById(company);
+  return { account: a, company: company_, opening_balance: S().openings[company]?.[accountNo] || 0, rows: rows.reverse() };
+}
+
+export function trialBalance(company = "STABYL-PAY") {
+  if (company === "GROUP") return groupTrialBalance();
+  const c = companyById(company);
+  if (!c) throw new ApiError(404, `Unknown company ${company}`);
+  const rows = balances(company)
+    .filter((b) => b.net !== 0)
+    .map((b) => ({ account_no: b.account_no, name: b.name, category: b.category, debit: b.net > 0 ? b.net : 0, credit: b.net < 0 ? -b.net : 0 }));
+  return totals({ company: c.id, company_name: c.name, currency: c.lcy, rows });
+}
+
+function groupTrialBalance() {
+  const rates = S().rates;
+  const map = {};
+  let elimination = 0;
+  for (const c of COMPANIES) {
+    for (const b of balances(c.id)) {
+      if (!b.net) continue;
+      const usd = r2(b.net / rates[c.lcy]);
+      if (accountByNo(b.account_no)?.intercompany) {
+        elimination += usd;
+        continue;
+      }
+      const row = (map[b.account_no] ||= { account_no: b.account_no, name: b.name, category: b.category, net: 0 });
+      row.net = r2(row.net + usd);
+    }
+  }
+  const rows = Object.values(map)
+    .filter((r) => r.net)
+    .sort((a, b) => a.account_no.localeCompare(b.account_no))
+    .map((r) => ({ account_no: r.account_no, name: r.name, category: r.category, debit: r.net > 0 ? r.net : 0, credit: r.net < 0 ? -r.net : 0 }));
+  const tb = totals({ company: "GROUP", company_name: "Stabyl group · management view (USD, closing rate)", currency: "USD", rows });
+  const diff = r2(tb.total_debit - tb.total_credit);
+  if (diff) {
+    // Every balance is at one closing rate, so each company stays balanced: the only difference
+    // left is intercompany that doesn't eliminate. It's an exception to investigate, not a plug.
+    tb.rows.push({ account_no: "IC-DIFF", name: "Unreconciled intercompany difference (investigate)", category: "exception", debit: diff < 0 ? -diff : 0, credit: diff > 0 ? diff : 0 });
+    Object.assign(tb, totals(tb));
+  }
+  tb.ic_eliminated_usd = r2(elimination);
+  tb.ic_difference_usd = diff;
+  tb.view = "management";
+  tb.note =
+    "Management view, not the books: every account, P&L and equity included, is translated at today's closing rate and intercompany balances (13011–13016) are eliminated. Statutory consolidation (P&L at average rates, equity at historical rates) is done in the BC consolidation company.";
+  return tb;
+}
+
+function totals(tb) {
+  tb.total_debit = r2(tb.rows.reduce((s, r) => s + r.debit, 0));
+  tb.total_credit = r2(tb.rows.reduce((s, r) => s + r.credit, 0));
+  tb.balanced = Math.abs(tb.total_debit - tb.total_credit) < 0.005;
+  return tb;
+}
+
+// ───────────────────────── Controls ─────────────────────────
+
+// Posted journals in this ledger only (BC's): simulated and live postings of the same event must not add up
+function fcySum(company, accountFilter, lineFilter = () => true) {
+  let s = 0;
+  for (const j of S().journals) {
+    if (j.status !== "posted" || !inThisLedger(j)) continue;
+    for (const d of j.documents) {
+      if (d.company !== company) continue;
+      for (const l of d.lines) if (accountFilter(l.account_no) && lineFilter(l)) s += (l.debit > 0 ? 1 : -1) * l.amount_fcy;
+    }
+  }
+  return r2(s);
+}
+
+export function clientFunds() {
+  const settyl = fcySum("SETTYL", (a) => a === "10130", (l) => l.dims.HOLDER === "CLIENT");
+  const payable = -fcySum("STABYL-PAY", (a) => a === "21010");
+  const otc = {
+    name: "OTC client naira",
+    test: "Settyl 10130 (HOLDER = CLIENT) vs Stabyl Payments 21010",
+    currency: "NGN",
+    held: settyl,
+    owed: payable,
+    difference: r2(settyl - payable),
+    pass: Math.abs(settyl - payable) < 0.01,
+    explain: Math.abs(settyl - payable) < 0.01 ? "All three equal after C4" : settyl > payable ? "Stabyl margin or unsettled LP/desk legs still in Settyl's client account (post C4 / A1 / B1)" : "Shortfall: client liability exceeds client naira held — escalate same day",
+  };
+  // Stabyl Pro (Pro guide §8): client money by asset vs 21110. A pooled account (10440, 10325)
+  // counts only its lines in that asset. Stabyl's own money sits in some of these accounts too
+  // (HOLDER = OWN, plus opening balances): when a fee paid from it leaves it below zero, client
+  // money paid the difference, so an overdrawn OWN balance counts as a shortfall.
+  const SPAY = "STABYL-PAY";
+  const pro = Object.entries(CLIENT_MONEY_ACCOUNTS)
+    .map(([asset, accts]) => {
+      const ofAsset = (l) => !l.dims.ASSET || l.dims.ASSET === asset;
+      const owed = -fcySum(SPAY, (a) => a === "21110", (l) => l.dims.ASSET === asset);
+      const client = fcySum(SPAY, (a) => accts.includes(a), (l) => l.dims.HOLDER === "CLIENT" && ofAsset(l));
+      let ownOverdrawn = 0;
+      for (const no of accts) {
+        const ccy = accountByNo(no).currency;
+        const opening = ccy ? (S().openings[SPAY]?.[no] || 0) * (S().rates[ccy] || 1) : 0; // openings are in LCY
+        ownOverdrawn += Math.min(0, r2(opening + fcySum(SPAY, (a) => a === no, (l) => l.dims.HOLDER === "OWN" && ofAsset(l))));
+      }
+      ownOverdrawn = r2(ownOverdrawn);
+      const held = r2(client + ownOverdrawn);
+      const credit = fcySum(SPAY, (a) => a === "11710", (l) => l.dims.ASSET === asset);
+      const diff = r2(held - owed);
+      const explain =
+        Math.abs(diff) < 0.01
+          ? "Matched"
+          : diff > 0
+            ? "Unswept fees in client money (post T3 fee sweep)"
+            : ownOverdrawn < 0 && Math.abs(diff - ownOverdrawn) < 0.01
+              ? "Stabyl's own money in a client-money account is overdrawn (a rail fee paid before own funds were there): top it up from own funds"
+              : credit > 0 && diff + credit > -0.01
+                ? `Open credit trades (11710: ${credit}) account for the shortfall until the credit client pays (T6)${diff + credit > 0.01 ? `; the other ${r2(diff + credit)} is unswept fees (T3)` : ""}`
+                : "Shortfall: escalate same day";
+      return { asset, held, owed, difference: diff, own_overdrawn: ownOverdrawn, credit_receivable: credit, pass: Math.abs(diff) < 0.01, explain };
+    })
+    .filter((r) => r.held || r.owed);
+  return { as_at: now(), otc, pro, credit: creditTrades() };
+}
+
+// Stabyl Pro credit trades (Pro guide §8): 11710 open by customer and asset, oldest unfunded trade
+// first (FIFO). Overdue after CREDIT_TERMS_DAYS, an assumption until the credit policy (P4).
+function creditTrades(asOf = now().slice(0, 10)) {
+  const lots = new Map();
+  const posted = S().journals.filter((j) => j.status === "posted" && inThisLedger(j)).sort((a, b) => String(a.value_date).localeCompare(String(b.value_date)));
+  for (const j of posted)
+    for (const d of j.documents)
+      if (d.company === "STABYL-PAY")
+        for (const l of d.lines) {
+          if (l.account_no !== "11710") continue;
+          const key = `${l.dims.CUSTOMER || "—"}|${l.dims.ASSET}`;
+          if (!lots.has(key)) lots.set(key, []);
+          const q = lots.get(key);
+          if (l.debit > 0) q.push({ date: j.value_date, open: l.amount_fcy });
+          else {
+            let left = l.amount_fcy;
+            while (left > 0.005 && q.length) {
+              const take = Math.min(left, q[0].open);
+              q[0].open = r2(q[0].open - take);
+              left = r2(left - take);
+              if (q[0].open < 0.005) q.shift();
+            }
+          }
+        }
+  return [...lots.entries()]
+    .filter(([, q]) => q.length)
+    .map(([key, q]) => {
+      const [customer, asset] = key.split("|");
+      const age = Math.round((Date.parse(asOf) - Date.parse(q[0].date)) / 86400000);
+      return { customer, asset, open: r2(q.reduce((s, x) => s + x.open, 0)), oldest: q[0].date, age_days: age, overdue: age > CREDIT_TERMS_DAYS, terms_days: CREDIT_TERMS_DAYS };
+    })
+    .sort((a, b) => b.age_days - a.age_days);
+}
+
+// Treasury controls (Treasury guide §7). Posted journals only, like the client-funds test.
+const monthEnd = (period) => {
+  const [y, m] = String(period).split("-").map(Number);
+  return y && m ? new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) : null;
+};
+const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+export function treasury(asOf = now().slice(0, 10)) {
+  // This ledger only: simulated and live postings of the same event must not add up
+  const posted = S().journals.filter((j) => j.status === "posted" && inThisLedger(j));
+  const sumOf = (account, lineFilter) => {
+    let t = 0;
+    for (const j of posted) for (const d of j.documents) if (d.company === "STABYL-PAY") for (const l of d.lines) if (l.account_no === account && lineFilter(l)) t += (l.debit > 0 ? 1 : -1) * l.amount_fcy;
+    return r2(t);
+  };
+  const ofType = (t) => posted.filter((j) => j.event_type === t);
+  const periodOf = (j) => j.payload?.period || j.value_date.slice(0, 7);
+
+  // Open Standard accrual and receipt: by period, accrued (OS2 + OS4) vs settled (OS3)
+  const periods = new Map();
+  const row = (p) => periods.get(p) || periods.set(p, { period: p, accrued: 0, trued_up: 0, received_usd: 0, receipts: [] }).get(p);
+  for (const j of ofType("treasury.os_fee_accrual")) row(periodOf(j)).accrued += num(j.payload.amount_usd);
+  for (const j of ofType("treasury.os_fee_trueup")) row(periodOf(j)).trued_up += num(j.payload.statement_usd) - num(j.payload.accrued_usd);
+  for (const j of ofType("treasury.os_fee_received")) {
+    const r = row(periodOf(j));
+    r.received_usd += num(j.payload.accrued_usd); // what the receipt cleared from 11610
+    r.receipts.push({ id: j.id, value_date: j.value_date, ousd: num(j.payload.ousd_received) });
+  }
+  const openStandard = [...periods.values()]
+    .map((r) => {
+      const end = monthEnd(r.period);
+      const due = end ? addDays(end, OS_PAYMENT_DAYS) : null;
+      const open = r2(r.accrued + r.trued_up - r.received_usd);
+      const late = r.receipts.filter((x) => due && x.value_date > due);
+      const overdue = open > 0.005 && due && asOf > due;
+      return {
+        ...r,
+        accrued: r2(r.accrued),
+        trued_up: r2(r.trued_up),
+        received_usd: r2(r.received_usd),
+        open,
+        due_by: due,
+        pass: !overdue && !late.length && open > -0.005,
+        explain: open < -0.005 ? "Receipt cleared more than was accrued: post the true-up (OS4)" : overdue ? `Unpaid ${OS_PAYMENT_DAYS} days after month-end: chase Open Standard` : late.length ? "Paid after the 30-day term" : open > 0.005 ? "Awaiting payment" : "Settled",
+      };
+    })
+    .sort((a, b) => b.period.localeCompare(a.period));
+  const receivable = sumOf("11610", () => true);
+
+  // Wallet registration (OS1): OUSD held, by wallet account and holder
+  const wallets = OUSD_WALLETS.map((w) => {
+    const held = (h) => sumOf(w.account, (l) => l.currency === "OUSD" && l.dims.HOLDER === h);
+    const client = held("CLIENT"), own = held("OWN");
+    return { ...w, client, own, total: r2(client + own), pass: w.registered || !(client + own), explain: w.registered ? w.note || "Registered" : "Holds OUSD but not registered: no fee accrues on it" };
+  });
+
+  // Treasury conversions: 50135 / 50140 with PRODUCT = TREASURY, by partner, to agree to Codex and OpenFX statements and on-chain gas
+  const conv = new Map();
+  for (const j of posted)
+    for (const d of j.documents)
+      for (const l of d.lines) {
+        if (!["50135", "50140"].includes(l.account_no) || l.dims.PRODUCT !== "TREASURY") continue;
+        const c = conv.get(l.dims.RAIL) || conv.set(l.dims.RAIL, { rail: l.dims.RAIL, spread: 0, gas: 0 }).get(l.dims.RAIL);
+        c[l.account_no === "50135" ? "spread" : "gas"] += l.debit - l.credit;
+      }
+  const conversions = [...conv.values()].map((c) => ({ ...c, spread: r2(c.spread), gas: r2(c.gas) }));
+
+  // Bridge USDB rewards cut-off (BR2): nothing in 40320 after 31 Oct 2026, and no USDB left in 10325 once switched
+  const late = posted.filter((j) => j.value_date > BRIDGE_REWARDS_END && j.documents.some((d) => d.lines.some((l) => l.account_no === "40320")));
+  const usdbLeft = sumOf("10325", (l) => l.currency === "USDB");
+  const bridge = {
+    cutoff: BRIDGE_REWARDS_END,
+    rewards_after_cutoff: late.map((j) => j.id),
+    usdb_in_bridge_wallets: usdbLeft,
+    pass: !late.length && (asOf <= BRIDGE_REWARDS_END || Math.abs(usdbLeft) < 0.01),
+    explain: late.length ? "USDB rewards posted after the cut-off: reverse them" : Math.abs(usdbLeft) >= 0.01 && asOf > BRIDGE_REWARDS_END ? "USDB still on 10325: post the switch to OUSD (BR3)" : "No rewards after the cut-off; balances switched to OUSD",
+  };
+
+  return { as_at: now(), as_of: asOf, open_standard: openStandard, receivable_11610: receivable, wallets, conversions, bridge };
+}
+
+// cNGN controls (cNGN guide §9). Posted journals only. The external sides (on-chain wallets,
+// Vantage's statement, Wrapped CBDC confirmations, Polytope's report) are not in this console:
+// each row gives the ledger figure to agree to them.
+const addBusinessDays = (d, n) => {
+  let t = Date.parse(`${d}T00:00:00Z`);
+  for (let left = n; left > 0; ) {
+    t += 86400000;
+    const wd = new Date(t).getUTCDay();
+    if (wd !== 0 && wd !== 6) left--;
+  }
+  return new Date(t).toISOString().slice(0, 10);
+};
+// The Friday that ends a value date's Vantage week (Saturday to Friday)
+const vantageWeekEnd = (d) => {
+  const t = Date.parse(`${d}T00:00:00Z`);
+  const wd = new Date(t).getUTCDay(); // 0 Sun … 5 Fri, 6 Sat
+  return new Date(t + ((5 - wd + 7) % 7) * 86400000).toISOString().slice(0, 10);
+};
+export const POLYTOPE_PAYMENT_DAYS = 5; // T+1 to T+5 business days
+export function cngn(asOf = now().slice(0, 10)) {
+  const posted = S().journals.filter((j) => j.status === "posted" && inThisLedger(j));
+  const SPAY = "STABYL-PAY";
+  const isCngn = (l) => l.dims.PRODUCT === "CNGN";
+  const linesOf = (pred) => posted.flatMap((j) => j.documents.filter((d) => d.company === SPAY).flatMap((d) => d.lines.filter(pred).map((l) => ({ ...l, value_date: j.value_date, journal_id: j.id }))));
+  const signed = (l) => (l.debit > 0 ? 1 : -1) * l.amount_fcy;
+
+  // cNGN position: 10324 by holder, to agree to the on-chain designated wallets and Vantage's weekly statement
+  const holder = (h) => fcySum(SPAY, (a) => a === "10324", (l) => l.dims.HOLDER === h);
+  const client = holder("CLIENT"), own = holder("OWN");
+  const position = { account: "10324", client, own, total: r2(client + own) };
+
+  // Client cNGN: 10324 (CLIENT) vs 21110 (ASSET = CNGN); TigerBeetle is the third side
+  const owed = -fcySum(SPAY, (a) => a === "21110", (l) => l.dims.ASSET === "CNGN");
+  const clientCngn = { held: client, owed, difference: r2(client - owed), pass: Math.abs(client - owed) < 0.01 };
+  clientCngn.explain = clientCngn.pass ? "10324 (CLIENT) equals 21110; agree both to TigerBeetle" : clientCngn.difference > 0 ? "Client wallet holds more than is owed: a fee or recovery not moved to OWN" : "Shortfall: client liability exceeds client cNGN held — escalate same day";
+
+  // Mint and redemption receivables: open items (FIFO) older than one business day
+  const openItems = (account) => {
+    const ls = linesOf((l) => l.account_no === account).sort((a, b) => a.value_date.localeCompare(b.value_date));
+    let credits = ls.filter((l) => l.credit > 0).reduce((s, l) => s + l.amount_fcy, 0);
+    const items = [];
+    for (const l of ls.filter((x) => x.debit > 0)) {
+      const used = Math.min(credits, l.amount_fcy);
+      credits -= used;
+      const open = r2(l.amount_fcy - used);
+      if (open > 0.005) items.push({ journal_id: l.journal_id, value_date: l.value_date, open, due_by: addBusinessDays(l.value_date, 1) });
+    }
+    const late = items.filter((i) => asOf > i.due_by);
+    return { account, balance: fcySum(SPAY, (a) => a === account), open_items: items, pass: !late.length, explain: late.length ? `${late.length} item(s) open more than one business day: get the Wrapped CBDC confirmation or explain` : items.length ? "In flight, within one business day" : "Cleared" };
+  };
+  const mintRedemption = [openItems("11640"), openItems("11650")];
+
+  // Vantage incentive by week (Saturday to Friday): accrued (V2) vs paid (V3), true-ups
+  const weeks = new Map();
+  const wk = (end) => weeks.get(end) || weeks.set(end, { week_ending: end, accrued: 0, expected: 0, paid: 0, true_up: 0 }).get(end);
+  for (const j of posted.filter((x) => x.event_type === "cngn.vantage_accrual")) {
+    const w = wk(vantageWeekEnd(j.value_date));
+    const p = j.payload || {};
+    w.expected += r2((num(p.eod_balance_cngn) * num(p.rate_pa, 0.09) * num(p.days, 1)) / 365); // per day, as V2 rounds
+    for (const d of j.documents) for (const l of d.lines) if (l.account_no === "40410") w.accrued += -signed(l);
+  }
+  for (const j of posted.filter((x) => x.event_type === "cngn.vantage_payment")) {
+    const w = wk(j.payload?.week_ending || vantageWeekEnd(j.value_date));
+    w.paid += num(j.payload?.amount_cngn);
+    for (const d of j.documents) for (const l of d.lines) if (l.account_no === "40410") w.true_up += -signed(l);
+  }
+  const vantage = [...weeks.values()]
+    .map((w) => {
+      const accrued = r2(w.accrued), expected = r2(w.expected), paid = r2(w.paid), trueUp = r2(w.true_up);
+      const open = r2(accrued + trueUp - paid);
+      const overdue = open > 0.005 && asOf > addBusinessDays(w.week_ending, 1);
+      const pass = Math.abs(accrued - expected) < 0.01 && !overdue;
+      return { week_ending: w.week_ending, accrued, expected, paid, true_up: trueUp, open, pass, explain: Math.abs(accrued - expected) >= 0.01 ? "40410 differs from 9% × balance ÷ 365 at the rate in force" : overdue ? "Friday payment not received: chase Vantage" : open > 0.005 ? "Awaiting Friday payment" : "Paid" };
+    })
+    .sort((a, b) => b.week_ending.localeCompare(a.week_ending));
+
+  // Polytope rebate: 11630 open items past T+5
+  const polytope = openItems("11630");
+  polytope.revenue_40420 = -fcySum(SPAY, (a) => a === "40420");
+  polytope.open_items = polytope.open_items.map((i) => ({ ...i, due_by: addBusinessDays(i.value_date, POLYTOPE_PAYMENT_DAYS) }));
+  const pLate = polytope.open_items.filter((i) => asOf > i.due_by);
+  polytope.pass = !pLate.length;
+  polytope.explain = pLate.length ? `${pLate.length} day(s) unpaid after T+${POLYTOPE_PAYMENT_DAYS}: chase Polytope` : polytope.open_items.length ? "Within T+1 to T+5; agree 11630 and 40420 to Polytope's daily report" : "Settled; agree 40420 to Polytope's daily report";
+
+  // Deposit fee: 40430 from deposits vs fee_bps (2) × cNGN deposits
+  const deposits = posted.filter((j) => j.event_type === "cngn.client_deposit");
+  const depositVolume = r2(deposits.reduce((s, j) => s + num(j.payload?.amount_cngn), 0));
+  const expectedFee = r2(deposits.reduce((s, j) => s + (num(j.payload?.amount_cngn) * num(j.payload?.fee_bps, 2)) / 10000, 0));
+  const booked = r2(-linesOf((l) => l.account_no === "40430").filter((l) => posted.find((j) => j.id === l.journal_id)?.event_type === "cngn.client_deposit").reduce((s, l) => s + signed(l), 0));
+  const depositFee = { deposits: deposits.length, volume: depositVolume, expected: expectedFee, booked, pass: Math.abs(expectedFee - booked) < 0.01, explain: Math.abs(expectedFee - booked) < 0.01 ? "Agree the volume to TigerBeetle cNGN deposits" : "40430 differs from 2 bps × deposits" };
+
+  // Gas: 50140 with PRODUCT = CNGN, to agree to on-chain gas on Base
+  const gas = r2(linesOf((l) => l.account_no === "50140" && isCngn(l)).reduce((s, l) => s + l.debit - l.credit, 0));
+
+  return { as_at: now(), as_of: asOf, position, client_cngn: clientCngn, mint_redemption: mintRedemption, vantage, receivable_11620: fcySum(SPAY, (a) => a === "11620"), polytope, deposit_fee: depositFee, gas_usd: gas };
+}
+
+// Intercompany control: each pair of companies must agree, per currency, on what they owe each
+// other. A's position against B (its Due From B less its Due To B) must equal minus B's against A.
+// Partly posted journals (one company posted, the other failed) are listed with their age.
+export const PARTIAL_POST_ALERT_MINUTES = 15;
+
+export function intercompany() {
+  const position = (company, counterparty) => {
+    const accts = [IC.DUE_FROM[counterparty], IC.DUE_TO[counterparty]];
+    const lcy = companyById(company).lcy;
+    const lines = S()
+      .journals.filter((j) => j.status === "posted" && inThisLedger(j))
+      .flatMap((j) => j.documents.filter((d) => d.company === company).flatMap((d) => d.lines))
+      .filter((l) => accts.includes(l.account_no));
+    // An LCY-only line on an account held in a foreign currency (a residual clearing or revaluation)
+    // only translates this company's balance; the partner has nothing to match it.
+    const foreign = new Set(lines.filter((l) => l.currency !== lcy).map((l) => l.account_no));
+    const out = {};
+    for (const l of lines) {
+      if (l.currency === lcy && foreign.has(l.account_no)) continue;
+      out[l.currency] = r2((out[l.currency] || 0) + (l.debit > 0 ? 1 : -1) * l.amount_fcy);
+    }
+    return out;
+  };
+  const pairs = [];
+  COMPANIES.forEach((a, i) =>
+    COMPANIES.slice(i + 1).forEach((b) => {
+      const pa = position(a.id, b.id);
+      const pb = position(b.id, a.id);
+      for (const currency of new Set([...Object.keys(pa), ...Object.keys(pb)])) {
+        const diff = r2((pa[currency] || 0) + (pb[currency] || 0));
+        pairs.push({
+          companies: [a.id, b.id],
+          accounts: [`${a.id} ${IC.DUE_FROM[b.id]}/${IC.DUE_TO[b.id]}`, `${b.id} ${IC.DUE_FROM[a.id]}/${IC.DUE_TO[a.id]}`],
+          currency,
+          [a.id]: pa[currency] || 0,
+          [b.id]: pb[currency] || 0,
+          difference: diff,
+          pass: Math.abs(diff) < 0.01,
+        });
+      }
+    }),
+  );
+  const t = Date.now();
+  const partial = S()
+    .journals.filter((j) => j.status === "failed" && j.failure_stage === "bc_partial")
+    .map((j) => {
+      const failedAt = [...j.history].reverse().find((h) => h.action === "bc_rejected")?.at || j.submitted_at;
+      const age = Math.round((t - new Date(failedAt).getTime()) / 60000);
+      return {
+        id: j.id,
+        external_id: j.external_id,
+        event_type: j.event_type,
+        posted: (j.bc_partial_entries || []).filter((e) => e.gl_entry_from != null).map((e) => e.company),
+        missing: (j.bc_partial_entries || j.documents).filter((e) => e.gl_entry_from == null).map((e) => e.company),
+        failed_at: failedAt,
+        age_minutes: age,
+        overdue: age >= PARTIAL_POST_ALERT_MINUTES,
+        action: "Fix the cause in BC, then post again: only the missing side is sent. Don't reverse the side that posted.",
+      };
+    });
+  return {
+    as_at: now(),
+    pairs,
+    partial_posts: partial,
+    alert_after_minutes: PARTIAL_POST_ALERT_MINUTES,
+    pass: pairs.every((p) => p.pass) && !partial.some((p) => p.overdue),
+  };
+}
+
+// FX residual control: an account in a foreign currency whose currency balance is zero must also
+// be zero in LCY. Anything left is FX that was never recognised (post it to 79010). Open balances
+// are compared with today's rate; the difference is unrealised FX for the month-end revaluation.
+const BALANCE_SHEET = ["asset", "liability"];
+const FX_TOLERANCE = 0.05; // LCY; cent rounding per line (79030) stays below this
+
+// Posted foreign-currency balances of one company in this ledger (BC's), per account and currency.
+// An LCY-only line on a foreign-currency account (a residual clearing, a revaluation) moves the
+// account's LCY, so it is folded into that account's currency balance. `dims` keeps the latest
+// line's balance-sheet dimensions, for revaluation lines.
+function fcyBalances(c, asOf = null) {
+  const map = {};
+  const ordered = S().journals.filter((j) => j.status === "posted" && inThisLedger(j) && (!asOf || j.value_date <= asOf)).reverse();
+  const lines = ordered.flatMap((j) => j.documents.filter((d) => d.company === c.id).flatMap((d) => d.lines));
+  // An account with no fixed currency (13013 takes any) folds LCY lines into its only foreign currency
+  const seen = {};
+  for (const l of lines) if (l.currency !== c.lcy) (seen[l.account_no] ||= new Set()).add(l.currency);
+  const foreignOf = (acct) => (acct.currency && acct.currency !== c.lcy ? acct.currency : seen[acct.no]?.size === 1 ? [...seen[acct.no]][0] : null);
+  for (const l of lines) {
+    const acct = accountByNo(l.account_no);
+    if (!BALANCE_SHEET.includes(acct?.category)) continue;
+    const ccy = l.currency !== c.lcy ? l.currency : foreignOf(acct);
+    if (!ccy) continue;
+    const k = `${l.account_no}|${ccy}`;
+    const m = (map[k] ||= { account_no: l.account_no, currency: ccy, fcy: 0, lcy: 0, dims: {} });
+    if (l.currency !== c.lcy) {
+      m.fcy += (l.debit > 0 ? 1 : -1) * l.amount_fcy;
+      const { PRODUCT, CORRIDOR, HOLDER, ASSET } = l.dims || {};
+      m.dims = Object.fromEntries(Object.entries({ PRODUCT, CORRIDOR, HOLDER, ASSET }).filter(([, v]) => v));
+    }
+    m.lcy += l.debit - l.credit;
+  }
+  return Object.values(map);
+}
+
+export function fxResiduals() {
+  const rates = S().rates;
+  const rows = [];
+  for (const c of COMPANIES) {
+    for (const m of fcyBalances(c)) {
+      const fcy = r2(m.fcy);
+      const lcy = r2(m.lcy);
+      const atRate = rates[m.currency] ? r2((fcy / rates[m.currency]) * rates[c.lcy]) : null;
+      const cleared = Math.abs(fcy) < 0.005;
+      const residual = cleared && Math.abs(lcy) > FX_TOLERANCE ? lcy : 0;
+      const revaluation = !cleared && atRate != null && Math.abs(atRate - lcy) > FX_TOLERANCE ? r2(atRate - lcy) : 0;
+      if (!residual && !revaluation) continue;
+      rows.push({
+        company: c.id,
+        lcy_currency: c.lcy,
+        account_no: m.account_no,
+        name: accountByNo(m.account_no)?.name,
+        currency: m.currency,
+        balance_fcy: fcy,
+        balance_lcy: lcy,
+        realised_residual: residual,
+        unrealised_revaluation: revaluation,
+        action: residual ? "Currency balance is zero but LCY isn't: post the residual to 79010" : "Open balance: revalue to 79020 at month end (Stage month-end revaluation; it reverses on the 1st)",
+      });
+    }
+  }
+  return { as_at: now(), rows, pass: !rows.some((r) => r.realised_residual) };
+}
+
+// ── Month-end revaluation (IAS 21.23) ────────────────────────────────────────────────────────
+// Open foreign-currency balances posted in this ledger up to as_of, revalued at that day's
+// closing rates. GET /api/v1/fx/revaluation?as_of=YYYY-MM-DD
+export function revaluationLines(asOf) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf || "")) throw new ApiError(400, "as_of is required (YYYY-MM-DD)");
+  const on = ratesOn(S(), asOf);
+  const lines = [];
+  for (const c of COMPANIES) {
+    for (const m of fcyBalances(c, asOf)) {
+      const fcy = r2(m.fcy);
+      const lcy = r2(m.lcy);
+      const rate = on.rates[m.currency];
+      if (Math.abs(fcy) < 0.005 || !rate) continue;
+      const atRate = r2((fcy / rate) * on.rates[c.lcy]);
+      const amount = r2(atRate - lcy);
+      if (Math.abs(amount) <= FX_TOLERANCE) continue;
+      lines.push({ company: c.id, lcy: c.lcy, account_no: m.account_no, currency: m.currency, balance_fcy: fcy, balance_lcy: lcy, closing_rate: r2(rate / on.rates[c.lcy] * 1e6) / 1e6, amount_lcy: amount, dims: m.dims });
+    }
+  }
+  return { as_of: asOf, rate_date: on.rate_date, exact: on.exact, lines };
+}
+
+const nextDay = (d) => new Date(Date.parse(`${d}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+
+// Stage the revaluation and its reversal on the next day (the 1st, for a month end). Both go
+// through maker-checker. Funding lots don't include them, so trades keep their booking rates.
+// POST /api/v1/fx/revaluation { as_of }
+export function stageRevaluation(asOf, actor) {
+  const prep = revaluationLines(asOf);
+  if (!prep.lines.length) throw new ApiError(409, `Nothing to revalue at ${asOf}: no open foreign-currency balance differs from the closing rate`);
+  if (!prep.exact) throw new ApiError(409, `No daily rates for ${asOf}${prep.rate_date ? ` (latest is ${prep.rate_date})` : ""}: load that day's closing rates first`);
+  const ref = `FXREVAL-${asOf}`;
+  const revaluation = submit({ event_type: "fx.revaluation", external_id: ref, value_date: asOf, payload: { as_of: asOf, lines: prep.lines } }, actor, { source: "console" });
+  const reversal = submit(
+    { event_type: "fx.revaluation", external_id: `${ref}-REV`, value_date: nextDay(asOf), payload: { as_of: asOf, reversal_of: revaluation.id, lines: prep.lines.map((l) => ({ ...l, amount_lcy: -l.amount_lcy })) } },
+    actor,
+    { source: "console" },
+  );
+  return { revaluation, reversal, next: `Once the revaluation is posted, check GET /api/v1/controls/bc-fx-reconciliation?as_of=${asOf}: BC's foreign-currency balances must match this ledger's` };
+}
+
+// ── Month-end FX reconciliation with BC ──────────────────────────────────────────────────────
+// After the revaluation is posted, BC's balances on every foreign-currency account must equal
+// this ledger's: currency balance per currency, and LCY. A difference means something posted in
+// BC that the console didn't (a manual entry, BC's own Exch. Rate Adjustment) or the reverse.
+// GET /api/v1/controls/bc-fx-reconciliation?as_of=YYYY-MM-DD
+export const EXCH_ADJ_SOURCE_CODE = (process.env.BC_EXCH_ADJ_SOURCE_CODE || "EXCHRATADJ").trim();
+
+// This ledger's posted lines of one company up to as_of, per account: LCY and currency balances.
+function consoleAccountTotals(c, asOf) {
+  const out = {};
+  const js = S().journals.filter((j) => j.status === "posted" && inThisLedger(j) && j.value_date <= asOf);
+  for (const j of js)
+    for (const d of j.documents.filter((x) => x.company === c.id))
+      for (const l of d.lines) {
+        const t = (out[l.account_no] ||= { lcy: 0, fcy: {} });
+        t.lcy += l.debit - l.credit;
+        if (l.currency && l.currency !== c.lcy) t.fcy[l.currency] = (t.fcy[l.currency] || 0) + (l.debit > 0 ? 1 : -1) * l.amount_fcy;
+      }
+  return out;
+}
+
+/** Compare one company's console totals with BC's G/L entries (pure; selftest covers it). */
+export function reconcileFxAccounts(c, accountNos, consoleTotals, bcEntriesByAccount) {
+  const rows = [];
+  for (const no of accountNos) {
+    const con = consoleTotals[no] || { lcy: 0, fcy: {} };
+    const entries = bcEntriesByAccount[no] || [];
+    const bc = { lcy: 0, fcy: {}, adjustments: 0 };
+    for (const e of entries) {
+      bc.lcy += (e.debitAmount || 0) - (e.creditAmount || 0);
+      const ccy = e.sourceCurrencyCode;
+      if (ccy && ccy !== c.lcy) bc.fcy[ccy] = (bc.fcy[ccy] || 0) + (e.sourceCurrencyAmount || 0);
+      if (e.sourceCode === EXCH_ADJ_SOURCE_CODE) bc.adjustments++;
+    }
+    const ccys = [...new Set([...Object.keys(con.fcy), ...Object.keys(bc.fcy)])].sort();
+    if (!ccys.length && !entries.length && !consoleTotals[no]) continue;
+    const lcyDiff = r2(bc.lcy - con.lcy);
+    const fcyDiffs = ccys.map((ccy) => ({ currency: ccy, console_fcy: r2(con.fcy[ccy] || 0), bc_fcy: r2(bc.fcy[ccy] || 0), difference: r2((bc.fcy[ccy] || 0) - (con.fcy[ccy] || 0)) }));
+    const issues = [];
+    if (Math.abs(lcyDiff) > FX_TOLERANCE) issues.push(`LCY differs by ${lcyDiff.toFixed(2)}`);
+    for (const f of fcyDiffs) if (Math.abs(f.difference) > FX_TOLERANCE) issues.push(`${f.currency} balance differs by ${f.difference}`);
+    if (bc.adjustments) issues.push(`${bc.adjustments} BC Exch. Rate Adjustment entr${bc.adjustments === 1 ? "y" : "ies"} (${EXCH_ADJ_SOURCE_CODE}): reverse that register`);
+    rows.push({
+      company: c.id,
+      lcy_currency: c.lcy,
+      account_no: no,
+      name: accountByNo(no)?.name,
+      console_lcy: r2(con.lcy),
+      bc_lcy: r2(bc.lcy),
+      lcy_difference: lcyDiff,
+      currencies: fcyDiffs,
+      bc_exch_adjustments: bc.adjustments,
+      ok: !issues.length,
+      issues,
+    });
+  }
+  return rows;
+}
+
+export async function bcFxReconciliation(asOf) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf || "")) throw new ApiError(400, "as_of is required (YYYY-MM-DD)");
+  if (!isLive()) return { as_of: asOf, skipped: "simulated", message: "Set BC_MODE=live to reconcile with Business Central", rows: [], pass: true };
+  const ids = await resolveCompanies();
+  const rows = [];
+  for (const c of COMPANIES) {
+    const totals = consoleAccountTotals(c, asOf);
+    // Foreign-currency accounts: fixed to a foreign currency, or holding foreign lines in this ledger
+    const nos = new Set(ACCOUNTS.filter((a) => a.companies.includes(c.id) && a.type !== "Total" && a.currency && a.currency !== c.lcy).map((a) => a.no));
+    for (const [no, t] of Object.entries(totals)) if (Object.keys(t.fcy).length) nos.add(no);
+    const sorted = [...nos].sort();
+    const entries = {};
+    try {
+      await Promise.all(sorted.map(async (no) => (entries[no] = await glEntriesUpTo(ids[c.id], no, asOf))));
+    } catch (e) {
+      if (e.status === 400 && /sourceC/i.test(e.message)) throw new ApiError(409, "Business Central's G/L entry API has no source-currency fields: publish Stabyl Posting API 1.0.0.6 or later (npm run bc:publish)");
+      throw new ApiError(502, `Business Central: ${e.message}`);
+    }
+    rows.push(...reconcileFxAccounts(c, sorted, totals, entries));
+  }
+  const failing = rows.filter((r) => !r.ok);
+  return { as_of: asOf, rows, failing: failing.length, pass: !failing.length };
+}
+
+// Open locked quotes (OTC guide §10, D3): C1 rate locks with no executed C3 for the same trade.
+// A lock that settles later than T+2 is not regular-way and may need a mark-to-market at month-end.
+export function lockedQuotes(asOf = now().slice(0, 10)) {
+  const js = S().journals;
+  const c3s = js.filter((j) => j.event_type === "otc.conversion_executed" && LEDGER_STATUSES.includes(j.status));
+  const executed = new Map(c3s.map((j) => [j.payload?.trade_id || j.document_no, j]));
+  // A lock converted in a batch: its trade's deposit (C2 / P2) is one of a C3's funding sources
+  for (const c3 of c3s)
+    for (const src of c3.funding?.sources || []) {
+      const t = js.find((j) => j.id === src)?.payload?.trade_id;
+      if (t && !executed.has(t)) executed.set(t, c3);
+    }
+  const rows = js
+    .filter((j) => j.event_type === "otc.rate_agreed" && j.status === "recorded" && !executed.has(j.payload?.trade_id))
+    .map((j) => {
+      const p = j.payload;
+      const settle = p.expected_settlement_date || j.value_date;
+      const lockDays = Math.round((Date.parse(settle) - Date.parse(j.value_date)) / 86400000);
+      return {
+        id: j.id,
+        trade_id: p.trade_id,
+        client: j.counterparty,
+        locked_on: j.value_date,
+        expected_settlement_date: settle,
+        principal_ngn: num(p.principal_ngn),
+        client_rate: num(p.client_rate),
+        usd_owed: Math.floor((num(p.principal_ngn) / num(p.client_rate)) * 100) / 100,
+        days_open: Math.max(0, Math.round((Date.parse(asOf) - Date.parse(j.value_date)) / 86400000)),
+        regular_way: lockDays <= 2,
+        overdue: settle < asOf,
+      };
+    });
+  return { as_at: now(), rows, non_regular_way: rows.filter((r) => !r.regular_way).length };
+}
+
+const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
+
+export function stats() {
+  const js = S().journals;
+  const by = (s) => js.filter((j) => j.status === s);
+  const usd = (rows) => r2(rows.reduce((s, j) => s + (j.reporting_amount || 0), 0));
+  const products = ["OTC", "PRO", "TREASURY", "CNGN", "REBALANCING"].map((p) => {
+    const rows = js.filter((j) => j.product === p && j.status !== "rejected");
+    return { product: p, count: rows.length, value: usd(rows), posted: rows.filter((j) => j.status === "posted").length };
+  });
+  const bc = S().bcLog;
+  return {
+    counts: { draft: by("draft").length, queued: by("queued").length, posted: by("posted").length, failed: by("failed").length, rejected: by("rejected").length, total: js.length },
+    values: { draft: usd(by("draft")), queued: usd(by("queued")), posted: usd(by("posted")) },
+    products,
+    bc: {
+      mode: bcConfig.mode,
+      environment: isLive() ? bcConfig.environment : S().settings.environment,
+      tenant: isLive() ? bcConfig.tenantId : S().settings.tenant,
+      allow_posting_from: S().settings.allowPostingFrom,
+      allow_posting_to: S().settings.allowPostingTo,
+      requests: bc.length,
+      errors: bc.filter((b) => !b.ok).length,
+      last: bc[0] ? { at: bc[0].at, status: bc[0].status, journal_id: bc[0].journal_id } : null,
+    },
+  };
+}
+
+export function rulesCatalog() {
+  const state = S();
+  return RULES.map((r) => {
+    let sample_documents = [];
+    try {
+      const built = build({ event_type: r.code, external_id: "SAMPLE", value_date: r.sampleDate || "2026-12-09", payload: r.sample }, state, { docNoFactory: () => "SAMPLE" });
+      sample_documents = built.documents.map((d) => ({ company: d.company, lines: d.lines.map((l) => ({ account_no: l.account_no, account_name: l.account_name, side: l.debit > 0 ? "Dr" : "Cr" })) }));
+    } catch {
+      /* ignore */
+    }
+    return { code: r.code, step: r.step, product: r.product, title: r.title, description: r.description, entities: r.entities, required: r.required, sample: r.sample, sample_date: r.sampleDate || null, sample_documents, trade_step: !!r.tradeStep, starts_trade: STARTS_TRADE.has(r.code) };
+  });
+}
+
+export function ruleSample(code) {
+  const r = ruleByCode(code);
+  if (!r) throw new ApiError(404, `Unknown event_type ${code}`);
+  return r.sample;
+}
+
+// ───────────────────────── OTC daily controls (OTC guide §13) ─────────────────────────
+// The controls live in ./controls; these wrap them with this ledger's journals and the store.
+export const controlCatalog = () => ctl.catalog();
+export const runControl = (id, asOf) => ctl.runOne(S(), id, { asOf, inLedger: inThisLedger });
+export const controlGroup = (group, asOf) => ctl.latest(S(), group, { asOf, inLedger: inThisLedger });
+export function saveControlRun(group, asOf, actor) {
+  const run = ctl.saveRun(S(), group, { asOf, inLedger: inThisLedger, actor });
+  store.save();
+  return run;
+}
+export const controlRuns = (q) => ctl.listRuns(S(), { group: q.group, asOf: q.as_of });
+export const controlRun = (id) => ctl.getRun(S(), id);
+export function signOffControlRun(id, actor, note) {
+  const run = ctl.signOff(S(), id, { actor, note });
+  store.save();
+  return run;
+}
+// OTC charges (Accounts → Rates & BC): KongaPay payout fee schedule, recharge markups and Settyl's
+// monthly service fee. Stored in settings.otcCharges; a value missing there uses the default.
+export const otcCharges = (state = S()) => ({ ...OTC_CHARGE_DEFAULTS, ...(state.settings?.otcCharges || {}) });
+export function otcChargesPut(body) {
+  const s = S();
+  const next = { ...otcCharges(s) };
+  const pct = (k) => {
+    if (body?.[k] === undefined) return;
+    const v = Number(body[k]);
+    if (!Number.isFinite(v) || v < 0 || v > 100) throw new ApiError(400, `${k} must be a percentage from 0 to 100`);
+    next[k] = v;
+  };
+  pct("kongapayFeeMarkupPct");
+  pct("costOfFundsMarkupPct");
+  if (body?.serviceFeeMonthlyNgn !== undefined) {
+    const v = Number(body.serviceFeeMonthlyNgn);
+    if (!Number.isFinite(v) || v < 0) throw new ApiError(400, "serviceFeeMonthlyNgn must be a naira amount of zero or more");
+    next.serviceFeeMonthlyNgn = Math.round(v * 100) / 100;
+  }
+  if (body?.kongapayFeeSchedule !== undefined) {
+    const rows = body.kongapayFeeSchedule;
+    if (!Array.isArray(rows) || !rows.length) throw new ApiError(400, "kongapayFeeSchedule needs at least one { from, amount_ngn } entry");
+    const seen = new Set();
+    next.kongapayFeeSchedule = rows
+      .map((r) => {
+        const amount = Number(r?.amount_ngn);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(r?.from || "")) throw new ApiError(400, "Each KongaPay fee entry needs a start date (YYYY-MM-DD)");
+        if (!Number.isFinite(amount) || amount < 0) throw new ApiError(400, `KongaPay fee from ${r.from} must be zero or more`);
+        if (seen.has(r.from)) throw new ApiError(400, `Two KongaPay fee entries start on ${r.from}`);
+        seen.add(r.from);
+        return { from: r.from, amount_ngn: Math.round(amount * 100) / 100 };
+      })
+      .sort((a, b) => a.from.localeCompare(b.from));
+  }
+  s.settings.otcCharges = next;
+  store.save();
+  return next;
+}
+
+export const controlSettingsGet = () => ctl.controlSettings(S());
+export function controlSettingsPut(body) {
+  const s = S();
+  const allowed = Object.keys(ctl.DEFAULT_CONTROL_SETTINGS);
+  const bad = Object.keys(body || {}).filter((k) => !allowed.includes(k));
+  if (bad.length) throw new ApiError(400, `Unknown setting(s) ${bad.join(", ")} (${allowed.join(", ")})`);
+  s.settings.controls = { ...(s.settings.controls || {}), ...body };
+  store.save();
+  return ctl.controlSettings(s);
+}
+export const statementTypes = () => ctl.STATEMENT_TYPES;
+export const listStatements = (q) => ({ data: ctl.listStatements(S(), { asOf: q.as_of, type: q.type }) });
+export const statementsNeeded = (asOf) => ctl.statementsNeeded(S(), { asOf, inLedger: inThisLedger });
+export function addStatement(body, actor) {
+  const st = ctl.addStatement(S(), body, actor);
+  store.save();
+  return st;
+}
+export function deleteStatement(id) {
+  const out = ctl.deleteStatement(S(), id);
+  store.save();
+  return out;
+}
+
+// ── Reconciling items and transaction matching ──
+export const reconCategories = () => ctl.RECON_CATEGORIES;
+export const listReconItems = (q) => ({ data: ctl.listReconItems(S(), { rec: q.rec, asOf: q.as_of, status: q.status }) });
+export const addReconItem = (body, actor) => saved(ctl.addReconItem(S(), body, actor));
+export const clearReconItem = (id, body, actor) => saved(ctl.clearReconItem(S(), id, { actor, note: body?.note, journal_id: body?.journal_id, cleared_on: body?.cleared_on }));
+export const deleteReconItem = (id) => saved(ctl.deleteReconItem(S(), id));
+export const matchedAccounts = () => ctl.MATCHED_ACCOUNTS;
+export const importStatementLines = (body, actor) => saved(ctl.importStatementLines(S(), body, actor));
+export const matchingView = (company, account, asOf) => ctl.matchingView(S(), company, account, { asOf, inLedger: inThisLedger });
+export const autoMatch = (company, account, asOf, actor) => saved(ctl.autoMatch(S(), company, account, { asOf, inLedger: inThisLedger, actor }));
+export const manualMatch = (body, actor) => saved(ctl.manualMatch(S(), body, { asOf: body?.as_of, inLedger: inThisLedger, actor }));
+export const unmatch = (id) => saved(ctl.unmatch(S(), id));
+export const deleteStatementImport = (id) => saved(ctl.deleteStatementImport(S(), id));
+function saved(x) {
+  store.save();
+  return x;
+}

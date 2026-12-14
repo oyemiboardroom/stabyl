@@ -1,0 +1,230 @@
+// Shared master data: BC companies (MEM), chart of accounts, dimensions and rates.
+// Account numbers follow the illustrative CoA in the OTC posting guide (section 3)
+// plus the additions in the Treasury, cNGN, Stabyl Pro and Rebalancing tabs.
+
+export const COMPANIES = [
+  {
+    id: "STABYL-PAY",
+    dimCode: "STABYL-PAY", // COMPANY dimension value (Global Dimension 1)
+    name: "Stabyl Payments Ltd",
+    country: "Canada",
+    lcy: "USD",
+    role: "Principal to OTC clients; operates Stabyl Pro, DFNS wallets, Bridge, cNGN and treasury",
+    bcCompanyId: "6f1d2c4a-0b6e-4f4c-9a41-5e2b7c0d9a11",
+  },
+  {
+    id: "SETTYL",
+    dimCode: "SETTYL", // COMPANY dimension value (Global Dimension 1)
+    name: "Settyl Limited",
+    country: "Nigeria",
+    lcy: "NGN",
+    role: "OTC naira collection and settlement agent; borrower of the NGN 2B KongaPay facility",
+    bcCompanyId: "a3b7e9d2-4c1f-4e8a-b6d0-2f9c8e1a7b22",
+  },
+  {
+    id: "STABYL-INC",
+    dimCode: "STABYL-INC", // COMPANY dimension value (Global Dimension 1)
+    name: "Stabyl, Inc.",
+    country: "United States",
+    lcy: "USD",
+    role: "Parent; Mercury receipts (Route B-Inc) and shared-cost recharges",
+    bcCompanyId: "c9e4a1f7-2d8b-4b3e-8f5a-7a1d6c3e4b33",
+  },
+];
+
+export const companyById = (id) => COMPANIES.find((c) => c.id === id);
+
+const SP = ["STABYL-PAY"];
+const ST = ["SETTYL"];
+const INC = ["STABYL-INC"];
+const ALL = ["STABYL-PAY", "SETTYL", "STABYL-INC"];
+
+// currency: fixed source currency of the G/L account (null = any currency allowed)
+// dims: dimensions mandatory on this account regardless of product
+const A = (no, name, companies, currency, dims = [], extra = {}) => ({ no, name, companies, currency, dims, ...extra });
+
+export const ACCOUNTS = [
+  // Banks, wallets and partner balances
+  A("10130", "KongaPay Settlement a/c", ST, "NGN", ["HOLDER"], { purpose: "Client naira in; naira out to desk or LP" }),
+  A("10131", "KongaPay Manual Settlement a/c", ST, "NGN", ["HOLDER"], { purpose: "Settyl own money: facility drawdowns, unremitted margin" }),
+  A("10210", "Operating Bank – NGN", SP, "NGN", ["HOLDER"], { purpose: "Own funds; receives margin remitted by Settyl" }),
+  A("10220", "Operating Bank – USD", SP, "USD", ["HOLDER"], { purpose: "Pays rail and payout fees" }),
+  A("10310", "Desk Balance on Stabyl Pro – NGN", SP, "NGN", [], { purpose: "Desk naira on the exchange (Route A)" }),
+  A("10321", "DFNS Hot / Treasury Wallets – USDT", SP, "USDT", ["HOLDER", "ASSET"]),
+  A("10322", "DFNS Hot / Treasury Wallets – USDC", SP, "USDC", ["HOLDER", "ASSET"]),
+  A("10323", "DFNS Hot / Treasury Wallets – OUSD", SP, "OUSD", ["HOLDER", "ASSET"]),
+  A("10324", "DFNS Designated Wallets – cNGN (Base)", SP, "CNGN", ["HOLDER", "ASSET"]),
+  // Held USDB until the switch on 31 Oct 2026 (Treasury guide BR3), OUSD since: ASSET tells them apart
+  A("10325", "Bridge Wallets – OUSD (USDB until 31 Oct 2026)", SP, null, ["HOLDER", "ASSET"], { purpose: "Auto-registered with Open Standard by Bridge" }),
+  A("10326", "Rewards Wallet – OUSD", SP, "OUSD", ["HOLDER", "ASSET"], { purpose: "Receives the Open Standard fee" }),
+  A("10330", "Bridge Balance – USD", SP, "USD", ["HOLDER"]),
+  A("10340", "Gas Token Wallets", SP, "USD", ["HOLDER"], { purpose: "Native gas tokens, carried at USD value" }),
+  A("10350", "IFX – USD", SP, "USD", ["HOLDER"]),
+  A("10410", "KongaPay Client Virtual Accounts – NGN", SP, "NGN", ["HOLDER"]),
+  A("10411", "DFNS Revenue Wallet", SP, null, ["HOLDER", "ASSET"]),
+  A("10440", "Multigate Virtual Accounts – GHS, XOF", SP, null, ["HOLDER", "ASSET"], { purpose: "GHS and XOF collections and payouts (in development)" }),
+  A("10450", "Augustus FBO – USD", SP, "USD", ["HOLDER"], { purpose: "Stabyl Payments Limited FBO its clients (from Q1 2027)" }),
+  A("10510", "Mercury – USD", INC, "USD", ["HOLDER"]),
+  // Receivables
+  A("11010", "Client Trade Receivable – NGN", SP, "NGN"),
+  A("11510", "LP Receivable – USD", SP, "USD", ["RAIL"]),
+  A("11610", "Open Standard Fee Receivable", SP, "USD"),
+  A("11620", "Vantage Incentive Receivable", SP, "CNGN"),
+  A("11630", "Polytope Rebate Receivable", SP, null),
+  A("11640", "cNGN Mint Receivable", SP, "NGN"),
+  A("11650", "cNGN Redemption Receivable", SP, "NGN"),
+  A("11710", "Credit Trade Receivable", SP, null, ["ASSET"]),
+  A("11810", "Conversion Provider Receivable", SP, null, ["ASSET", "RAIL"]),
+  // Intercompany: 13010 totals one Due From and one Due To account per counterparty entity.
+  // Each company holds the four accounts for its two counterparties (also used by MEM Intercompany Setup).
+  A("13010", "Intercompany Current Accounts", ALL, null, [], { intercompany: true, type: "Total", totaling: "13011..13016" }),
+  A("13011", "Due From – Stabyl Payments", ["SETTYL", "STABYL-INC"], null, [], { intercompany: true, counterparty: "STABYL-PAY", indentation: 1 }),
+  A("13012", "Due To – Stabyl Payments", ["SETTYL", "STABYL-INC"], null, [], { intercompany: true, counterparty: "STABYL-PAY", indentation: 1, category: "liability" }),
+  A("13013", "Due From – Settyl", ["STABYL-PAY", "STABYL-INC"], null, [], { intercompany: true, counterparty: "SETTYL", indentation: 1 }),
+  A("13014", "Due To – Settyl", ["STABYL-PAY", "STABYL-INC"], null, [], { intercompany: true, counterparty: "SETTYL", indentation: 1, category: "liability" }),
+  A("13015", "Due From – Stabyl, Inc.", ["STABYL-PAY", "SETTYL"], null, [], { intercompany: true, counterparty: "STABYL-INC", indentation: 1 }),
+  A("13016", "Due To – Stabyl, Inc.", ["STABYL-PAY", "SETTYL"], null, [], { intercompany: true, counterparty: "STABYL-INC", indentation: 1, category: "liability" }),
+  // Liabilities
+  A("20110", "Accounts Payable – Trade", ALL, null),
+  A("21010", "Customer Funds Payable – NGN", SP, "NGN"),
+  A("21020", "Beneficiary Payout Payable – USD", SP, "USD"),
+  A("21110", "Client Balances Payable", SP, null, ["ASSET"]),
+  A("21510", "LP Payable", SP, "USD", ["RAIL"]),
+  A("25010", "Borrowings – KongaPay (related party)", ST, "NGN"),
+  A("25020", "Accrued Interest – KongaPay", ST, "NGN"),
+  // Equity
+  A("30010", "Share Capital & Opening Balance Equity", ALL, null),
+  // Revenue
+  A("40110", "OTC FX Spread Revenue", SP, null),
+  A("40120", "OTC Transaction Fee Revenue", SP, null),
+  A("40190", "OTC FX Execution Variance", SP, null, ["RAIL"], { contra: true }),
+  A("40210", "Stabyl Pro Trading Fee Revenue", SP, null, ["COUNTERPARTY"]),
+  A("40220", "Deposit Fee Revenue – GHS, XOF", SP, null),
+  A("40230", "NGN Withdrawal Fee Revenue", SP, null),
+  A("40240", "Withdrawal Charges Recovered", SP, null),
+  A("40250", "Payout Fee Recovery", SP, null),
+  A("40310", "Treasury Revenue – Open Standard Fee", SP, null, ["ASSET"]),
+  A("40320", "Treasury Revenue – Bridge USDB Rewards", SP, null, ["ASSET"]),
+  A("40410", "cNGN Revenue – Vantage Incentive", SP, null),
+  A("40420", "cNGN Revenue – Polytope Rebate", SP, null),
+  A("40430", "cNGN Revenue – Deposit Fee", SP, null),
+  A("40510", "IC Settlement Service Income", ST, null),
+  A("40520", "IC Cost-of-Funds Recharge Income", ST, null),
+  A("40610", "Rebalancing Revenue – Withdrawal MTM Charge", SP, null),
+  // Cost of sales
+  A("50110", "Payout / Bank Rail Fees", ["STABYL-PAY", "SETTYL"], null, ["RAIL"]),
+  A("50120", "LP Fees", SP, null, ["RAIL"]),
+  A("50125", "Exchange Fees", SP, null),
+  A("50130", "Off-ramp Fees", SP, null, ["RAIL"]),
+  A("50135", "Stablecoin Conversion Spread", SP, null, ["RAIL", "ASSET"]),
+  A("50140", "Network (Gas) Fees", SP, null, ["RAIL", "ASSET"]),
+  A("50150", "IC Settlement Service Fee", SP, null),
+  A("50310", "Open Standard Programme Fee", SP, null, [], { purpose: "Only if gross presentation is chosen (Treasury guide T2)" }),
+  A("50160", "Cost of Funds – Desk Pre-funding", SP, null),
+  A("50170", "Collection Fees", SP, null),
+  A("60110", "Credit Losses", SP, null),
+  A("70110", "Interest Expense – Related Party", ST, null),
+  A("79010", "Realized FX Gain or Loss", ALL, null),
+  A("79020", "Unrealized FX Gain or Loss", ALL, null),
+  A("79030", "FX Rounding", ALL, null),
+  A("79040", "Gain / Loss on Credit Trade Close-outs", SP, null),
+].map((a) => ({ type: "Posting", ...a, category: a.category || categoryOf(a.no) }));
+
+export const isPostingAccount = (a) => a.type === "Posting";
+
+// Intercompany current accounts by counterparty (Due From = they owe us, Due To = we owe them)
+export const IC = {
+  DUE_FROM: { "STABYL-PAY": "13011", SETTYL: "13013", "STABYL-INC": "13015" },
+  DUE_TO: { "STABYL-PAY": "13012", SETTYL: "13014", "STABYL-INC": "13016" },
+};
+
+function categoryOf(no) {
+  const d = no[0];
+  if (d === "1") return "asset";
+  if (d === "2") return "liability";
+  if (d === "3") return "equity";
+  if (d === "4") return "revenue";
+  return "expense";
+}
+
+export const accountByNo = (no) => ACCOUNTS.find((a) => a.no === no);
+
+// Accounts where ROUTE is mandatory when PRODUCT = OTC (OTC guide, section 3)
+export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160"];
+export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21020", "11010"];
+
+export const COMPANY_DIM = "COMPANY"; // Global Dimension 1 in BC
+
+export const DIMENSIONS = [
+  { code: "COMPANY", name: "Company", global: 1, values: COMPANIES.map((c) => c.dimCode), mandatory: "Every line (Global Dimension 1, set from the posting company)" },
+  { code: "PRODUCT", name: "Product", values: ["OTC", "TREASURY", "CNGN", "PRO", "REBALANCING"], mandatory: "All P&L accounts" },
+  { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"], mandatory: "OTC P&L lines, 21010, 21020, 11010" },
+  { code: "ROUTE", name: "Route", values: ["A", "B-DIRECT", "B-VIA", "B-INC"], mandatory: "OTC: 40110, 40120, 40190, 50110–50160" },
+  {
+    code: "RAIL",
+    name: "Rail / partner",
+    values: ["BRIDGE", "OPENFX", "LEMFI", "CODEX", "CIRCLE", "IFX", "MERCURY", "AUGUSTUS", "KONGAPAY", "STABYLPRO", "DFNS", "OPENSTANDARD", "WRAPPEDCBDC", "VANTAGE", "POLYTOPE", "MULTIGATE", "LP01…LP99"],
+    mandatory: "40190, 50110–50140, 11510, 21510, 11810",
+  },
+  { code: "HOLDER", name: "Holder", values: ["CLIENT", "OWN"], mandatory: "Every bank and wallet line" },
+  { code: "ASSET", name: "Asset", values: ["NGN", "USD", "USDT", "USDC", "OUSD", "USDB", "CNGN", "GHS", "XOF"], mandatory: "Wallets, 10440, 21110, 11710, 11810, 50135, 50140, 40310–40320" },
+  { code: "COUNTERPARTY", name: "Counterparty", values: ["EXTERNAL", "DESK", "ATRIUM", "LP"], mandatory: "40210" },
+  { code: "TRIGGER", name: "Rebalancing trigger", values: ["WITHDRAWAL", "TOPUP", "MIX"], mandatory: "50135, 50140 when PRODUCT = REBALANCING" },
+  { code: "CUSTOMER", name: "Customer", values: ["Customer ID"], mandatory: "Per-transaction mode only" },
+];
+
+export function isValidDimValue(code, value) {
+  if (value == null || value === "") return false;
+  const dim = DIMENSIONS.find((d) => d.code === code);
+  if (!dim) return true;
+  if (code === "CUSTOMER") return true;
+  if (code === "RAIL") return dim.values.includes(value) || /^LP\d{2}$/.test(value);
+  return dim.values.includes(value);
+}
+
+// Units of currency per 1 USD (BC daily exchange rates, single agreed source, D2)
+export const DEFAULT_RATES = {
+  USD: 1,
+  NGN: 1435,
+  CNGN: 1435,
+  USDT: 1,
+  USDC: 1,
+  OUSD: 1,
+  USDB: 1,
+  GBP: 0.787,
+  EUR: 0.952,
+  CAD: 1.384,
+  GHS: 15.2,
+  XOF: 624.5,
+};
+
+// Treasury guide (Open Standard and Bridge rewards)
+export const BRIDGE_REWARDS_END = "2026-10-31"; // BR2: no USDB rewards accrue after this date
+export const OS_PAYMENT_DAYS = 30; // OS3: the fee is paid within 30 days of month-end
+// OUSD wallet accounts and whether their wallets are registered with Open Standard (OS1). The portal's
+// registered-wallet list is the source of truth; this is the ledger's side of the reconciliation.
+export const OUSD_WALLETS = [
+  { account: "10323", name: "DFNS hot / treasury wallets", registered: true },
+  { account: "10325", name: "Bridge wallets", registered: true, note: "Auto-registered by Bridge" },
+  { account: "10326", name: "Rewards wallet", registered: true },
+];
+
+export const WALLET_BY_ASSET = { USDT: "10321", USDC: "10322", OUSD: "10323", CNGN: "10324" };
+
+// Stabyl Pro client-money accounts by asset (Pro guide §2, §8). The first is where a client
+// deposit or a credit client's payment lands; all of them count in the client-funds control.
+// 10325 holds client OUSD too (Treasury guide). 10440 holds GHS and XOF: its ASSET tells them apart.
+export const CLIENT_MONEY_ACCOUNTS = {
+  NGN: ["10410"],
+  USD: ["10330", "10450"],
+  USDT: ["10321"],
+  USDC: ["10322"],
+  OUSD: ["10323", "10325"],
+  CNGN: ["10324"],
+  GHS: ["10440"],
+  XOF: ["10440"],
+};
+
+// Credit-backed trades (Pro guide T5–T7): days a credit trade may stay unfunded before the
+// control flags it. An assumption until the written credit policy is agreed (open decision P4).
+export const CREDIT_TERMS_DAYS = 1;

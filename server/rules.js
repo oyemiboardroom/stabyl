@@ -1,0 +1,2353 @@
+// Posting rules: one per platform event. Each rule turns an event payload into
+// balanced journal documents per BC company, following the Stabyl posting guides.
+// Amounts are in the transaction currency; the engine translates to each
+// company's LCY (BC daily rate unless the line carries a deal rate in `fx`).
+
+import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, WALLET_BY_ASSET } from "./domain.js";
+
+const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
+
+// Line helper
+const L = (account, side, currency, amount, dims = {}, description = "", opts = {}) => ({
+  account,
+  side,
+  currency,
+  amount: r2(amount),
+  dims,
+  description,
+  ...opts,
+});
+
+const walletFor = (asset) => {
+  const w = WALLET_BY_ASSET[asset];
+  if (!w) throw new Error(`No DFNS wallet account for asset ${asset}`);
+  return w;
+};
+
+// OTC charges set on the console (Accounts → Rates & BC → OTC charges). A value sent in an event's
+// payload overrides them for that event. Rules read them through ctx.charges; without one (the
+// self-test, a bare buildJournal) they use these defaults.
+export const OTC_CHARGE_DEFAULTS = {
+  // KongaPay NGN payout fee, by the date it starts: NGN 50, NGN 250 from 1 Jan 2027
+  kongapayFeeSchedule: [
+    { from: "2026-01-01", amount_ngn: 50 },
+    { from: "2027-01-01", amount_ngn: 250 },
+  ],
+  kongapayFeeMarkupPct: 0, // Settyl's markup when it recharges the fee to Stabyl Payments (A1, B1, P2, C2R)
+  costOfFundsMarkupPct: 5, // P7: transfer-pricing markup on facility interest (D10)
+  serviceFeeMonthlyNgn: 1250000, // C5: Settyl's monthly settlement service fee
+};
+const chargesOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS, ...(ctx?.charges || {}) });
+// KongaPay NGN payout fee on a date: the latest schedule entry starting on or before it
+export const kongapayPayoutFee = (date, schedule = OTC_CHARGE_DEFAULTS.kongapayFeeSchedule) => {
+  const due = [...schedule].filter((e) => String(e.from) <= String(date)).sort((a, b) => String(b.from).localeCompare(String(a.from)))[0];
+  return due ? num(due.amount_ngn) : 0;
+};
+const kongapayFeeOn = (ctx) => kongapayPayoutFee(ctx.valueDate, chargesOf(ctx).kongapayFeeSchedule);
+
+// Post an NGN line in Stabyl Payments (USD LCY) on an account that carries an NGN balance
+// (21010, 13013, 11010, 10310). When the line reduces the open balance it posts at the rate that
+// balance was booked at (its carrying rate: LCY ÷ NGN from the ledger, average cost), not today's
+// daily rate: C2 may have been booked on T−1, or at a daily rate that has since been reloaded.
+// The account then clears in USD when it clears in NGN; clearing the whole balance takes the
+// whole LCY. The difference from the line's value (`rate`: the deal rate, or null for the BC daily
+// rate) is realised FX, posted to 79010. A line that adds to the balance just posts at its value.
+const SP = "STABYL-PAY";
+// opts.fxDims: dimensions for the 79010 line (a document whose common dimensions don't carry CORRIDOR)
+const relieve = (ctx, account, side, amountNgn, rate, dims = {}, description = "", { fxDims = {}, ...opts } = {}) => {
+  const amt = r2(amountNgn);
+  const valueRate = rate || ctx.rate("NGN");
+  const valueLcy = r2(amt / valueRate);
+  const valueOpts = rate ? { fx: { NGN: rate } } : {};
+  const bal = ctx.book(SP, account, "NGN");
+  const opposing = bal && ((side === "D" && bal.fcy < -0.005) || (side === "C" && bal.fcy > 0.005)) && bal.lcy / bal.fcy > 0;
+  if (!opposing) return [L(account, side, "NGN", amt, dims, description, { ...opts, ...valueOpts })];
+  const open = Math.abs(bal.fcy);
+  const openLcy = Math.abs(bal.lcy);
+  const bookLcy = amt >= open - 0.005 ? r2(openLcy + Math.max(0, amt - open) / valueRate) : r2((amt * openLcy) / open);
+  const lines = [L(account, side, "NGN", amt, dims, description, { ...opts, lcy: bookLcy, rate_source: "book rate" })];
+  const diff = r2(valueLcy - bookLcy);
+  if (diff) lines.push(L("79010", diff > 0 ? side : side === "D" ? "C" : "D", "USD", Math.abs(diff), fxDims, `Realised FX: ${rate ? "deal" : "daily"} rate vs book rate on ${account}`));
+  return lines;
+};
+
+// Split an amount by ROUTE and CORRIDOR for P&L lines (C5, P6). `allocations` is optional:
+// [{ route, corridor, amount_ngn }]; without it the whole amount goes to the payload's route/corridor.
+const allocate = (p, amountField) => {
+  const rows = Array.isArray(p.allocations) && p.allocations.length ? p.allocations : [{ route: p.route, corridor: p.corridor, [amountField]: p[amountField] }];
+  return rows.map((a) => ({ route: a.route, corridor: a.corridor, amount: r2(num(a[amountField])) }));
+};
+
+// IC recharge from Settyl to Stabyl Payments in NGN (C5 service fee, P6 cost of funds).
+// Settyl: Dr 13012 Due To – Stabyl Payments / Cr income. Stabyl Payments: Dr expense at the BC
+// daily rate / Cr 13013 Due From – Settyl (relieved at its book rate when it reduces the balance).
+const icRecharge = (ctx, rows, incomeAcct, expenseAcct, label) => {
+  const total = r2(rows.reduce((s, a) => s + a.amount, 0));
+  const dims = (a) => ({ ROUTE: a.route, CORRIDOR: a.corridor });
+  return {
+    total,
+    documents: [
+      {
+        company: "SETTYL",
+        lines: [
+          L(IC.DUE_TO[SP], "D", "NGN", total, {}, `IC – ${label}`, { ic_partner: SP }),
+          ...rows.map((a) => L(incomeAcct, "C", "NGN", a.amount, { CORRIDOR: a.corridor }, label)),
+        ],
+      },
+      {
+        company: SP,
+        lines: [
+          ...rows.map((a) => L(expenseAcct, "D", "NGN", a.amount, dims(a), label)),
+          // 79010 on the relief takes the corridor carrying most of the recharge
+          ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", total, null, {}, "IC – Settyl", { ic_partner: "SETTYL", fxDims: { CORRIDOR: mainCorridor(rows) } }),
+        ],
+      },
+    ],
+  };
+};
+// Split an amount across [{ route, corridor, principal_ngn }] in proportion to principal; the
+// rounding remainder goes to the largest row, so the rows add up to the amount exactly.
+const splitByWeight = (rows, amount) => {
+  const weight = rows.reduce((s, a) => s + num(a.principal_ngn), 0);
+  if (!(weight > 0)) throw new Error("allocations' principal_ngn must add up to more than zero");
+  const out = rows.map((a) => ({ route: a.route, corridor: a.corridor, amount: r2((amount * num(a.principal_ngn)) / weight) }));
+  const diff = r2(amount - out.reduce((s, a) => s + a.amount, 0));
+  if (diff) out.reduce((m, a) => (a.amount > m.amount ? a : m)).amount = r2(out.reduce((m, a) => (a.amount > m.amount ? a : m)).amount + diff);
+  return out;
+};
+const mainCorridor = (rows) => {
+  const by = {};
+  for (const a of rows) if (a.corridor) by[a.corridor] = (by[a.corridor] || 0) + a.amount;
+  return Object.entries(by).sort((x, y) => y[1] - x[1])[0]?.[0];
+};
+
+// Stabyl Payments' side of A1 (desk funded) and B1 (LP paid in naira); P2 reuses both.
+const deskFundedSP = (ctx, p) => [
+  L("10310", "D", "NGN", num(p.amount_ngn), {}, "Desk NGN on Stabyl Pro", { fx: { NGN: num(p.rate) } }),
+  ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", num(p.amount_ngn), num(p.rate), {}, "IC – Settyl", { ic_partner: "SETTYL" }),
+];
+// USD the LP owes for naira paid at the deal rate: amount_ngn ÷ rate. A usd_due sent by the
+// platform must agree to the cent, or the document wouldn't balance at the deal rate.
+// C3's trade economics, shared with the steps that settle it (A1 / B1 / C4 take their amounts
+// from the linked C3): USD owed (floor at the client rate; a batch sends Σ usd_owed), NGN paid to
+// the desk / LP at the actual rate, and the margin left for C4.
+export function c3Economics(p) {
+  const principal = num(p.principal_ngn);
+  const fee = num(p.fee_ngn);
+  const usdOwed = p.usd_owed != null && p.usd_owed !== "" ? r2(p.usd_owed) : Math.floor((principal / num(p.client_rate)) * 100) / 100;
+  const ngnPaid = r2(usdOwed * num(p.actual_rate));
+  const spread = r2(principal - usdOwed * num(p.quoted_rate));
+  const variance = r2(usdOwed * (num(p.actual_rate) - num(p.quoted_rate)));
+  return { principal, fee, usdOwed, ngnPaid, spread, variance, margin: r2(principal + fee - ngnPaid) };
+}
+// USD the beneficiary is owed at a rate lock (C1): the same floor as C1's memo and C3
+export const lockUsdOwed = (lock) => Math.floor((num(lock.principal_ngn) / num(lock.client_rate)) * 100) / 100;
+// The payout's 21020 debit, by client like the C3's credit: payout_split (set by the server from
+// the trade's C3) is [{ client_id, trade_id, usd }]; without it, one line
+const payoutDebit = (p, usd, description) =>
+  Array.isArray(p.payout_split) && p.payout_split.length
+    ? p.payout_split.map((s) => L("21020", "D", "USD", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, p.payout_split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
+    : [L("21020", "D", "USD", usd, {}, description)];
+
+// OTC exceptions (guide §10)
+const REFUND_REASONS = { CANCELLED: "Client cancelled before execution", UNFILLED: "Unfilled rest of a partial fill", EXCESS: "Deposit above the trade" };
+// Where a route's USD payout is paid from, and comes back to when it fails: [account, RAIL, fee account]
+const PAYOUT_LEG = { A: ["10330", "BRIDGE", "50130"], "B-DIRECT": ["11510", null, "50120"], "B-VIA": ["10350", "IFX", "50110"] };
+// R1 (dir "returned": 21020 opens again) and R2 (dir "paid": 21020 clears again) for one route.
+// B-Inc runs through Stabyl, Inc.'s Mercury account and the intercompany accounts, as B2-Inc does.
+const payoutLeg = (p, usd, dir, description, feeUsd = 0) => {
+  const back = dir === "returned";
+  if (!(usd > 0)) throw new Error("usd_amount must be positive");
+  const split = Array.isArray(p.payout_split) && p.payout_split.length ? p.payout_split : null;
+  const payable = back
+    ? split
+      ? split.map((s) => L("21020", "C", "USD", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
+      : [L("21020", "C", "USD", usd, p.client_id ? { CUSTOMER: p.client_id } : {}, description)]
+    : payoutDebit(p, usd, description);
+  if (p.route === "B-INC") {
+    return {
+      rail: "MERCURY",
+      documents: [
+        {
+          company: "STABYL-INC",
+          lines: [
+            L("10510", back ? "D" : "C", "USD", usd, { HOLDER: "OWN" }, back ? "Returned payout into Mercury" : description),
+            L(IC.DUE_TO[SP], back ? "C" : "D", "USD", usd, {}, "IC – Stabyl Payments", { ic_partner: SP }),
+          ],
+        },
+        { company: SP, lines: [L(IC.DUE_FROM["STABYL-INC"], back ? "D" : "C", "USD", usd, {}, "IC – Stabyl, Inc. (Mercury)", { ic_partner: "STABYL-INC" }), ...payable] },
+      ],
+    };
+  }
+  const leg = PAYOUT_LEG[p.route];
+  if (!leg) throw new Error("route must be A, B-DIRECT, B-VIA or B-INC");
+  const [account, fixedRail, feeAccount] = leg;
+  const rail = fixedRail || p.lp_code;
+  if (!rail) throw new Error("Route B-direct needs lp_code (the LP that made the payout)");
+  const holder = account === "11510" ? {} : { HOLDER: "OWN" };
+  const lines = [...payable, L(account, back ? "D" : "C", "USD", usd, holder, back ? (account === "11510" ? `${rail} owes the returned payout again` : "Returned payout") : description)];
+  if (feeUsd > 0)
+    lines.push(
+      L(feeAccount, "D", "USD", feeUsd, {}, `${rail} fee on the re-sent payout`),
+      account === "11510" ? L("21510", "C", "USD", feeUsd, {}, "LP fee payable") : L(account, "C", "USD", feeUsd, holder, `${rail} fee`),
+    );
+  return { rail, documents: [{ company: SP, lines }] };
+};
+
+// Top-ups on a trade: 1 → "", 2 → "B", 3 → "C"…
+const seqLetter = (n) => (Number(n) > 1 ? String.fromCharCode(64 + Number(n)) : "");
+
+const usdDueOf = (p) => {
+  const derived = r2(num(p.amount_ngn) / num(p.rate));
+  if (p.usd_due !== undefined && p.usd_due !== null && p.usd_due !== "" && Math.abs(num(p.usd_due) - derived) > 0.01)
+    throw new Error(`usd_due ${num(p.usd_due).toFixed(2)} doesn't match amount_ngn ÷ rate = ${derived.toFixed(2)}; leave usd_due out to derive it`);
+  return derived;
+};
+const lpFundedSP = (ctx, p) => [
+  L("11510", "D", "USD", usdDueOf(p), {}, `USD due from ${p.lp_code}`),
+  ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", num(p.amount_ngn), num(p.rate), {}, "IC – Settyl", { ic_partner: "SETTYL" }),
+];
+const usdDueMemo = (p) => ["USD due from LP (amount_ngn ÷ rate)", usdDueOf(p), "USD"];
+// KongaPay's payout fee when Settyl pays out naira for a trade: to the desk or an LP (A1, B1, P2)
+// or back to the client (C2R). Settyl pays it from its own money (10131) on Stabyl Payments' behalf
+// and recharges it in the same journal, plus the console's markup (kongapayFeeMarkupPct, to 40510):
+// Settyl Dr 13011 Due From – Stabyl Payments / Cr 10131 (fee), Cr 40510 (markup); Stabyl Payments
+// Dr 50110 (RAIL = KONGAPAY) / Cr 13014 Due To – Settyl, at the daily rate. The recharge is a payable
+// of its own, kept off 13013 / 13012: those carry the trade's naira, and C4 remits the margin from
+// what is open there. kongapay_fee_ngn and kongapay_fee_markup_pct in the payload override the
+// console; a fee of 0 posts nothing.
+const kongapayRecharge = (p, ctx) => {
+  const kp = r2(num(p.kongapay_fee_ngn, kongapayFeeOn(ctx)));
+  if (!(kp > 0)) return { settyl: [], sp: [], memo: [] };
+  const pct = num(p.kongapay_fee_markup_pct, chargesOf(ctx).kongapayFeeMarkupPct);
+  const markup = r2((kp * pct) / 100);
+  const total = r2(kp + markup);
+  const label = "KongaPay payout fee recharged";
+  return {
+    settyl: [
+      L(IC.DUE_FROM[SP], "D", "NGN", total, {}, `IC – ${label}`, { ic_partner: SP }),
+      L("10131", "C", "NGN", kp, { HOLDER: "OWN" }, "KongaPay payout fee"),
+      ...(markup ? [L("40510", "C", "NGN", markup, {}, `Markup on KongaPay payout fee (${pct}%)`)] : []),
+    ],
+    sp: [
+      L("50110", "D", "NGN", total, { RAIL: "KONGAPAY" }, label),
+      L(IC.DUE_TO.SETTYL, "C", "NGN", total, {}, "IC – Settyl (KongaPay fee)", { ic_partner: "SETTYL" }),
+    ],
+    memo: [["KongaPay payout fee", kp, "NGN"], ...(markup ? [[`Markup (${pct}%)`, markup, "NGN"]] : []), ["Recharged to Stabyl Payments", total, "NGN"]],
+  };
+};
+
+const gasLines = (gasUsd, dims, label = "Gas paid on-chain") =>
+  num(gasUsd) > 0
+    ? [L("50140", "D", "USD", gasUsd, dims, label), L("10340", "C", "USD", gasUsd, { HOLDER: "OWN" }, label)]
+    : [];
+
+// cNGN guide §2 "settle at fair value": clear a receivable in Stabyl Payments at its carrying
+// value (LCY ÷ FCY from the ledger, as `relieve` does for NGN), in any currency. `valueLcy` is the
+// LCY of what was received for it; the difference is realised FX on 79010. With no open balance
+// the receivable clears at the BC daily rate.
+const settleReceivable = (ctx, account, currency, amount, valueLcy, dims = {}, description = "", fxLabel = `Realised FX on ${account}`) => {
+  const amt = r2(amount);
+  const bal = ctx.book(SP, account, currency);
+  const open = bal && bal.fcy > 0.005 && bal.lcy > 0 ? bal : null;
+  const bookLcy = open ? (amt >= open.fcy - 0.005 ? r2(open.lcy + Math.max(0, amt - open.fcy) / ctx.rate(currency)) : r2((amt * open.lcy) / open.fcy)) : null;
+  const creditLcy = bookLcy ?? r2(amt / ctx.rate(currency));
+  const lines = [L(account, "C", currency, amt, dims, description, bookLcy != null ? { lcy: bookLcy, rate_source: "book rate" } : {})];
+  const diff = r2(valueLcy - creditLcy);
+  if (diff) lines.push(L("79010", diff > 0 ? "C" : "D", "USD", Math.abs(diff), {}, fxLabel));
+  return lines;
+};
+// Carrying value (LCY) of `amount` of a receivable, from its open balance in the ledger (average
+// cost); null when nothing is open, so the caller falls back to the BC daily rate.
+const carryingLcy = (ctx, account, currency, amount) => {
+  const bal = ctx.book(SP, account, currency);
+  if (!(bal && bal.fcy > 0.005 && bal.lcy > 0)) return null;
+  return amount >= bal.fcy - 0.005 ? r2(bal.lcy + Math.max(0, amount - bal.fcy) / ctx.rate(currency)) : r2((amount * bal.lcy) / bal.fcy);
+};
+// The open (debit) balance of a receivable before this event, in its own currency
+const openReceivable = (ctx, account, currency) => {
+  const bal = ctx.book(SP, account, currency);
+  return bal && bal.fcy > 0.005 ? r2(bal.fcy) : 0;
+};
+// ── Stabyl Pro rails (Pro guide §4, §6) ──
+// Multigate (in development): pay-in fee on the gross collection, flat payout fee
+const MULTIGATE_PAYIN_FEE = { GHS: 0.003, XOF: 0.0025 };
+const MULTIGATE_PAYOUT_FEE = { GHS: 10, XOF: 1100 };
+// Bridge on a USD withdrawal: 0.05%, plus 0.05% and $20 on SWIFT
+const bridgeWithdrawalFee = (usd, swift) => r2(usd * 0.0005 + (swift ? usd * 0.0005 + 20 : 0));
+const multigateAsset = (asset) => {
+  if (!MULTIGATE_PAYIN_FEE[asset]) throw new Error(`asset must be GHS or XOF (Multigate), not ${asset}`);
+  return asset;
+};
+// The client-money account an asset is held in (Pro guide §3); `override` picks another of the
+// asset's client-money accounts, e.g. 10450 Augustus FBO for USD
+const clientMoneyAccount = (asset, override) => {
+  const accts = CLIENT_MONEY_ACCOUNTS[asset];
+  if (!accts) throw new Error(`No client-money account for asset ${asset}`);
+  if (override && !accts.includes(String(override))) throw new Error(`${override} is not a client-money account for ${asset} (use ${accts.join(" or ")})`);
+  return String(override || accts[0]);
+};
+// Wallets and pooled multi-currency accounts carry ASSET; single-currency bank accounts don't
+const moneyDims = (account, asset, holder) => ({ HOLDER: holder, ...(/^1032|^10411$|^10440$/.test(account) ? { ASSET: asset } : {}) });
+
+// Client cNGN taken off the client's balance as Stabyl's revenue: Dr 21110 / Cr revenue, then the
+// same cNGN moves from CLIENT to OWN in the designated wallets (cNGN guide CD2), so 10324 (CLIENT)
+// keeps agreeing to 21110.
+const cngnClientCharge = (amount, revenueAcct, label) =>
+  amount > 0
+    ? [
+        L("21110", "D", "CNGN", amount, { HOLDER: "CLIENT", ASSET: "CNGN" }, label),
+        L(revenueAcct, "C", "CNGN", amount, {}, label),
+        L("10324", "D", "CNGN", amount, { HOLDER: "OWN", ASSET: "CNGN" }, `${label} – moved to own`),
+        L("10324", "C", "CNGN", amount, { HOLDER: "CLIENT", ASSET: "CNGN" }, `${label} – out of client funds`),
+      ]
+    : [];
+
+export const RULES = [
+  // ───────────────────────────── OTC ─────────────────────────────
+  {
+    code: "otc.rate_agreed",
+    tradeStep: "C1", // Document No. = trade ID + step code when trade_id is sent
+    step: "C1",
+    product: "OTC",
+    memoOnly: true,
+    title: "Rate agreed (Blotter confirmation, memo only)",
+    description: "The rate is locked and the Blotter confirmation and invoice are issued. No G/L entry in either company: a locked rate is a commitment. It is recorded so open locked quotes can be reported at month-end (D3); a lock that settles later than T+2 is not regular-way and may be an FX forward.",
+    entities: [],
+    required: ["principal_ngn", "client_rate"],
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 15000000, fee_ngn: 7500, client_rate: 1448, quoted_rate: 1429, expected_settlement_date: "2026-12-11", route: "B-DIRECT", corridor: "NGN-USD" },
+    build(p, ctx) {
+      const principal = num(p.principal_ngn);
+      const usdOwed = Math.floor((principal / num(p.client_rate)) * 100) / 100;
+      const settle = p.expected_settlement_date || ctx.valueDate;
+      const days = Math.round((Date.parse(settle) - Date.parse(ctx.valueDate)) / 86400000);
+      if (!Number.isFinite(days) || days < 0) throw new Error("expected_settlement_date must be on or after value_date");
+      const rows = [
+        ["USD owed at the locked rate", usdOwed, "USD"],
+        ["Settles in (days)", days, ""],
+        ["Regular-way (≤ T+2)", days <= 2 ? "Yes" : "No: report at month-end as a possible FX forward (D3)", ""],
+      ];
+      if (p.quoted_rate) rows.push(["Expected spread, NOT booked", r2(principal - usdOwed * num(p.quoted_rate)), "NGN"]);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, CUSTOMER: p.client_id },
+        documents: [],
+        documentNo: p.trade_id,
+        headline: { amount: principal + num(p.fee_ngn), currency: "NGN", counterparty: p.client_name || p.client_id },
+        memo: { title: "Locked quote: memo only, no G/L entry (OTC guide §5, §10)", rows },
+      };
+    },
+  },
+  {
+    code: "otc.client_deposit",
+    // Document No. = trade ID + step code when trade_id is sent. Top-ups on a rate-locked trade
+    // (deposit_seq, set by the server) are C2B, C2C…
+    tradeStep: (p) => `C2${seqLetter(p.deposit_seq)}`,
+    step: "C2",
+    product: "OTC",
+    title: "Client naira received in Settyl",
+    description: "Client pays NGN into Settyl's KongaPay settlement account. Settyl holds it as client money; Stabyl Payments (principal) records the customer funds payable. Posted as one MEM intercompany journal.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { trade_id: "", client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", amount_ngn: 10005000, corridor: "NGN-USD" },
+    build(p) {
+      const amt = num(p.amount_ngn);
+      const seq = Number(p.deposit_seq) || 1;
+      const letter = String.fromCharCode(64 + seq);
+      const desc = `Client deposit ${p.client_id || ""}${seq > 1 ? ` (top-up ${letter})` : ""}`.trim();
+      return {
+        ...(seq > 1 ? { memo: { title: `Top-up deposit ${letter} for trade ${p.trade_id || ""}`.trim(), rows: [["Deposit on this trade", `${seq} (${letter})`, ""]] } } : {}),
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L("10130", "D", "NGN", amt, { HOLDER: "CLIENT" }, desc),
+              L(IC.DUE_TO["STABYL-PAY"], "C", "NGN", amt, {}, "IC – Stabyl Payments", { ic_partner: "STABYL-PAY" }),
+            ],
+          },
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(IC.DUE_FROM.SETTYL, "D", "NGN", amt, {}, "IC – Settyl", { ic_partner: "SETTYL" }),
+              L("21010", "C", "NGN", amt, {}, desc),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "otc.conversion_executed",
+    tradeStep: "C3", // Document No. = trade ID + step code when trade_id is sent
+    step: "C3",
+    product: "OTC",
+    title: "Conversion executed (revenue)",
+    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010.",
+    entities: ["STABYL-PAY"],
+    required: ["principal_ngn", "client_rate", "quoted_rate", "actual_rate"],
+    sample: {
+      trade_id: "TRD-20261207-0042",
+      funding_journal_ids: [],
+      client_id: "CL-1042",
+      client_name: "Adeyemi Imports Ltd",
+      principal_ngn: 10000000,
+      fee_ngn: 5000,
+      client_rate: 1450,
+      quoted_rate: 1430,
+      actual_rate: 1435,
+      route: "B-DIRECT",
+      rail: "LP01",
+      corridor: "NGN-USD",
+    },
+    build(p, ctx) {
+      // Batch mode: the platform sends Σ USD owed (each client rounded down individually, guide §9)
+      const { principal, fee, usdOwed, ngnPaid, spread, variance, margin } = c3Economics(p);
+      const fx = { NGN: num(p.actual_rate) };
+      const prefunded = p.prefunded === true || p.prefunded === "true";
+      // Revenue and USD owed for one trade (or the whole C3), with its dimensions and narration suffix
+      const revenue = (e, dims = {}, tag = "") => [
+        e.variance >= 0
+          ? L("40190", "D", "NGN", e.variance, dims, `Execution variance (unfavourable)${tag}`, { fx })
+          : L("40190", "C", "NGN", -e.variance, dims, `Execution variance (favourable)${tag}`, { fx }),
+        L("21020", "C", "USD", e.usdOwed, dims, `USD owed to beneficiary${tag}`),
+        L("40120", "C", "NGN", e.fee, dims, `Customer fee${tag}`, { fx }),
+        // Quoted rate above the client rate: the trade is priced at a loss, so the spread is a debit
+        e.spread >= 0
+          ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}`, { fx })
+          : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative: quoted above client rate)${tag}`, { fx }),
+      ];
+      const clientFunds = (amount, c, dims = {}, tag = "") =>
+        prefunded
+          ? [L("11010", "D", "NGN", amount, dims, `Pre-funded: client receivable${tag}`, { fx })]
+          : relieve(c, "21010", "D", amount, num(p.actual_rate), dims, `Customer funds converted${tag}`);
+      // A batch C3 (legs set by the server): one set of lines per client trade, with its CUSTOMER
+      // and trade ID, so client money and revenue reconcile per client. Legs without a rate lock
+      // split only the client funds; their revenue stays at batch level.
+      const legs = Array.isArray(p.legs) && p.legs.length > 1 ? p.legs : null;
+      const fullLegs = legs && legs.every((l) => l.principal_ngn != null && l.principal_ngn !== "");
+      const legTag = (l) => ` – ${l.trade_id || l.key}${p.trade_id ? ` (batch ${p.trade_id})` : ""}`;
+      const legEcon = (l) => c3Economics({ principal_ngn: l.principal_ngn, fee_ngn: l.fee_ngn, client_rate: l.client_rate, usd_owed: l.usd_owed, quoted_rate: p.quoted_rate, actual_rate: p.actual_rate });
+      const lines = legs
+        ? [
+            ...legs.flatMap((l) =>
+              clientFunds(fullLegs ? r2(num(l.principal_ngn) + num(l.fee_ngn)) : r2(num(l.amount_ngn)), { ...ctx, book: ctx.lotBook(l.key) }, l.client_id ? { CUSTOMER: l.client_id } : {}, legTag(l)),
+            ),
+            ...(fullLegs ? legs.flatMap((l) => revenue(legEcon(l), l.client_id ? { CUSTOMER: l.client_id } : {}, legTag(l))) : revenue({ usdOwed, spread, variance, fee })),
+          ]
+        : [...clientFunds(principal + fee, ctx), ...revenue({ usdOwed, spread, variance, fee })];
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.rail, CUSTOMER: p.client_id },
+        documents: [{ company: "STABYL-PAY", lines }],
+        documentNo: p.trade_id,
+        headline: { amount: principal + fee, currency: "NGN", counterparty: p.client_name || p.client_id },
+        memo: {
+          title: "Trade economics (OTC guide §4)",
+          rows: [
+            ...(prefunded ? [["Pre-funded (P2): 11010 instead of 21010", principal + fee, "NGN"]] : []),
+            ["USD owed to beneficiary", usdOwed, "USD"],
+            ["NGN paid to LP/Maker", ngnPaid, "NGN"],
+            ["Expected spread (40110)", spread, "NGN"],
+            ["Customer fee (40120)", fee, "NGN"],
+            ["Execution variance (40190)", -variance, "NGN"],
+            ["Margin before rail costs", margin, "NGN"],
+            ["Margin before rail costs (USD)", r2(r2(spread / num(p.actual_rate)) + r2(fee / num(p.actual_rate)) - r2(variance / num(p.actual_rate))), "USD"],
+            ...(legs
+              ? legs.flatMap((l) => {
+                  const who = `${l.trade_id || l.key} · ${l.client_name || l.client_id || "?"}`;
+                  if (!fullLegs) return [[`${who}: client funds`, r2(num(l.amount_ngn)), "NGN"]];
+                  const e = legEcon(l);
+                  return [
+                    [`${who}: principal + fee`, r2(e.principal + e.fee), "NGN"],
+                    [`${who}: USD owed`, e.usdOwed, "USD"],
+                    [`${who}: spread + fee`, r2(e.spread + e.fee), "NGN"],
+                  ];
+                })
+              : []),
+          ],
+        },
+      };
+    },
+  },
+  {
+    code: "otc.margin_remitted",
+    tradeStep: "C4", // Document No. = trade ID + step code when trade_id is sent
+    step: "C4",
+    product: "OTC",
+    title: "Settyl remits Stabyl's margin",
+    description: "Stabyl's margin leaves Settyl's client account for Stabyl Payments' own NGN account (daily, D6). Required for the client-funds test to pass. 10210 posts at the BC daily rate; 13013 is relieved at its book rate, the difference to 79010. On a pre-funded trade (prefunded = true) the margin moved to own funds in P4, so it leaves 10131 (HOLDER = OWN), not the client account. amount_ngn (the C3's margin: principal + fee − NGN paid) and corridor come from the linked C3.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { amount_ngn: 108450.75, corridor: "NGN-USD", trade_id: "TRD-20261207-0042", funding_journal_id: "" },
+    build(p, ctx) {
+      const amt = num(p.amount_ngn);
+      const prefunded = p.prefunded === true || p.prefunded === "true";
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L(IC.DUE_TO["STABYL-PAY"], "D", "NGN", amt, {}, "IC – margin remitted", { ic_partner: "STABYL-PAY" }),
+              prefunded ? L("10131", "C", "NGN", amt, { HOLDER: "OWN" }, "Margin out of own funds (pre-funded trade)") : L("10130", "C", "NGN", amt, { HOLDER: "CLIENT" }, "Margin out of client funds"),
+            ],
+          },
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("10210", "D", "NGN", amt, { HOLDER: "OWN" }, "Margin received from Settyl"),
+              ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", amt, null, {}, "IC – Settyl", { ic_partner: "SETTYL" }),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: "Settyl → Stabyl Payments" },
+      };
+    },
+  },
+  {
+    code: "otc.settlement_service_fee",
+    step: "C5",
+    product: "OTC",
+    title: "Settyl's monthly settlement service fee",
+    description: "Settyl charges Stabyl Payments for collection and settlement (transfer pricing D10: cost plus a markup). It also recovers Settyl's KongaPay fees. Posted as one MEM intercompany journal: Settyl Dr 13012 / Cr 40510; Stabyl Payments Dr 50150 (daily rate) / Cr 13013 (book rate). amount_ngn defaults to the monthly fee set on the console. Split by route and corridor with allocations: [{ route, corridor, amount_ngn }] in naira, or [{ route, corridor, principal_ngn }] to split the fee by the principal each route converted in the month.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: [],
+    sample: {
+      period: "2026-11",
+      allocations: [
+        { route: "A", corridor: "NGN-USD", principal_ngn: 8000000 },
+        { route: "B-DIRECT", corridor: "NGN-USD", principal_ngn: 15000000 },
+      ],
+    },
+    build(p, ctx) {
+      const fromConsole = p.amount_ngn === undefined || p.amount_ngn === null || p.amount_ngn === "";
+      const amount = r2(fromConsole ? chargesOf(ctx).serviceFeeMonthlyNgn : num(p.amount_ngn));
+      if (!(amount > 0)) throw new Error("amount_ngn must be above zero (set the monthly service fee on the console, or send amount_ngn)");
+      const weighted = Array.isArray(p.allocations) && p.allocations.length && p.allocations.every((a) => a.principal_ngn !== undefined && a.amount_ngn === undefined);
+      const rows = weighted ? splitByWeight(p.allocations, amount) : allocate({ ...p, amount_ngn: amount }, "amount_ngn");
+      const { total, documents } = icRecharge(ctx, rows, "40510", "50150", `Settlement service fee ${p.period || ""}`.trim());
+      if (Math.abs(total - amount) > 0.005) throw new Error(`allocations total NGN ${total.toFixed(2)}, not amount_ngn ${amount.toFixed(2)}`);
+      return {
+        common: { PRODUCT: "OTC" },
+        documents,
+        headline: { amount: total, currency: "NGN", counterparty: "Settyl → Stabyl Payments" },
+        memo: {
+          title: "Settlement service fee (C5)",
+          rows: [
+            ["Monthly fee", amount, "NGN"],
+            ["Source", fromConsole ? "Console setting" : "Event payload", ""],
+            ...(weighted ? rows.map((r) => [`${r.route} ${r.corridor || ""}`.trim(), r.amount, "NGN"]) : []),
+          ],
+        },
+      };
+    },
+  },
+  {
+    code: "otc.desk_funded",
+    tradeStep: "A1", // Document No. = trade ID + step code when trade_id is sent
+    step: "A1",
+    product: "OTC",
+    title: "Route A: Settyl funds the desk wallet",
+    description: "Settyl's naira funds the desk's NGN wallet on Stabyl Pro. Intercompany; Stabyl Payments books the desk NGN at the deal rate and relieves 13013 at its book rate, the difference to 79010. KongaPay's payout fee (set on the console; kongapay_fee_ngn overrides) is paid by Settyl from 10131 and recharged with the console's markup: Settyl Dr 13011 / Cr 10131 (and 40510 for any markup); Stabyl Payments Dr 50110 (RAIL = KONGAPAY) / Cr 13014. Route A only. amount_ngn (the C3's NGN paid = USD owed × actual rate), rate, route and corridor come from the linked C3: leave them out, or send the same values.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn", "rate"],
+    sample: { amount_ngn: 9896549.25, rate: 1435, corridor: "NGN-USD", route: "A", trade_id: "TRD-20261208-0051", funding_journal_id: "" },
+    build(p, ctx) {
+      const amt = num(p.amount_ngn);
+      const kp = kongapayRecharge(p, ctx);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L(IC.DUE_TO["STABYL-PAY"], "D", "NGN", amt, {}, "IC – desk funding", { ic_partner: "STABYL-PAY" }),
+              L("10130", "C", "NGN", amt, { HOLDER: "CLIENT" }, "Naira to desk wallet"),
+              ...kp.settyl,
+            ],
+          },
+          { company: "STABYL-PAY", lines: [...deskFundedSP(ctx, p), ...kp.sp] },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: "Desk wallet" },
+        memo: kp.memo.length ? { title: "Desk funding", rows: kp.memo } : null,
+      };
+    },
+  },
+  {
+    code: "otc.desk_purchase",
+    tradeStep: "A2", // Document No. = trade ID + step code when trade_id is sent
+    step: "A2",
+    product: "OTC",
+    title: "Route A: desk buys stablecoin on the order book",
+    description: "The desk buys USDT/USDC with its NGN on Stabyl Pro; the coin lands in the DFNS hot wallet. 10310 is relieved at the rate the desk NGN was booked at in A1 (normally the same deal rate); any difference goes to 79010. A fee charged to the desk's own side is internal (no entry); a third-party maker's fee is A2b.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_ngn", "amount_received", "rate"],
+    sample: { trade_id: "TRD-20261208-0051", amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, rate: 1435, corridor: "NGN-USD", route: "A" },
+    build(p, ctx) {
+      const asset = p.asset || "USDT";
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(walletFor(asset), "D", asset, num(p.amount_received), { HOLDER: "OWN", ASSET: asset }, `${asset} bought on order book`),
+              // Valued at the fill: NGN spent ÷ USD value of the coin received (= rate when they agree)
+              ...relieve(ctx, "10310", "C", num(p.amount_ngn), num(p.amount_ngn) / (num(p.amount_received) / ctx.rate(asset)), {}, "Desk NGN spent"),
+            ],
+          },
+        ],
+        headline: { amount: num(p.amount_received), currency: asset, counterparty: "Stabyl Pro makers" },
+      };
+    },
+  },
+  {
+    code: "otc.desk_maker_fee",
+    tradeStep: "A2B", // Document No. = trade ID + step code when trade_id is sent
+    step: "A2b",
+    product: "PRO",
+    title: "Route A: exchange fee from a third-party maker",
+    description: "A third-party maker (seller) fills the desk's order and Stabyl Pro charges it the exchange fee: Dr 21110 the maker's client balance / Cr 40210, PRODUCT = PRO, not OTC. A fee on the desk's own side, or an order filled by an internal maker, has no entry: don't send it. Leave these fees out of the T2 daily summary so they are not booked twice.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "fee_amount", "counterparty"],
+    sample: { trade_id: "TRD-20261208-0051", order_ref: "PRO-DESK-FILL-55120", maker_id: "CL-2207", asset: "NGN", fee_amount: 4948.28, counterparty: "EXTERNAL" },
+    build(p) {
+      if (!["EXTERNAL", "LP"].includes(p.counterparty)) throw new Error(`counterparty must be EXTERNAL or LP (a third-party maker); a ${p.counterparty} fill has no entry (A2b)`);
+      return {
+        common: { PRODUCT: "PRO", COUNTERPARTY: p.counterparty, CUSTOMER: p.maker_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("21110", "D", p.asset, num(p.fee_amount), { ASSET: p.asset }, "Exchange fee charged to maker"),
+              L("40210", "C", p.asset, num(p.fee_amount), {}, `Maker fee on desk order ${p.order_ref || p.trade_id || ""}`.trim()),
+            ],
+          },
+        ],
+        headline: { amount: num(p.fee_amount), currency: p.asset, counterparty: p.maker_id || "Third-party maker" },
+      };
+    },
+  },
+  {
+    code: "otc.stablecoin_conversion",
+    tradeStep: (p) => (p.to_asset === "OUSD" ? "A3B" : "A3A"), // Document No. = trade ID + step code when trade_id is sent
+    step: "A3a/A3b",
+    product: "OTC",
+    title: "Route A: stablecoin swap (USDT→USDC→OUSD)",
+    description: "Swap between DFNS wallet assets via Codex or a conversion provider. Value given up above value received is conversion spread (50135); gas to 50140.",
+    entities: ["STABYL-PAY"],
+    required: ["from_asset", "to_asset", "amount_sent", "amount_received"],
+    sample: { trade_id: "TRD-20261208-0051", from_asset: "USDT", to_asset: "USDC", amount_sent: 6896.55, amount_received: 6895.86, gas_usd: 1.2, rail: "CODEX", route: "A", corridor: "NGN-USD" },
+    build(p, ctx) {
+      const sentUsd = num(p.amount_sent) / ctx.rate(p.from_asset);
+      const recvUsd = num(p.amount_received) / ctx.rate(p.to_asset);
+      const spread = r2(sentUsd - recvUsd);
+      const lines = [
+        L(walletFor(p.to_asset), "D", p.to_asset, num(p.amount_received), { HOLDER: "OWN", ASSET: p.to_asset }, `${p.to_asset} received`),
+        L(walletFor(p.from_asset), "C", p.from_asset, num(p.amount_sent), { HOLDER: "OWN", ASSET: p.from_asset }, `${p.from_asset} sent`),
+      ];
+      if (spread > 0) lines.push(L("50135", "D", "USD", spread, { ASSET: p.from_asset }, "Conversion spread"));
+      if (spread < 0) lines.push(L("50135", "C", "USD", -spread, { ASSET: p.from_asset }, "Conversion gain"));
+      lines.push(...gasLines(p.gas_usd, { ASSET: p.from_asset }));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.rail },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: num(p.amount_sent), currency: p.from_asset, counterparty: p.rail },
+      };
+    },
+  },
+  {
+    code: "otc.bridge_offramp",
+    tradeStep: "A3C", // Document No. = trade ID + step code when trade_id is sent
+    step: "A3c",
+    product: "OTC",
+    title: "Route A: OUSD off-ramped to USD at Bridge",
+    description: "OUSD sent to Bridge and converted to USD. Any shortfall of USD received against OUSD sent is conversion spread.",
+    entities: ["STABYL-PAY"],
+    required: ["ousd_sent", "usd_received"],
+    sample: { trade_id: "TRD-20261208-0051", ousd_sent: 6895.86, usd_received: 6895.86, gas_usd: 0.85, route: "A", corridor: "NGN-USD" },
+    build(p) {
+      const shortfall = r2(num(p.ousd_sent) - num(p.usd_received));
+      const lines = [
+        L("10330", "D", "USD", num(p.usd_received), { HOLDER: "OWN" }, "USD received at Bridge"),
+        L("10323", "C", "OUSD", num(p.ousd_sent), { HOLDER: "OWN", ASSET: "OUSD" }, "OUSD sent to Bridge"),
+      ];
+      if (shortfall > 0) lines.push(L("50135", "D", "USD", shortfall, { ASSET: "OUSD" }, "Off-ramp shortfall"));
+      lines.push(...gasLines(p.gas_usd, { ASSET: "OUSD" }));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "BRIDGE" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: num(p.usd_received), currency: "USD", counterparty: "Bridge" },
+      };
+    },
+  },
+  {
+    code: "otc.bridge_payout",
+    tradeStep: "A4A5", // Document No. = trade ID + step code when trade_id is sent
+    step: "A4–A5",
+    product: "OTC",
+    title: "Route A: Bridge pays the beneficiary",
+    description: "Bridge pays the payee and charges 0.05% per ramp; SWIFT adds 0.05% and USD 20 per payment (fees computed from the Bridge order form).",
+    entities: ["STABYL-PAY"],
+    required: ["usd_amount"],
+    sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, swift: false, payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A", corridor: "NGN-USD" },
+    build(p) {
+      const usd = num(p.usd_amount);
+      const swift = p.swift === true || p.swift === "true";
+      const payments = num(p.payments, 1);
+      const fee = r2(usd * 0.0005 + (swift ? usd * 0.0005 + 20 * payments : 0));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "BRIDGE" },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              ...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"}`),
+              L("10330", "C", "USD", usd, { HOLDER: "OWN" }, "Bridge payout"),
+              L("50130", "D", "USD", fee, {}, swift ? "Bridge ramp 0.05% + SWIFT 0.05% + $20" : "Bridge ramp 0.05%"),
+              L("10330", "C", "USD", fee, { HOLDER: "OWN" }, "Bridge fees"),
+            ],
+          },
+        ],
+        headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
+        memo: { title: "Bridge fee", rows: [["Fee charged (50130)", fee, "USD"], ["SWIFT", swift ? "Yes" : "No", ""]] },
+      };
+    },
+  },
+  {
+    code: "otc.lp_funded",
+    tradeStep: "B1", // Document No. = trade ID + step code when trade_id is sent
+    step: "B1",
+    product: "OTC",
+    title: "Route B: Settyl pays the fiat LP in naira",
+    description: "Settyl pays the LP's Nigerian account on Stabyl Payments' behalf; Stabyl Payments books the USD the LP now owes (usd_due = amount_ngn ÷ rate, derived) and relieves 13013 at its book rate, the difference to 79010. KongaPay's payout fee is paid by Settyl from 10131 and recharged at cost, as on A1. Route B only. amount_ngn, rate, route, corridor and lp_code (the C3's rail when it is an LP) come from the linked C3: leave them out, or send the same values.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn", "rate", "lp_code"],
+    sample: { trade_id: "TRD-20261207-0042", funding_journal_id: "", amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" },
+    build(p, ctx) {
+      const amt = num(p.amount_ngn);
+      const kp = kongapayRecharge(p, ctx);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.lp_code },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L(IC.DUE_TO["STABYL-PAY"], "D", "NGN", amt, {}, "IC – LP paid on behalf", { ic_partner: "STABYL-PAY" }),
+              L("10130", "C", "NGN", amt, { HOLDER: "CLIENT" }, `Naira to ${p.lp_code}`),
+              ...kp.settyl,
+            ],
+          },
+          { company: "STABYL-PAY", lines: [...lpFundedSP(ctx, p), ...kp.sp] },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: p.lp_code },
+        memo: { title: "LP receivable", rows: [usdDueMemo(p), ...kp.memo] },
+      };
+    },
+  },
+  {
+    code: "otc.lp_confirmed",
+    tradeStep: "B2D", // Document No. = trade ID + step code when trade_id is sent
+    step: "B2-direct",
+    product: "OTC",
+    title: "Route B: LP confirms USD paid to payee",
+    description: "The LP pays USD straight to the payee; clears the LP receivable against the payout liability. Explicit LP fee to 50120.",
+    entities: ["STABYL-PAY"],
+    required: ["usd_amount", "lp_code"],
+    sample: { trade_id: "TRD-20261207-0042", usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" },
+    build(p) {
+      const lines = [
+        ...payoutDebit(p, num(p.usd_amount), "Payout confirmed by LP"),
+        L("11510", "C", "USD", num(p.usd_amount), {}, "LP receivable cleared"),
+      ];
+      if (num(p.lp_fee_usd) > 0) {
+        lines.push(L("50120", "D", "USD", num(p.lp_fee_usd), {}, "LP payout fee"));
+        lines.push(L("21510", "C", "USD", num(p.lp_fee_usd), {}, "LP fee payable"));
+      }
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.lp_code },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: num(p.usd_amount), currency: "USD", counterparty: p.lp_code },
+      };
+    },
+  },
+  {
+    code: "otc.ifx_received",
+    tradeStep: "B2VR", // Document No. = trade ID + step code when trade_id is sent
+    step: "B2-via (receipt)",
+    product: "OTC",
+    title: "Route B-via: LP pays USD into IFX",
+    description: "The LP pays the USD it owes into Stabyl Payments' IFX account; clears the LP receivable. The payout from IFX is a separate event, often on a later day (10350 stays open until then). Confirm which entity owns the IFX account (D13).",
+    entities: ["STABYL-PAY"],
+    required: ["usd_amount", "lp_code"],
+    sample: { usd_amount: 6896.55, lp_code: "LP02", route: "B-VIA", corridor: "NGN-USD", trade_id: "TRD-20261209-0019" },
+    build(p) {
+      const usd = num(p.usd_amount);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "B-VIA", RAIL: p.lp_code },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [L("10350", "D", "USD", usd, { HOLDER: "OWN" }, `USD from ${p.lp_code} into IFX`), L("11510", "C", "USD", usd, {}, "LP receivable cleared")],
+          },
+        ],
+        headline: { amount: usd, currency: "USD", counterparty: `${p.lp_code} → IFX` },
+      };
+    },
+  },
+  {
+    code: "otc.ifx_payout",
+    tradeStep: "B2VP", // Document No. = trade ID + step code when trade_id is sent
+    step: "B2-via (payout)",
+    product: "OTC",
+    title: "Route B-via: Stabyl Payments pays out from IFX",
+    description: "Stabyl Payments pays the beneficiary from IFX: Dr 21020 / Cr 10350. IFX's payout fee: Dr 50110 (RAIL = IFX) / Cr 10350.",
+    entities: ["STABYL-PAY"],
+    required: ["usd_amount"],
+    sample: { usd_amount: 6896.55, ifx_fee_usd: 15, beneficiary: "Shenzhen Parts Co.", route: "B-VIA", corridor: "NGN-USD", trade_id: "TRD-20261209-0019" },
+    build(p) {
+      const usd = num(p.usd_amount);
+      const fee = num(p.ifx_fee_usd);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "B-VIA", RAIL: "IFX" },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              ...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"}`),
+              L("10350", "C", "USD", usd, { HOLDER: "OWN" }, "IFX payout"),
+              L("50110", "D", "USD", fee, {}, "IFX payout fee"),
+              L("10350", "C", "USD", fee, { HOLDER: "OWN" }, "IFX payout fee"),
+            ],
+          },
+        ],
+        headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
+      };
+    },
+  },
+  {
+    code: "otc.mercury_received",
+    tradeStep: "B2IR", // Document No. = trade ID + step code when trade_id is sent
+    step: "B2-Inc (receipt)",
+    product: "OTC",
+    title: "Route B-Inc: LP pays USD into Mercury (Stabyl, Inc.)",
+    description: "The LP pays into Stabyl, Inc.'s Mercury account. One MEM intercompany journal: Stabyl, Inc. Dr 10510 Mercury / Cr 13012 Due To – Stabyl Payments; Stabyl Payments Dr 13015 Due From – Stabyl, Inc. / Cr 11510. The payout runs back through the same intercompany accounts (B2-Inc payout).",
+    entities: ["STABYL-INC", "STABYL-PAY"],
+    required: ["usd_amount", "lp_code"],
+    sample: { usd_amount: 6896.55, lp_code: "LP03", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0024" },
+    build(p) {
+      const usd = num(p.usd_amount);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "B-INC", RAIL: p.lp_code },
+        documents: [
+          {
+            company: "STABYL-INC",
+            lines: [
+              L("10510", "D", "USD", usd, { HOLDER: "OWN" }, `USD from ${p.lp_code} into Mercury`),
+              L(IC.DUE_TO[SP], "C", "USD", usd, {}, "IC – Stabyl Payments", { ic_partner: SP }),
+            ],
+          },
+          {
+            company: SP,
+            lines: [
+              L(IC.DUE_FROM["STABYL-INC"], "D", "USD", usd, {}, "IC – Stabyl, Inc. (Mercury)", { ic_partner: "STABYL-INC" }),
+              L("11510", "C", "USD", usd, {}, "LP receivable cleared"),
+            ],
+          },
+        ],
+        headline: { amount: usd, currency: "USD", counterparty: `${p.lp_code} → Mercury` },
+      };
+    },
+  },
+  {
+    code: "otc.mercury_payout",
+    tradeStep: "B2IP", // Document No. = trade ID + step code when trade_id is sent
+    step: "B2-Inc (payout)",
+    product: "OTC",
+    title: "Route B-Inc: Stabyl, Inc. pays the beneficiary from Mercury",
+    description: "Stabyl, Inc. pays the payee from Mercury on Stabyl Payments' behalf, clearing the intercompany balance from the receipt: Stabyl, Inc. Dr 13012 / Cr 10510; Stabyl Payments Dr 21020 / Cr 13015. Mercury fees are Stabyl, Inc.'s expense and are recharged monthly, not posted here.",
+    entities: ["STABYL-INC", "STABYL-PAY"],
+    required: ["usd_amount"],
+    sample: { usd_amount: 6896.55, beneficiary: "Shenzhen Parts Co.", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0024" },
+    build(p) {
+      const usd = num(p.usd_amount);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "B-INC", RAIL: "MERCURY" },
+        documents: [
+          {
+            company: "STABYL-INC",
+            lines: [
+              L(IC.DUE_TO[SP], "D", "USD", usd, {}, "IC – payout for Stabyl Payments", { ic_partner: SP }),
+              L("10510", "C", "USD", usd, { HOLDER: "OWN" }, `Mercury payout to ${p.beneficiary || "beneficiary"}`),
+            ],
+          },
+          {
+            company: SP,
+            lines: [
+              ...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"} (via Stabyl, Inc.)`),
+              L(IC.DUE_FROM["STABYL-INC"], "C", "USD", usd, {}, "IC – Stabyl, Inc.", { ic_partner: "STABYL-INC" }),
+            ],
+          },
+        ],
+        headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
+      };
+    },
+  },
+  {
+    code: "otc.facility_drawdown",
+    step: "P1",
+    product: "OTC",
+    title: "KongaPay facility drawdown (pre-funding)",
+    description: "Settyl draws on the NGN 2B KongaPay facility (27% p.a.). Borrowed money goes to the own-funds account and never mixes with client naira.",
+    entities: ["SETTYL"],
+    required: ["amount_ngn"],
+    sample: { amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" },
+    build(p) {
+      return {
+        common: {},
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L("10131", "D", "NGN", num(p.amount_ngn), { HOLDER: "OWN" }, "Facility drawdown"),
+              L("25010", "C", "NGN", num(p.amount_ngn), {}, p.facility_ref || "KongaPay facility"),
+            ],
+          },
+        ],
+        headline: { amount: num(p.amount_ngn), currency: "NGN", counterparty: "KongaPay (related party)" },
+      };
+    },
+  },
+  {
+    code: "otc.prefunded_funding",
+    tradeStep: "P2", // Document No. = trade ID + step code when trade_id is sent
+    step: "P2",
+    product: "OTC",
+    title: "Pre-funded: Settyl funds A1 or B1 before the client pays",
+    description: "The rate is locked and Settyl pays the naira leg from the facility drawdown (10131, HOLDER = OWN), not from client funds. Stabyl Payments posts as A1 (route A: desk NGN wallet) or B1 (route B: LP receivable, usd_due = amount_ngn ÷ rate, derived), at the deal rate: a P2 starts the trade, so nothing is relieved at another trade's rate. The C3 that links to this P2 debits 11010 Client Trade Receivable instead of 21010 (prefunded follows the link). KongaPay's payout fee is paid by Settyl from 10131 and recharged at cost, as on A1. Then P3 (client pays, links to this P2), P4 (to own funds), P5 (facility repaid) and C4.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn", "rate", "route"],
+    sample: { amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", corridor: "NGN-USD", trade_id: "", prefunding_days: 1 },
+    build(p, ctx) {
+      const amt = num(p.amount_ngn);
+      const desk = p.route === "A";
+      if (!desk && !p.lp_code) throw new Error("Route B pre-funding needs lp_code (as B1)");
+      const kp = kongapayRecharge(p, ctx);
+      const rows = [...(p.prefunding_days ? [["Pre-funding days (Blotter, D12)", num(p.prefunding_days), ""]] : []), ...(desk ? [] : [usdDueMemo(p)]), ...kp.memo];
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, ...(desk ? {} : { RAIL: p.lp_code }) },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L(IC.DUE_TO[SP], "D", "NGN", amt, {}, `IC – pre-funded ${desk ? "desk funding" : "LP payment"}`, { ic_partner: SP }),
+              L("10131", "C", "NGN", amt, { HOLDER: "OWN" }, desk ? "Facility naira to desk wallet" : `Facility naira to ${p.lp_code}`),
+              ...kp.settyl,
+            ],
+          },
+          { company: SP, lines: [...(desk ? deskFundedSP(ctx, p) : lpFundedSP(ctx, p)), ...kp.sp] },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: desk ? "Desk wallet (pre-funded)" : `${p.lp_code} (pre-funded)` },
+        memo: rows.length ? { title: "Pre-funding", rows } : null,
+      };
+    },
+  },
+  {
+    code: "otc.prefunded_client_paid",
+    // Document No. = trade ID + step code when trade_id is sent; top-up payments (payment_seq, set
+    // by the server) are P3B, P3C…
+    tradeStep: (p) => `P3${seqLetter(p.payment_seq)}`,
+    step: "P3",
+    product: "OTC",
+    title: "Pre-funded: client's naira arrives",
+    description: "The client pays for a trade already executed. It lands in Settyl's settlement account as client money: Settyl Dr 10130 (HOLDER = CLIENT) / Cr 13012; Stabyl Payments Dr 13013 / Cr 11010. Both Stabyl Payments lines clear at their book rates; the difference is the genuine FX on the pre-funded exposure (79010). P4 then moves the naira to own funds.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", amount_ngn: 10005000, corridor: "NGN-USD", trade_id: "TRD-20261210-0063", funding_journal_id: "" },
+    build(p, ctx) {
+      const amt = num(p.amount_ngn);
+      const ic = relieve(ctx, IC.DUE_FROM.SETTYL, "D", amt, null, {}, "IC – Settyl", { ic_partner: "SETTYL" });
+      const recv = relieve(ctx, "11010", "C", amt, null, {}, "Client receivable settled");
+      // Each relief carries its own 79010 against the daily rate; net them into one line
+      const fx = r2([...ic, ...recv].filter((l) => l.account === "79010").reduce((s, l) => s + (l.side === "D" ? 1 : -1) * l.amount, 0));
+      const lines = [...ic, ...recv].filter((l) => l.account !== "79010");
+      if (fx) lines.push(L("79010", fx > 0 ? "D" : "C", "USD", Math.abs(fx), {}, "Realised FX on pre-funded receivable"));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L("10130", "D", "NGN", amt, { HOLDER: "CLIENT" }, `Client naira for pre-funded trade ${p.trade_id || ""}${seqLetter(p.payment_seq) ? ` (top-up ${seqLetter(p.payment_seq)})` : ""}`.trim()),
+              L(IC.DUE_TO[SP], "C", "NGN", amt, {}, "IC – Stabyl Payments", { ic_partner: SP }),
+            ],
+          },
+          { company: SP, lines },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: p.client_name || p.client_id },
+        ...(seqLetter(p.payment_seq) ? { memo: { title: `Top-up payment ${seqLetter(p.payment_seq)} for trade ${p.trade_id || ""}`.trim(), rows: [["Client payment on this trade", `${p.payment_seq} (${seqLetter(p.payment_seq)})`, ""]] } } : {}),
+      };
+    },
+  },
+  {
+    code: "otc.prefunded_released",
+    tradeStep: "P4", // Document No. = trade ID + step code when trade_id is sent
+    step: "P4",
+    product: "OTC",
+    title: "Pre-funded: settled naira leaves client money",
+    description: "The naira received in P3 settled a receivable, so it is no longer client money. Settyl moves it to own funds: Dr 10131 (HOLDER = OWN) / Cr 10130 (HOLDER = CLIENT). It then repays the facility (P5) and pays the margin (C4 with prefunded = true) from 10131.",
+    entities: ["SETTYL"],
+    required: ["amount_ngn"],
+    sample: { amount_ngn: 10005000, client_id: "CL-1101", trade_id: "TRD-20261210-0063" },
+    build(p) {
+      const amt = num(p.amount_ngn);
+      return {
+        common: { PRODUCT: "OTC", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L("10131", "D", "NGN", amt, { HOLDER: "OWN" }, `Settled receivable ${p.trade_id || ""}: to own funds`.trim()),
+              L("10130", "C", "NGN", amt, { HOLDER: "CLIENT" }, "No longer client money"),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: "Settyl client → own funds" },
+      };
+    },
+  },
+  {
+    code: "otc.facility_repaid",
+    step: "P5",
+    product: "OTC",
+    title: "KongaPay facility repaid",
+    description: "Settyl repays the drawdown from own funds: Dr 25010 / Cr 10131 (HOLDER = OWN). Interest paid with it, if any, clears 25020.",
+    entities: ["SETTYL"],
+    required: ["amount_ngn"],
+    sample: { amount_ngn: 9896549.25, interest_ngn: 7320.74, facility_ref: "KPAY/ICL/2026/001" },
+    build(p) {
+      const amt = num(p.amount_ngn);
+      const interest = num(p.interest_ngn);
+      return {
+        common: {},
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L("25010", "D", "NGN", amt, {}, `Facility repaid ${p.facility_ref || ""}`.trim()),
+              L("10131", "C", "NGN", amt, { HOLDER: "OWN" }, "Facility repayment"),
+              L("25020", "D", "NGN", interest, {}, "Facility interest paid"),
+              L("10131", "C", "NGN", interest, { HOLDER: "OWN" }, "Facility interest paid"),
+            ],
+          },
+        ],
+        headline: { amount: amt + interest, currency: "NGN", counterparty: "KongaPay (related party)" },
+      };
+    },
+  },
+  {
+    code: "otc.facility_interest",
+    step: "P6",
+    product: "OTC",
+    title: "Daily facility interest accrual",
+    description: "Interest on the KongaPay facility at 27% p.a., actual/365, accrued daily in Settyl.",
+    entities: ["SETTYL"],
+    required: ["principal_ngn"],
+    sample: { principal_ngn: 9896549.25, rate_pa: 0.27, days: 1, corridor: "NGN-USD" },
+    build(p) {
+      const interest = r2((num(p.principal_ngn) * num(p.rate_pa, 0.27) * num(p.days, 1)) / 365);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [L("70110", "D", "NGN", interest, {}, "Facility interest"), L("25020", "C", "NGN", interest, {}, "Accrued interest – KongaPay")],
+          },
+        ],
+        headline: { amount: interest, currency: "NGN", counterparty: "KongaPay (related party)" },
+      };
+    },
+  },
+  {
+    code: "otc.cost_of_funds_recharge",
+    step: "P7",
+    product: "OTC",
+    title: "Monthly cost-of-funds recharge",
+    description: "Settyl recharges the month's facility interest on pre-funded trades to Stabyl Payments, with the transfer-pricing markup (D10). One MEM intercompany journal: Settyl Dr 13012 / Cr 40520; Stabyl Payments Dr 50160 (daily rate) / Cr 13013 (book rate). The markup is the console's cost-of-funds markup unless markup_pct is sent. Allocate by route and corridor from the Blotter's pre-funding days: allocations [{ route, corridor, interest_ngn }].",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["interest_ngn"],
+    sample: {
+      period: "2026-12",
+      interest_ngn: 21962.22,
+      allocations: [
+        { route: "A", corridor: "NGN-USD", interest_ngn: 14641.48 },
+        { route: "B-DIRECT", corridor: "NGN-USD", interest_ngn: 7320.74 },
+      ],
+    },
+    build(p, ctx) {
+      const pct = num(p.markup_pct, chargesOf(ctx).costOfFundsMarkupPct);
+      const markup = pct / 100;
+      const base = allocate(p, "interest_ngn");
+      const baseTotal = r2(base.reduce((s, a) => s + a.amount, 0));
+      if (Math.abs(baseTotal - r2(num(p.interest_ngn))) > 0.005) throw new Error(`allocations total NGN ${baseTotal.toFixed(2)}, not interest_ngn ${r2(num(p.interest_ngn)).toFixed(2)}`);
+      const rows = base.map((a) => ({ ...a, amount: r2(a.amount * (1 + markup)) }));
+      const { total, documents } = icRecharge(ctx, rows, "40520", "50160", `Cost of funds ${p.period || ""}`.trim());
+      return {
+        common: { PRODUCT: "OTC" },
+        documents,
+        headline: { amount: total, currency: "NGN", counterparty: "Settyl → Stabyl Payments" },
+        memo: { title: "Cost-of-funds recharge (D10)", rows: [["Facility interest", baseTotal, "NGN"], ["Markup", `${pct}%`, ""], ["Recharged", total, "NGN"]] },
+      };
+    },
+  },
+
+  // ─────────────────────── OTC exceptions (guide §10) ───────────────────────
+  {
+    code: "otc.client_refund",
+    // Document No. = trade ID + step code when trade_id is sent; a further refund on the same
+    // deposits (refund_seq, set by the server) is C2RB, C2RC…
+    tradeStep: (p) => `C2R${seqLetter(p.refund_seq)}`,
+    step: "C2R",
+    product: "OTC",
+    title: "Client naira refunded (cancelled, unfilled or excess)",
+    description:
+      "Returns client naira still open on 21010: a trade cancelled before execution (CANCELLED), the unfilled rest of a partial fill (UNFILLED), or a deposit above what the trade needed (EXCESS). Links to the C2 deposit(s), and 21010 is relieved at their book rate. Settyl Dr 13012 / Cr 10130 (HOLDER = CLIENT); Stabyl Payments Dr 21010 / Cr 13013, both at book rate, the difference to 79010. A cancellation fee the client agreed to (CANCELLED only) is kept: Dr 21010 / Cr 40120 (ROUTE needed). Unless remit_fee = false, the fee also leaves Settyl's client account for 10210 in the same journal, as C4 does for margin, so the client-funds test still passes. KongaPay's payout fee on the refund is paid by Settyl from 10131 and recharged to Stabyl Payments, as on A1.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { trade_id: "TRD-20261207-0042", funding_journal_ids: [], client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", reason: "CANCELLED", amount_ngn: 9980000, cancellation_fee_ngn: 25000, route: "B-DIRECT", corridor: "NGN-USD" },
+    build(p, ctx) {
+      const refund = r2(num(p.amount_ngn));
+      const fee = r2(num(p.cancellation_fee_ngn));
+      const reason = String(p.reason || "CANCELLED").toUpperCase();
+      if (!REFUND_REASONS[reason]) throw new Error(`reason must be one of ${Object.keys(REFUND_REASONS).join(", ")}`);
+      if (refund < 0 || fee < 0 || !(refund + fee > 0)) throw new Error("amount_ngn and cancellation_fee_ngn can't be negative, and one must be above zero");
+      if (fee > 0 && reason !== "CANCELLED") throw new Error("cancellation_fee_ngn applies only when the client cancels (reason CANCELLED)");
+      if (fee > 0 && !p.route) throw new Error("route is required with a cancellation fee: 40120 carries ROUTE");
+      const remit = fee > 0 && !(p.remit_fee === false || p.remit_fee === "false");
+      const icAmt = r2(refund + (remit ? fee : 0));
+      const seq = seqLetter(p.refund_seq);
+      const label = `${REFUND_REASONS[reason]}${p.client_id ? ` ${p.client_id}` : ""}${seq ? ` (refund ${seq})` : ""}`;
+      // Each relief carries its own 79010 against the daily rate; net them into one line (as P3)
+      const relieved = [
+        ...relieve(ctx, "21010", "D", r2(refund + fee), null, {}, label),
+        ...(icAmt ? relieve(ctx, IC.DUE_FROM.SETTYL, "C", icAmt, null, {}, remit ? "IC – Settyl (refund and fee remitted)" : "IC – Settyl", { ic_partner: "SETTYL" }) : []),
+      ];
+      const fx = r2(relieved.filter((l) => l.account === "79010").reduce((s, l) => s + (l.side === "D" ? 1 : -1) * l.amount, 0));
+      const spLines = relieved.filter((l) => l.account !== "79010");
+      if (fee) spLines.push(L("40120", "C", "NGN", fee, {}, "Cancellation fee retained"));
+      if (remit) spLines.push(L("10210", "D", "NGN", fee, { HOLDER: "OWN" }, "Cancellation fee received from Settyl"));
+      if (fx) spLines.push(L("79010", fx > 0 ? "D" : "C", "USD", Math.abs(fx), {}, "Realised FX: daily rate vs book rate on refunded client naira"));
+      // KongaPay charges the refund payout; a fee-only C2R (nothing refunded) pays nothing out
+      const kp = refund ? kongapayRecharge(p, ctx) : { settyl: [], sp: [], memo: [] };
+      if (kp.sp.length && !p.route) throw new Error("route is required for KongaPay's payout fee on the refund (50110 carries ROUTE); send it, link the trade's C1, or send kongapay_fee_ngn: 0");
+      spLines.push(...kp.sp);
+      const settyl = [
+        ...(icAmt ? [L(IC.DUE_TO[SP], "D", "NGN", icAmt, {}, "IC – Stabyl Payments", { ic_partner: SP })] : []),
+        ...(refund ? [L("10130", "C", "NGN", refund, { HOLDER: "CLIENT" }, `Refund to ${p.client_name || p.client_id || "client"}`)] : []),
+        ...(remit ? [L("10130", "C", "NGN", fee, { HOLDER: "CLIENT" }, "Cancellation fee to Stabyl Payments")] : []),
+        ...kp.settyl,
+      ];
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, CUSTOMER: p.client_id },
+        documents: [...(settyl.length ? [{ company: "SETTYL", lines: settyl }] : []), { company: SP, lines: spLines }],
+        headline: { amount: refund || fee, currency: "NGN", counterparty: p.client_name || p.client_id },
+        memo: {
+          title: `Refund: ${REFUND_REASONS[reason].toLowerCase()}`,
+          rows: [
+            ["Refunded to the client", refund, "NGN"],
+            ...(fee ? [["Cancellation fee kept (40120)", fee, "NGN"], ["Fee remitted to Stabyl Payments", remit ? "Yes" : "No: it stays in Settyl's client account until remitted", ""]] : []),
+            ...kp.memo,
+          ],
+        },
+      };
+    },
+  },
+  {
+    code: "otc.payout_returned",
+    tradeStep: "R1", // Document No. = trade ID + step code when trade_id is sent
+    step: "R1",
+    product: "OTC",
+    title: "Payout failed or returned",
+    description:
+      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against where the money came back to: route A Dr 10330 Bridge; B-direct Dr 11510 (the LP owes it again); B-via Dr 10350 IFX; B-Inc through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012; Stabyl Payments Dr 13015). Rail fees already paid stay in cost. Then R2 pays it out again, to the beneficiary with corrected details or back to the client. route and lp_code come from the trade's C3 when left out.",
+    entities: ["STABYL-PAY", "STABYL-INC"],
+    required: ["usd_amount", "route"],
+    sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", beneficiary: "Shenzhen Parts Co.", reason: "Beneficiary account closed" },
+    build(p) {
+      const usd = r2(num(p.usd_amount));
+      const { rail, documents } = payoutLeg(p, usd, "returned", p.reason ? `Payout returned: ${p.reason}` : "Payout returned");
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: rail },
+        documents,
+        headline: { amount: usd, currency: "USD", counterparty: p.beneficiary || rail },
+      };
+    },
+  },
+  {
+    code: "otc.payout_resent",
+    tradeStep: "R2", // Document No. = trade ID + step code when trade_id is sent
+    step: "R2",
+    product: "OTC",
+    title: "Returned payout paid out again (beneficiary or client refund)",
+    description:
+      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330; B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee (fee_usd) posts as on the first payout: Bridge 50130, LP 50120 against 21510, IFX 50110; Mercury fees are recharged monthly, not posted here. To re-convert to naira instead, book a new USD→NGN trade.",
+    entities: ["STABYL-PAY", "STABYL-INC"],
+    required: ["usd_amount", "route"],
+    sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", payee: "BENEFICIARY", beneficiary: "Shenzhen Parts Co.", fee_usd: 3.45 },
+    build(p) {
+      const usd = r2(num(p.usd_amount));
+      const payee = String(p.payee || "BENEFICIARY").toUpperCase();
+      if (!["BENEFICIARY", "CLIENT"].includes(payee)) throw new Error("payee must be BENEFICIARY or CLIENT");
+      const to = payee === "CLIENT" ? `USD refund to ${p.client_name || p.client_id || "client"}` : `Payout re-sent to ${p.beneficiary || "beneficiary"}`;
+      const { rail, documents } = payoutLeg(p, usd, "paid", to, num(p.fee_usd));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: rail },
+        documents,
+        headline: { amount: usd, currency: "USD", counterparty: payee === "CLIENT" ? p.client_name || p.client_id || "Client" : p.beneficiary },
+      };
+    },
+  },
+
+  // ─────────────────────────── STABYL PRO ───────────────────────────
+  {
+    code: "pro.ngn_deposit",
+    step: "D1",
+    product: "PRO",
+    title: "Client NGN deposit (KongaPay virtual account)",
+    description: "Client pays NGN into its own KongaPay virtual account in Stabyl Payments' name. Client money and client liability; TigerBeetle holds the per-client detail.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 25000000 },
+    build(p) {
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("10410", "D", "NGN", num(p.amount_ngn), { HOLDER: "CLIENT" }, "Client NGN deposit"),
+              L("21110", "C", "NGN", num(p.amount_ngn), { ASSET: "NGN" }, "Client balance – NGN"),
+            ],
+          },
+        ],
+        headline: { amount: num(p.amount_ngn), currency: "NGN", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "pro.usd_deposit",
+    step: "D2",
+    product: "PRO",
+    title: "Client USD deposit (Bridge; Augustus FBO from Q1 2027)",
+    description: "Client pays USD in through Bridge (live since Nov 2026): Dr 10330 (CLIENT) / Cr 21110 (ASSET = USD). From Q1 2027 USD deposits go to the Augustus FBO account: send account AUGUSTUS to post Dr 10450 instead.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_usd"],
+    sample: { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 50000, account: "BRIDGE" },
+    build(p, ctx) {
+      const via = String(p.account || "BRIDGE").toUpperCase();
+      if (!["BRIDGE", "AUGUSTUS"].includes(via)) throw new Error(`account must be BRIDGE or AUGUSTUS, not ${p.account}`);
+      const acct = via === "AUGUSTUS" ? "10450" : "10330";
+      const amt = num(p.amount_usd);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(acct, "D", "USD", amt, { HOLDER: "CLIENT" }, `Client USD deposit (${via === "AUGUSTUS" ? "Augustus FBO" : "Bridge"})`),
+              L("21110", "C", "USD", amt, { ASSET: "USD" }, "Client balance – USD"),
+            ],
+          },
+        ],
+        warnings: via === "AUGUSTUS" && String(ctx.valueDate) < "2027-01-01" ? ["The Augustus FBO account opens in Q1 2027; until then USD deposits come in through Bridge (10330)"] : [],
+        headline: { amount: amt, currency: "USD", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "pro.stablecoin_deposit",
+    step: "D3",
+    product: "PRO",
+    title: "Client stablecoin deposit (DFNS)",
+    description: "Client sends USDT/USDC/OUSD to its DFNS deposit address; screened, swept to the hot wallet. Stabyl pays the sweep gas.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { client_id: "CL-2207", client_name: "Lagoon Capital", asset: "USDT", amount: 150000, sweep_gas_usd: 0.6, tx_hash: "0x9f3c…a71e" },
+    build(p) {
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(walletFor(p.asset), "D", p.asset, num(p.amount), { HOLDER: "CLIENT", ASSET: p.asset }, `Client ${p.asset} deposit`),
+              L("21110", "C", p.asset, num(p.amount), { ASSET: p.asset }, `Client balance – ${p.asset}`),
+              ...gasLines(p.sweep_gas_usd, { ASSET: p.asset, RAIL: "DFNS" }, "Sweep gas"),
+            ],
+          },
+        ],
+        headline: { amount: num(p.amount), currency: p.asset, counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "pro.multigate_deposit",
+    step: "D5",
+    product: "PRO",
+    title: "Client GHS / XOF deposit (Multigate, in development)",
+    description: "Collection into Stabyl Payments' Multigate virtual account, credited to the client gross: Dr 10440 / Cr 21110. Multigate's pay-in fee (GHS 0.3%, XOF 0.25% of the gross, unless payin_fee is sent) is Stabyl's cost: Dr 50170 / Cr 10440, out of Stabyl's own money in the account (HOLDER = OWN). An optional client deposit_fee: Dr 21110 / Cr 40220; it stays in client money until the fee sweep (T3).",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 150000, deposit_fee: 450 },
+    build(p) {
+      const asset = multigateAsset(p.asset);
+      const gross = num(p.amount);
+      const payin = num(p.payin_fee, r2(gross * MULTIGATE_PAYIN_FEE[asset]));
+      const depFee = num(p.deposit_fee);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("10440", "D", asset, gross, { HOLDER: "CLIENT", ASSET: asset }, `Client ${asset} deposit (gross)`),
+              L("21110", "C", asset, gross, { ASSET: asset }, `Client balance – ${asset}`),
+              L("50170", "D", asset, payin, { RAIL: "MULTIGATE" }, "Multigate pay-in fee"),
+              L("10440", "C", asset, payin, { HOLDER: "OWN", ASSET: asset }, "Pay-in fee deducted by Multigate"),
+              L("21110", "D", asset, depFee, { ASSET: asset }, "Deposit fee charged to client"),
+              L("40220", "C", asset, depFee, {}, "Client deposit fee"),
+            ],
+          },
+        ],
+        warnings: ["Multigate collections are in development (Pro guide D5): confirm the fee schedule before go-live"],
+        headline: { amount: gross, currency: asset, counterparty: p.client_name || p.client_id },
+        memo: { title: "Deposit", rows: [["Multigate pay-in fee", payin, asset], ["Client deposit fee", depFee, asset]] },
+      };
+    },
+  },
+  {
+    code: "pro.trading_fee",
+    step: "T2",
+    product: "PRO",
+    title: "Trading fees (daily summary)",
+    description: "Daily summary from the TigerBeetle revenue account, by asset. Client trades themselves post nothing (T1). Desk-side fees are internal and are not sent.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "fee_amount", "counterparty"],
+    sample: { trade_date: "2026-12-08", asset: "NGN", fee_amount: 9800, counterparty: "EXTERNAL", trades: 214 },
+    build(p) {
+      return {
+        common: { PRODUCT: "PRO", COUNTERPARTY: p.counterparty },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("21110", "D", p.asset, num(p.fee_amount), { ASSET: p.asset }, "Fees charged to client balances"),
+              L("40210", "C", p.asset, num(p.fee_amount), {}, `Trading fees ${p.trade_date || ""}`.trim()),
+            ],
+          },
+        ],
+        headline: { amount: num(p.fee_amount), currency: p.asset, counterparty: `${p.trades || "—"} trades` },
+      };
+    },
+  },
+  {
+    code: "pro.fee_sweep",
+    step: "T3",
+    product: "PRO",
+    title: "Fee sweep out of client money",
+    description: "Stabyl's fees are moved out of client money (daily, P6): NGN to 10210, USD to 10220, stablecoins to the DFNS revenue wallet 10411. GHS and XOF have no own account yet, so the fees move from CLIENT to OWN inside 10440. client_account picks another client-money account for the asset (10450 for USD at Augustus).",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { asset: "NGN", amount: 9800 },
+    build(p) {
+      const client = clientMoneyAccount(p.asset, p.client_account);
+      const own = { NGN: "10210", USD: "10220", GHS: "10440", XOF: "10440" }[p.asset] || "10411";
+      return {
+        common: { PRODUCT: "PRO" },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(own, "D", p.asset, num(p.amount), moneyDims(own, p.asset, "OWN"), "Fees swept to own funds"),
+              L(client, "C", p.asset, num(p.amount), moneyDims(client, p.asset, "CLIENT"), "Fees out of client money"),
+            ],
+          },
+        ],
+        headline: { amount: num(p.amount), currency: p.asset, counterparty: "Own funds" },
+      };
+    },
+  },
+  {
+    code: "pro.credit_trade",
+    step: "T5",
+    product: "PRO",
+    title: "Credit-backed order executes before funding",
+    description: "A credit client (e.g. the Atrium market maker) trades before funding. The counterparty is credited an asset that has not come in yet: Dr 11710 Credit Trade Receivable / Cr 21110, in that asset. Client money is short by this amount until the credit client pays (T6); the client-funds control shows it against the open credit trades.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", asset: "NGN", amount: 15000000 },
+    build(p) {
+      const amt = num(p.amount);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id, COUNTERPARTY: p.counterparty },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("11710", "D", p.asset, amt, { ASSET: p.asset }, `Credit trade ${p.trade_ref || ""} – unfunded`.trim()),
+              L("21110", "C", p.asset, amt, { ASSET: p.asset }, "Counterparty credited before funding"),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: p.asset, counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "pro.credit_trade_funded",
+    step: "T6",
+    product: "PRO",
+    title: "Credit client pays",
+    description: "The credit client funds the trade: Dr the asset's client-money account (HOLDER = CLIENT) / Cr 11710. 11710 is relieved at its carrying value; a rate move since T5 goes to 79010. client_account picks another client-money account for the asset (10450 for USD into Augustus).",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 },
+    build(p, ctx) {
+      const amt = r2(num(p.amount));
+      const acct = clientMoneyAccount(p.asset, p.client_account);
+      const open = openReceivable(ctx, "11710", p.asset);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(acct, "D", p.asset, amt, moneyDims(acct, p.asset, "CLIENT"), `Credit client paid ${p.trade_ref || ""}`.trim()),
+              ...settleReceivable(ctx, "11710", p.asset, amt, r2(amt / ctx.rate(p.asset)), { ASSET: p.asset }, "Credit trade funded", "Realised FX on 11710"),
+            ],
+          },
+        ],
+        warnings: amt > open + 0.005 ? [`11710 has ${open} ${p.asset} open before this payment; the excess ${r2(amt - open)} belongs on the client's balance as a deposit`] : [],
+        headline: { amount: amt, currency: p.asset, counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "pro.credit_trade_closeout",
+    step: "T7",
+    product: "PRO",
+    title: "Unpaid credit trade closed out",
+    description: "The credit client didn't pay, so its position is unwound at market. What that recovers comes off its balance: Dr 21110 (recovered) / Cr 11710 at carrying value (amount, default all that is open in the asset). written_off is the part that cannot be recovered from the client: Dr 60110. The rest of the difference (quantity and value) goes to 79040. Whatever is not recovered is still owed to the counterparty in 21110 with no client money behind it, so Stabyl funds it from its own money: NGN 10210 → 10410, USD 10220 → 10330, otherwise OWN → CLIENT in the asset's client-money account. Send fund_shortfall: false if it was funded separately.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "recovered"],
+    sample: { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 0 },
+    build(p, ctx) {
+      const asset = p.asset;
+      const open = openReceivable(ctx, "11710", asset);
+      const amt = r2(num(p.amount, open));
+      if (!(amt > 0)) throw new Error(`no credit trade receivable is open in ${asset} (11710); send amount`);
+      const rec = r2(num(p.recovered));
+      const wo = r2(num(p.written_off));
+      if (rec + wo > amt + 0.005) throw new Error(`recovered + written_off (${r2(rec + wo)}) exceed the receivable closed out (${amt}); a surplus from the unwind stays on the client's balance`);
+      const bookLcy = carryingLcy(ctx, "11710", asset, amt) ?? r2(amt / ctx.rate(asset));
+      const recLcy = r2(rec / ctx.rate(asset));
+      const woLcy = r2((bookLcy * wo) / amt);
+      const diff = r2(bookLcy - recLcy - woLcy); // > 0: a loss
+      const short = r2(amt - rec);
+      const fund = !(p.fund_shortfall === false || String(p.fund_shortfall).toLowerCase() === "false");
+      const cm = clientMoneyAccount(asset);
+      const own = { NGN: "10210", USD: "10220" }[asset] || cm;
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("21110", "D", asset, rec, { ASSET: asset }, "Recovered: position unwound at market"),
+              L("60110", "D", asset, wo, {}, "Unrecoverable – credit loss", { lcy: woLcy, rate_source: "book rate" }),
+              L("79040", diff > 0 ? "D" : "C", "USD", Math.abs(diff), {}, `Close-out ${diff > 0 ? "loss" : "gain"} ${p.trade_ref || ""}`.trim()),
+              L("11710", "C", asset, amt, { ASSET: asset }, "Credit trade closed out", { lcy: bookLcy, rate_source: "book rate" }),
+              ...(fund
+                ? [
+                    L(cm, "D", asset, short, moneyDims(cm, asset, "CLIENT"), "Client money restored from own funds"),
+                    L(own, "C", asset, short, moneyDims(own, asset, "OWN"), "Own funds to client money"),
+                  ]
+                : []),
+            ],
+          },
+        ],
+        warnings: amt > open + 0.005 ? [`11710 has only ${open} ${asset} open before this close-out`] : [],
+        headline: { amount: amt, currency: asset, counterparty: p.client_name || p.client_id },
+        memo: { title: "Close-out", rows: [["Receivable closed (carrying value)", bookLcy, "USD"], ["Recovered at market", recLcy, "USD"], ["Written off (60110)", woLcy, "USD"], ["Close-out difference (79040)", diff, "USD"]] },
+      };
+    },
+  },
+  {
+    code: "pro.ngn_withdrawal",
+    step: "W1",
+    product: "PRO",
+    title: "Client NGN withdrawal (KongaPay)",
+    description: "Paid from KongaPay after name match and maker-checker. KongaPay deducts NGN 50 (NGN 250 from 1 Jan 2027) at source; Stabyl recovers it and keeps its own NGN fee. Gross or net presentation (P1).",
+    entities: ["STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 1000000, stabyl_fee_ngn: 100, presentation: "GROSS" },
+    build(p, ctx) {
+      const amt = num(p.amount_ngn);
+      const kp = num(p.kongapay_fee_ngn, kongapayFeeOn(ctx));
+      const fee = num(p.stabyl_fee_ngn);
+      const gross = String(p.presentation || "GROSS").toUpperCase() !== "NET";
+      const lines = gross
+        ? [
+            L("21110", "D", "NGN", amt + kp + fee, { ASSET: "NGN" }, "Client debited in full"),
+            L("50110", "D", "NGN", kp, { RAIL: "KONGAPAY" }, "KongaPay payout fee"),
+            L("10410", "C", "NGN", amt + kp, { HOLDER: "CLIENT" }, "Payout + fee deducted at source"),
+            L("40250", "C", "NGN", kp, {}, "Payout fee recovered"),
+            L("40230", "C", "NGN", fee, {}, "Stabyl NGN withdrawal fee"),
+          ]
+        : [
+            L("21110", "D", "NGN", amt + kp + fee, { ASSET: "NGN" }, "Client debited in full"),
+            L("10410", "C", "NGN", amt + kp, { HOLDER: "CLIENT" }, "Payout + fee deducted at source"),
+            L("40230", "C", "NGN", fee, {}, "Stabyl NGN withdrawal fee"),
+          ];
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: amt, currency: "NGN", counterparty: p.client_name || p.client_id },
+        memo: { title: "Withdrawal", rows: [["KongaPay fee applied", kp, "NGN"], ["Presentation", gross ? "Gross" : "Net", ""]] },
+      };
+    },
+  },
+  {
+    code: "pro.usd_withdrawal",
+    step: "W2",
+    product: "PRO",
+    title: "Client USD withdrawal (Bridge)",
+    description: "Paid out through Bridge: Dr 21110 (USD) / Cr 10330. Bridge's charges (0.05%; SWIFT another 0.05% and $20, unless bridge_fee_usd is sent): Dr 50130 / Cr 10330. Whether clients pay them is open (P7): client_charge_usd posts Dr 21110 / Cr 40240 and that much of the fee comes out of client money; the rest is Stabyl's cost, paid from its own USD at Bridge (HOLDER = OWN).",
+    entities: ["STABYL-PAY"],
+    required: ["amount_usd"],
+    sample: { withdrawal_ref: "WD-USD-40118", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, swift: false, client_charge_usd: 0 },
+    build(p) {
+      const amt = num(p.amount_usd);
+      const swift = p.swift === true || String(p.swift).toLowerCase() === "true";
+      const fee = num(p.bridge_fee_usd, bridgeWithdrawalFee(amt, swift));
+      const charge = num(p.client_charge_usd);
+      const paidByClient = Math.min(charge, fee);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("21110", "D", "USD", amt + charge, { ASSET: "USD" }, charge ? "Client debited: amount + charges" : "Client USD withdrawal"),
+              L("10330", "C", "USD", amt, { HOLDER: "CLIENT" }, "Paid out via Bridge"),
+              L("50130", "D", "USD", fee, { RAIL: "BRIDGE" }, `Bridge withdrawal charges${swift ? " (SWIFT)" : ""}`),
+              L("10330", "C", "USD", paidByClient, { HOLDER: "CLIENT" }, "Bridge charges – paid by the client"),
+              L("10330", "C", "USD", r2(fee - paidByClient), { HOLDER: "OWN" }, "Bridge charges – Stabyl's cost"),
+              L("40240", "C", "USD", charge, {}, "Bridge charges recovered"),
+            ],
+          },
+        ],
+        documentNo: p.withdrawal_ref,
+        headline: { amount: amt, currency: "USD", counterparty: p.client_name || p.client_id },
+        memo: { title: "Withdrawal", rows: [["Bridge charges", fee, "USD"], ["Charged to the client (P7)", charge, "USD"]] },
+      };
+    },
+  },
+  {
+    code: "pro.stablecoin_withdrawal",
+    step: "W3",
+    product: "PRO",
+    title: "Client stablecoin withdrawal",
+    description: "Paid from the hot wallet to a whitelisted wallet. Client pays the mark-to-market charge (Rebalancing revenue, 40610) and the network fee (40240). Stabyl pays the gas on-chain.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { withdrawal_ref: "WD-77120", client_id: "CL-2207", client_name: "Lagoon Capital", asset: "USDT", amount: 100000, mtm_charge: 50, network_fee: 1.5, gas_usd: 1.1 },
+    build(p) {
+      const amt = num(p.amount);
+      const mtm = num(p.mtm_charge);
+      const nf = num(p.network_fee);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("21110", "D", p.asset, amt + mtm + nf, { ASSET: p.asset }, "Client debited: amount + charges"),
+              L(walletFor(p.asset), "C", p.asset, amt, { HOLDER: "CLIENT", ASSET: p.asset }, "Sent from hot wallet"),
+              L("40610", "C", p.asset, mtm, { PRODUCT: "REBALANCING" }, "Mark-to-market charge"),
+              L("40240", "C", p.asset, nf, {}, "Network fee recovered"),
+              ...gasLines(p.gas_usd, { ASSET: p.asset, RAIL: "DFNS" }, "Withdrawal gas"),
+            ],
+          },
+        ],
+        documentNo: p.withdrawal_ref,
+        headline: { amount: amt, currency: p.asset, counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "pro.multigate_payout",
+    step: "W4",
+    product: "PRO",
+    title: "Client GHS / XOF payout (Multigate, in development)",
+    description: "Paid out from the Multigate virtual account: Dr 21110 / Cr 10440. Multigate's payout fee (GHS 10, XOF 1,100, unless payout_fee is sent) is Stabyl's cost: Dr 50110 / Cr 10440 from Stabyl's own money in the account (HOLDER = OWN).",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { withdrawal_ref: "WD-GHS-1002", client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 60000 },
+    build(p) {
+      const asset = multigateAsset(p.asset);
+      const amt = num(p.amount);
+      const fee = num(p.payout_fee, MULTIGATE_PAYOUT_FEE[asset]);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("21110", "D", asset, amt, { ASSET: asset }, `Client ${asset} withdrawal`),
+              L("10440", "C", asset, amt, { HOLDER: "CLIENT", ASSET: asset }, "Paid out via Multigate"),
+              L("50110", "D", asset, fee, { RAIL: "MULTIGATE" }, "Multigate payout fee"),
+              L("10440", "C", asset, fee, { HOLDER: "OWN", ASSET: asset }, "Payout fee"),
+            ],
+          },
+        ],
+        documentNo: p.withdrawal_ref,
+        warnings: ["Multigate payouts are in development (Pro guide W4): confirm the fee schedule before go-live"],
+        headline: { amount: amt, currency: asset, counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+
+  // ─────────────────────────── TREASURY ───────────────────────────
+  // Treasury Revenue posting guide. Everything posts in Stabyl Payments (LCY USD) with
+  // PRODUCT = TREASURY and RAIL = the partner. OS1 (wallets tagged CLIENT / OWN and registered with
+  // Open Standard) and BR2 (the 31 Oct 2026 cut-off) have no entry of their own: OS1 is the
+  // wallet-registration control and BR2 is enforced on BR1 and checked by the treasury control.
+  {
+    code: "treasury.os_fee_accrual",
+    step: "OS2",
+    product: "TREASURY",
+    title: "Open Standard fee – month-end accrual",
+    description:
+      "Accrue the month's Open Standard marketing fee from the portal / rewards API daily accrual data (T4). amount_usd is the fee net of Open Standard's programme fee (T2: net). With presentation GROSS and programme_fee_usd, 40310 takes the gross fee and the programme fee goes to 50310; 11610 still carries the net amount Open Standard will pay.",
+    entities: ["STABYL-PAY"],
+    required: ["period", "amount_usd"],
+    sample: { period: "2026-11", amount_usd: 34000 },
+    build(p) {
+      const net = num(p.amount_usd);
+      const fee = num(p.programme_fee_usd);
+      const gross = String(p.presentation || "NET").toUpperCase() === "GROSS";
+      if (gross && !(fee > 0)) throw new Error("presentation GROSS needs programme_fee_usd");
+      const what = `Open Standard fee ${p.period}`;
+      const lines = gross
+        ? [
+            L("11610", "D", "USD", r2(net + fee), {}, `${what} (gross)`),
+            L("40310", "C", "USD", r2(net + fee), { ASSET: "OUSD" }, `${what} (gross)`),
+            L("50310", "D", "USD", fee, {}, `Programme fee ${p.period}`),
+            L("11610", "C", "USD", fee, {}, `Programme fee ${p.period}`),
+          ]
+        : [L("11610", "D", "USD", net, {}, what), L("40310", "C", "USD", net, { ASSET: "OUSD" }, what)];
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "OPENSTANDARD" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: net, currency: "USD", counterparty: "Open Standard" },
+      };
+    },
+  },
+  {
+    code: "treasury.os_fee_received",
+    step: "OS3–OS4",
+    product: "TREASURY",
+    title: "Open Standard fee received in OUSD",
+    description:
+      "Fee arrives in the rewards wallet (10326) and settles the receivable at fair value on the receipt date. A quantity difference from accrued_usd is a revenue true-up (40310), a value difference (OUSD ≠ $1) is FX (79010). If the statement was already trued up (OS4), send the trued-up amount as accrued_usd.",
+    entities: ["STABYL-PAY"],
+    required: ["ousd_received", "accrued_usd"],
+    sample: { period: "2026-11", ousd_received: 34120, ousd_price: 1.0, accrued_usd: 34000 },
+    build(p) {
+      const qty = num(p.ousd_received);
+      const price = num(p.ousd_price, 1);
+      const accrued = num(p.accrued_usd);
+      const trueUp = r2(qty - accrued);
+      const valueDiff = r2(qty * price - qty);
+      const lines = [
+        L("10326", "D", "OUSD", qty, { HOLDER: "OWN", ASSET: "OUSD" }, "OUSD received", { lcy: r2(qty * price) }),
+        L("11610", "C", "USD", accrued, {}, "Receivable settled"),
+      ];
+      if (trueUp) lines.push(L("40310", trueUp > 0 ? "C" : "D", "USD", Math.abs(trueUp), { ASSET: "OUSD" }, "Statement true-up"));
+      if (valueDiff) lines.push(L("79010", valueDiff > 0 ? "C" : "D", "USD", Math.abs(valueDiff), {}, "OUSD value difference"));
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "OPENSTANDARD" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: qty, currency: "OUSD", counterparty: "Open Standard" },
+      };
+    },
+  },
+  {
+    code: "treasury.os_fee_trueup",
+    step: "OS4",
+    product: "TREASURY",
+    title: "Open Standard statement true-up",
+    description:
+      "The monthly statement differs from the accrual. Posts the quantity difference in the month the statement arrives: Dr or Cr 11610 / 40310. Then post the receipt (OS3) with accrued_usd = statement_usd.",
+    entities: ["STABYL-PAY"],
+    required: ["period", "statement_usd", "accrued_usd"],
+    sample: { period: "2026-11", statement_usd: 34120, accrued_usd: 34000 },
+    build(p) {
+      const diff = r2(num(p.statement_usd) - num(p.accrued_usd));
+      if (!diff) throw new Error("statement_usd equals accrued_usd: nothing to true up");
+      const what = `Statement true-up ${p.period}`;
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "OPENSTANDARD" },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [L("11610", diff > 0 ? "D" : "C", "USD", Math.abs(diff), {}, what), L("40310", diff > 0 ? "C" : "D", "USD", Math.abs(diff), { ASSET: "OUSD" }, what)],
+          },
+        ],
+        headline: { amount: diff, currency: "USD", counterparty: "Open Standard" },
+      };
+    },
+  },
+  {
+    code: "treasury.rewards_transfer",
+    step: "OS5",
+    product: "TREASURY",
+    title: "Rewards OUSD moved to treasury",
+    description: "OUSD moves out of the rewards wallet (10326) into the DFNS treasury wallets (10323, default) or the Bridge wallets (10325). Gas to 50140. Both wallets are Stabyl's own (HOLDER = OWN).",
+    entities: ["STABYL-PAY"],
+    required: ["amount_ousd"],
+    sample: { amount_ousd: 34120, to_account: "10323", gas_usd: 0.9, tx_hash: "0x7a1e…44c0" },
+    build(p) {
+      const to = p.to_account || "10323";
+      if (!["10323", "10325"].includes(to)) throw new Error("to_account must be 10323 (DFNS treasury) or 10325 (Bridge)");
+      const amt = num(p.amount_ousd);
+      const own = { HOLDER: "OWN", ASSET: "OUSD" };
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: p.rail || "BRIDGE" },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(to, "D", "OUSD", amt, own, "Rewards OUSD into treasury"),
+              L("10326", "C", "OUSD", amt, own, "Out of rewards wallet"),
+              ...gasLines(p.gas_usd, { ASSET: "OUSD" }),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "OUSD", counterparty: to === "10323" ? "DFNS treasury" : "Bridge wallets" },
+      };
+    },
+  },
+  {
+    code: "treasury.ousd_conversion",
+    step: "OS6",
+    product: "TREASURY",
+    title: "USDC or USD converted into OUSD",
+    description:
+      "Moves treasury balances into OUSD so they earn the Open Standard fee. Dr 10323 OUSD / Cr 10322 USDC (or 10330 USD) at the deal amounts; value given up above value received is spread (50135), gas to 50140. Only for treasury conversions: an OTC trade's conversions are otc.stablecoin_conversion and hot-wallet top-ups are rebalancing.",
+    entities: ["STABYL-PAY"],
+    required: ["from_asset", "amount_sent", "ousd_received", "rail"],
+    sample: { from_asset: "USDC", amount_sent: 100040, ousd_received: 100000, rail: "CODEX", gas_usd: 1.2, holder: "OWN" },
+    build(p, ctx) {
+      if (!["USDC", "USD"].includes(p.from_asset)) throw new Error("from_asset must be USDC or USD");
+      if (!["CODEX", "OPENFX"].includes(p.rail)) throw new Error("rail must be CODEX or OPENFX");
+      const holder = p.holder || "OWN";
+      const sent = num(p.amount_sent);
+      const got = num(p.ousd_received);
+      const from = p.from_asset === "USD" ? "10330" : "10322";
+      const spread = r2(sent / ctx.rate(p.from_asset) - got / ctx.rate("OUSD"));
+      const lines = [
+        L("10323", "D", "OUSD", got, { HOLDER: holder, ASSET: "OUSD" }, `${p.from_asset} converted to OUSD`),
+        L(from, "C", p.from_asset, sent, { HOLDER: holder, ...(from === "10330" ? {} : { ASSET: p.from_asset }) }, `Sent to ${p.rail}`),
+      ];
+      if (spread) lines.push(L("50135", spread > 0 ? "D" : "C", "USD", Math.abs(spread), { ASSET: p.from_asset }, spread > 0 ? "Conversion spread" : "Conversion gain"));
+      lines.push(...gasLines(p.gas_usd, { ASSET: "OUSD" }));
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: p.rail },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: got, currency: "OUSD", counterparty: p.rail },
+      };
+    },
+  },
+  {
+    code: "treasury.bridge_rewards",
+    step: "BR1",
+    product: "TREASURY",
+    title: "Bridge USDB rewards credited (to 31 Oct 2026)",
+    description: `Rewards credited on Bridge wallet balances: Dr 10325 (USDB) / Cr 40320 at fair value when credited (usdb_price, default the daily rate). Rewards ended on ${BRIDGE_REWARDS_END} (BR2): a later value date is refused.`,
+    entities: ["STABYL-PAY"],
+    required: ["usdb_amount"],
+    sample: { period: "2026-10", usdb_amount: 18250.4, usdb_price: 1.0 },
+    sampleDate: BRIDGE_REWARDS_END, // the sample must fall before the cut-off
+    build(p, ctx) {
+      if (ctx.valueDate > BRIDGE_REWARDS_END) throw new Error(`Bridge USDB rewards ended on ${BRIDGE_REWARDS_END} (BR2); revenue after that is the Open Standard fee`);
+      const qty = num(p.usdb_amount);
+      const value = p.usdb_price != null && p.usdb_price !== "" ? r2(qty * num(p.usdb_price)) : r2(qty / ctx.rate("USDB"));
+      const what = `Bridge USDB rewards${p.period ? ` ${p.period}` : ""}`;
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "BRIDGE" },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("10325", "D", "USDB", qty, { HOLDER: "OWN", ASSET: "USDB" }, what, { lcy: value }),
+              L("40320", "C", "USD", value, { ASSET: "USDB" }, what),
+            ],
+          },
+        ],
+        headline: { amount: qty, currency: "USDB", counterparty: "Bridge" },
+      };
+    },
+  },
+  {
+    code: "treasury.bridge_usdb_to_ousd",
+    step: "BR3",
+    product: "TREASURY",
+    title: "Bridge balances switch from USDB to OUSD",
+    description:
+      "Bridge converts the USDB in its wallets to OUSD: Dr 10325 (OUSD) / Cr 10325 (USDB). The USDB leaves at its carrying value and the OUSD comes in at fair value; any difference is 79010. Send one event per holder (CLIENT and OWN).",
+    entities: ["STABYL-PAY"],
+    required: ["usdb_amount", "ousd_amount"],
+    sample: { usdb_amount: 600000, ousd_amount: 600000, holder: "OWN" },
+    build(p, ctx) {
+      const holder = p.holder || "OWN";
+      const usdb = num(p.usdb_amount);
+      const ousd = num(p.ousd_amount);
+      const ousdValue = p.ousd_price != null && p.ousd_price !== "" ? r2(ousd * num(p.ousd_price)) : r2(ousd / ctx.rate("OUSD"));
+      // USDB leaves at its carrying value (all holders pooled; the switch converts the whole balance)
+      const bal = ctx.book("STABYL-PAY", "10325", "USDB");
+      const usdbValue = bal && bal.fcy > 0.005 && bal.lcy > 0 ? (usdb >= bal.fcy - 0.005 ? r2(bal.lcy) : r2((usdb * bal.lcy) / bal.fcy)) : r2(usdb / ctx.rate("USDB"));
+      const diff = r2(ousdValue - usdbValue);
+      const lines = [
+        L("10325", "D", "OUSD", ousd, { HOLDER: holder, ASSET: "OUSD" }, "Bridge balance now OUSD", { lcy: ousdValue }),
+        L("10325", "C", "USDB", usdb, { HOLDER: holder, ASSET: "USDB" }, "Bridge USDB converted", { lcy: usdbValue, ...(bal ? { rate_source: "book rate" } : {}) }),
+      ];
+      if (diff) lines.push(L("79010", diff > 0 ? "C" : "D", "USD", Math.abs(diff), {}, "USDB → OUSD value difference"));
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "BRIDGE" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: ousd, currency: "OUSD", counterparty: "Bridge" },
+      };
+    },
+  },
+
+  // ───────────────────────────── cNGN ─────────────────────────────
+  // cNGN posting guide: everything in Stabyl Payments (LCY USD), PRODUCT = CNGN, RAIL = the partner.
+  // The CNGN currency code carries the NGN daily rate while the peg holds (C2), so the at-par
+  // legs (M1–M4) only produce FX when they post on different days.
+  {
+    code: "cngn.mint_sent",
+    step: "M1",
+    product: "CNGN",
+    title: "Naira sent to Wrapped CBDC for minting",
+    description: "Naira to Wrapped CBDC's collection account through the portal or StRails: Dr 11640 / Cr 10210. KongaPay transfer fee (NGN 50, NGN 250 from 1 Jan 2027) and any StRails charge to 50110 (C6).",
+    entities: ["STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { amount_ngn: 100000000, mint_ref: "WCBDC-MINT-3381", route: "PORTAL" },
+    build(p, ctx) {
+      const kp = num(p.kongapay_fee_ngn, kongapayFeeOn(ctx));
+      const strails = num(p.strails_fee_ngn);
+      const fee = (amount, label, rail) => (amount > 0 ? [L("50110", "D", "NGN", amount, { RAIL: rail }, label), L("10210", "C", "NGN", amount, { HOLDER: "OWN" }, label)] : []);
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "WRAPPEDCBDC" },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("11640", "D", "NGN", num(p.amount_ngn), {}, "cNGN mint receivable"),
+              L("10210", "C", "NGN", num(p.amount_ngn), { HOLDER: "OWN" }, "Naira to Wrapped CBDC"),
+              ...fee(kp, "KongaPay transfer fee", "KONGAPAY"),
+              ...fee(strails, "StRails charge", "WRAPPEDCBDC"),
+            ],
+          },
+        ],
+        headline: { amount: num(p.amount_ngn), currency: "NGN", counterparty: "Wrapped CBDC" },
+      };
+    },
+  },
+  {
+    code: "cngn.minted",
+    step: "M2",
+    product: "CNGN",
+    title: "cNGN issued 1:1 to designated wallet",
+    description:
+      "Minting is an exchange at par: no revenue, no gain. Dr 10324 (OWN) / Cr 11640 at its carrying value; a rate move between M1 and M2 is realised FX (79010). CNGN revalues with the NGN rate while the peg holds (C2).",
+    entities: ["STABYL-PAY"],
+    required: ["amount_cngn"],
+    sample: { amount_cngn: 100000000, mint_ref: "WCBDC-MINT-3381", tx_hash: "0x51be…02cd" },
+    build(p, ctx) {
+      const amt = num(p.amount_cngn);
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "WRAPPEDCBDC" },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("10324", "D", "CNGN", amt, { HOLDER: "OWN", ASSET: "CNGN" }, "cNGN minted"),
+              ...settleReceivable(ctx, "11640", "NGN", amt, r2(amt / ctx.rate("CNGN")), {}, "Mint receivable cleared", "Realised FX: mint receivable (M1 vs M2 rate)"),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "CNGN", counterparty: "Wrapped CBDC" },
+      };
+    },
+  },
+  {
+    code: "cngn.redemption_sent",
+    step: "M3",
+    product: "CNGN",
+    title: "cNGN sent to Wrapped CBDC for redemption",
+    description: "Redemption is an exchange at par: Dr 11650 / Cr 10324 (OWN). Over ₦500M in a business day needs one business day's notice. Gas on the transfer: Dr 50140 / Cr 10340 (M5).",
+    entities: ["STABYL-PAY"],
+    required: ["amount_cngn"],
+    sample: { amount_cngn: 40000000, redemption_ref: "WCBDC-RDM-1207", tx_hash: "0x9a40…77e1", gas_usd: 0.04 },
+    build(p) {
+      const amt = num(p.amount_cngn);
+      const warnings = amt > 500000000 ? ["Over ₦500M in a business day: Wrapped CBDC needs one business day's notice (cNGN guide M3)"] : [];
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "WRAPPEDCBDC" },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("11650", "D", "NGN", amt, {}, "cNGN redemption receivable"),
+              L("10324", "C", "CNGN", amt, { HOLDER: "OWN", ASSET: "CNGN" }, "cNGN sent for redemption"),
+              ...gasLines(p.gas_usd, { ASSET: "CNGN" }, "Redemption transfer gas (Base)"),
+            ],
+          },
+        ],
+        warnings,
+        headline: { amount: amt, currency: "CNGN", counterparty: "Wrapped CBDC" },
+      };
+    },
+  },
+  {
+    code: "cngn.redemption_received",
+    step: "M4",
+    product: "CNGN",
+    title: "Redemption naira received",
+    description: "Naira lands in Stabyl Payments' verified NGN account: Dr 10210 / Cr 11650 at its carrying value; a rate move between M3 and M4 is realised FX (79010).",
+    entities: ["STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { amount_ngn: 40000000, redemption_ref: "WCBDC-RDM-1207" },
+    build(p, ctx) {
+      const amt = num(p.amount_ngn);
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "WRAPPEDCBDC" },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("10210", "D", "NGN", amt, { HOLDER: "OWN" }, "Redemption proceeds"),
+              ...settleReceivable(ctx, "11650", "NGN", amt, r2(amt / ctx.rate("NGN")), {}, "Redemption receivable cleared", "Realised FX: redemption receivable (M3 vs M4 rate)"),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: "Wrapped CBDC" },
+      };
+    },
+  },
+  {
+    code: "cngn.gas",
+    step: "M5",
+    product: "CNGN",
+    title: "Gas on a cNGN transfer",
+    description: "Gas on a cNGN transfer on Base not posted with its transfer (for example an own-funds wallet move): Dr 50140 / Cr 10340 Gas Token Wallets.",
+    entities: ["STABYL-PAY"],
+    required: ["gas_usd"],
+    sample: { gas_usd: 0.03, tx_hash: "0x4c12…a9f0", purpose: "Fee sweep to own-funds wallet" },
+    build(p) {
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "DFNS" },
+        documents: [{ company: SP, lines: gasLines(p.gas_usd, { ASSET: "CNGN" }, p.purpose ? `Gas – ${p.purpose}` : "Gas on cNGN transfer (Base)") }],
+        headline: { amount: num(p.gas_usd), currency: "USD", counterparty: "Base network" },
+      };
+    },
+  },
+  {
+    code: "cngn.client_deposit",
+    step: "CD1–CD2",
+    product: "CNGN",
+    title: "Client cNGN deposit + 2 bps fee",
+    description:
+      "Client cNGN lands in the designated wallet against a client liability: Dr 10324 (CLIENT) / Cr 21110. The 2 bps deposit fee is Dr 21110 / Cr 40430 and moves from CLIENT to OWN in the wallet. Sweep gas: Dr 50140 / Cr 10340.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_cngn"],
+    sample: { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 50000000, sweep_gas_usd: 0.05 },
+    build(p) {
+      const amt = num(p.amount_cngn);
+      const fee = r2((amt * num(p.fee_bps, 2)) / 10000);
+      return {
+        common: { PRODUCT: "CNGN", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("10324", "D", "CNGN", amt, { HOLDER: "CLIENT", ASSET: "CNGN" }, "Client cNGN deposit"),
+              L("21110", "C", "CNGN", amt, { HOLDER: "CLIENT", ASSET: "CNGN" }, "Client balance – cNGN"),
+              ...cngnClientCharge(fee, "40430", "cNGN deposit fee"),
+              ...gasLines(p.sweep_gas_usd, { ASSET: "CNGN", RAIL: "DFNS" }, "Sweep gas (Base)"),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "CNGN", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "cngn.client_withdrawal",
+    step: "CD3",
+    product: "CNGN",
+    title: "Client cNGN withdrawal",
+    description:
+      "Client withdraws cNGN to a whitelisted wallet: Dr 21110 / Cr 10324 (CLIENT). Gas paid: Dr 50140 / Cr 10340. Gas recovered from the client: Dr 21110 / Cr 40240. A withdrawal fee (fee_bps, to 40430) only once C4 confirms one. amount_cngn is what reaches the client's wallet; recoveries and fees come off the balance on top.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_cngn"],
+    sample: { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 20000000, gas_usd: 0.04, gas_recovered_cngn: 60, fee_bps: 0 },
+    build(p) {
+      const amt = num(p.amount_cngn);
+      const recovered = r2(num(p.gas_recovered_cngn));
+      const fee = r2((amt * num(p.fee_bps, 0)) / 10000);
+      const warnings = fee > 0 ? ["cNGN withdrawal fee charged: open decision C4 (does the 2 bps fee apply to withdrawals?) must be confirmed"] : [];
+      return {
+        common: { PRODUCT: "CNGN", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("21110", "D", "CNGN", amt, { HOLDER: "CLIENT", ASSET: "CNGN" }, "Client cNGN withdrawal"),
+              L("10324", "C", "CNGN", amt, { HOLDER: "CLIENT", ASSET: "CNGN" }, "cNGN to client's whitelisted wallet"),
+              ...gasLines(p.gas_usd, { ASSET: "CNGN", RAIL: "DFNS" }, "Withdrawal gas (Base)"),
+              ...cngnClientCharge(recovered, "40240", "Gas recovered from client"),
+              ...cngnClientCharge(fee, "40430", "cNGN withdrawal fee (C4)"),
+            ],
+          },
+        ],
+        warnings,
+        headline: { amount: amt, currency: "CNGN", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "cngn.vantage_accrual",
+    step: "V2",
+    product: "CNGN",
+    title: "Vantage incentive – daily accrual",
+    description:
+      "9% a year (the rate in force that week) on the day's end-of-day cNGN balance in the designated wallets, actual/365: Dr 11620 / Cr 40410. Paid every Friday in cNGN. Pass client_balance_cngn to record the CLIENT / OWN split for C1.",
+    entities: ["STABYL-PAY"],
+    required: ["eod_balance_cngn"],
+    sample: { eod_balance_cngn: 150000000, client_balance_cngn: 50000000, rate_pa: 0.09, days: 1 },
+    build(p) {
+      const bal = num(p.eod_balance_cngn);
+      const acc = r2((bal * num(p.rate_pa, 0.09) * num(p.days, 1)) / 365);
+      const split = p.client_balance_cngn != null && p.client_balance_cngn !== "";
+      const memo = split
+        ? { title: "Designated-wallet balance split for C1 (no G/L effect)", rows: [["CLIENT", r2(num(p.client_balance_cngn)), "CNGN"], ["OWN", r2(bal - num(p.client_balance_cngn)), "CNGN"]] }
+        : null;
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "VANTAGE" },
+        documents: [
+          {
+            company: SP,
+            lines: [L("11620", "D", "CNGN", acc, {}, "Vantage incentive receivable"), L("40410", "C", "CNGN", acc, {}, "Vantage incentive")],
+          },
+        ],
+        ...(memo ? { memo } : {}),
+        headline: { amount: acc, currency: "CNGN", counterparty: "Vantage Liquidity" },
+      };
+    },
+  },
+  {
+    code: "cngn.vantage_payment",
+    step: "V3",
+    product: "CNGN",
+    title: "Vantage incentive – Friday payment",
+    description:
+      "Vantage pays the week's incentive in cNGN with its weekly statement: Dr 10324 (OWN) / Cr 11620 at its carrying value. A difference to the accrued amount is a true-up to 40410; a rate move since accrual is realised FX (79010). accrued_cngn defaults to the open 11620 balance.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_cngn"],
+    sample: { week_ending: "2026-12-11", amount_cngn: 172602.74, accrued_cngn: 172602.74, statement_ref: "VANTAGE-WK-2026-50", tx_hash: "0x7d03…c4b8" },
+    build(p, ctx) {
+      const amt = num(p.amount_cngn);
+      const accrued = p.accrued_cngn != null && p.accrued_cngn !== "" ? r2(num(p.accrued_cngn)) : openReceivable(ctx, "11620", "CNGN");
+      const trueUp = r2(amt - accrued);
+      const lines = [L("10324", "D", "CNGN", amt, { HOLDER: "OWN", ASSET: "CNGN" }, "Vantage incentive received")];
+      if (accrued > 0) lines.push(...settleReceivable(ctx, "11620", "CNGN", accrued, r2(accrued / ctx.rate("CNGN")), {}, "Vantage incentive receivable cleared", "Realised FX: Vantage incentive receivable"));
+      if (trueUp) lines.push(L("40410", trueUp > 0 ? "C" : "D", "CNGN", Math.abs(trueUp), {}, "Vantage incentive true-up to statement"));
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "VANTAGE" },
+        documents: [{ company: SP, lines }],
+        headline: { amount: amt, currency: "CNGN", counterparty: "Vantage Liquidity" },
+      };
+    },
+  },
+  {
+    code: "cngn.polytope_accrual",
+    step: "PR1",
+    product: "CNGN",
+    title: "Polytope rebate – daily accrual",
+    description: "2 bps on qualifying cNGN deposit and withdrawal volume from Polytope's daily report: Dr 11630 / Cr 40420. Paid T+1 to T+5.",
+    entities: ["STABYL-PAY"],
+    required: ["qualifying_volume_ngn"],
+    sample: { report_date: "2026-12-08", qualifying_volume_ngn: 500000000, bps: 2 },
+    build(p) {
+      const rebate = r2((num(p.qualifying_volume_ngn) * num(p.bps, 2)) / 10000);
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "POLYTOPE" },
+        documents: [
+          {
+            company: SP,
+            lines: [L("11630", "D", "NGN", rebate, {}, "Polytope rebate receivable"), L("40420", "C", "NGN", rebate, {}, "Polytope rebate")],
+          },
+        ],
+        headline: { amount: rebate, currency: "NGN", counterparty: "Polytope Labs" },
+      };
+    },
+  },
+  {
+    code: "cngn.polytope_payment",
+    step: "PR2",
+    product: "CNGN",
+    title: "Polytope rebate – payment received",
+    description:
+      "Polytope pays the rebate T+1 to T+5 in USDT, USDC or NGN: Dr 10321, 10322 or 10210 / Cr 11630 at its carrying value. Paid in naira, a quantity difference is a true-up to 40420; any value difference is realised FX (79010). receivable_ngn defaults to the open 11630 balance.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { report_date: "2026-12-08", asset: "USDT", amount: 69.69, receivable_ngn: 100000 },
+    build(p, ctx) {
+      const asset = String(p.asset || "").toUpperCase();
+      if (!["USDT", "USDC", "NGN"].includes(asset)) throw new Error("asset must be USDT, USDC or NGN");
+      const amt = num(p.amount);
+      const receivable = p.receivable_ngn != null && p.receivable_ngn !== "" ? r2(num(p.receivable_ngn)) : openReceivable(ctx, "11630", "NGN");
+      if (!(receivable > 0)) throw new Error("No open Polytope rebate receivable (11630); pass receivable_ngn");
+      const lines = [];
+      let valueLcy;
+      if (asset === "NGN") {
+        lines.push(L("10210", "D", "NGN", amt, { HOLDER: "OWN" }, "Polytope rebate received"));
+        const trueUp = r2(amt - receivable);
+        if (trueUp) lines.push(L("40420", trueUp > 0 ? "C" : "D", "NGN", Math.abs(trueUp), {}, "Polytope rebate true-up to payment"));
+        valueLcy = r2(receivable / ctx.rate("NGN"));
+      } else {
+        lines.push(L(walletFor(asset), "D", asset, amt, { HOLDER: "OWN", ASSET: asset }, `Polytope rebate received in ${asset}`));
+        valueLcy = r2(amt / ctx.rate(asset));
+      }
+      lines.push(...settleReceivable(ctx, "11630", "NGN", receivable, valueLcy, {}, "Polytope rebate receivable cleared", "Realised FX: Polytope rebate receivable"));
+      return {
+        common: { PRODUCT: "CNGN", RAIL: "POLYTOPE" },
+        documents: [{ company: SP, lines }],
+        headline: { amount: amt, currency: asset, counterparty: "Polytope Labs" },
+      };
+    },
+  },
+
+  // ─────────────────────────── REBALANCING ───────────────────────────
+  {
+    code: "rebalancing.release",
+    step: "RB2",
+    product: "REBALANCING",
+    title: "Treasury releases asset to Codex / OpenFX",
+    description: "Liquidity alert: the hot wallet is short. Treasury sends USDC, OUSD or USD to the conversion provider (manual, approved step). Gas is Stabyl's cost.",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount", "rail"],
+    sample: { withdrawal_ref: "WD-77120", asset: "USDC", amount: 100040, rail: "CODEX", gas_usd: 1.4, trigger: "WITHDRAWAL" },
+    build(p) {
+      const from = p.asset === "USD" ? "10330" : walletFor(p.asset);
+      return {
+        common: { PRODUCT: "REBALANCING", RAIL: p.rail, TRIGGER: p.trigger },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("11810", "D", p.asset, num(p.amount), { ASSET: p.asset }, `${p.asset} due back from ${p.rail}`),
+              L(from, "C", p.asset, num(p.amount), { HOLDER: "OWN", ...(from === "10330" ? {} : { ASSET: p.asset }) }, "Released from treasury"),
+              ...gasLines(p.gas_usd, { ASSET: p.asset }),
+            ],
+          },
+        ],
+        documentNo: p.withdrawal_ref ? `RB-${p.withdrawal_ref}` : undefined,
+        headline: { amount: num(p.amount), currency: p.asset, counterparty: p.rail },
+      };
+    },
+  },
+  {
+    code: "rebalancing.settle",
+    step: "RB3",
+    product: "REBALANCING",
+    title: "Conversion settles into the hot wallet",
+    description: "Converted asset lands in the hot wallet and clears the provider receivable. Value given above value received is conversion spread (50135).",
+    entities: ["STABYL-PAY"],
+    required: ["sent_asset", "amount_sent", "received_asset", "amount_received", "rail"],
+    sample: { withdrawal_ref: "WD-77120", sent_asset: "USDC", amount_sent: 100040, received_asset: "USDT", amount_received: 100000, rail: "CODEX", trigger: "WITHDRAWAL", gas_usd: 1.6 },
+    build(p, ctx) {
+      const spread = r2(num(p.amount_sent) / ctx.rate(p.sent_asset) - num(p.amount_received) / ctx.rate(p.received_asset));
+      const lines = [
+        L(walletFor(p.received_asset), "D", p.received_asset, num(p.amount_received), { HOLDER: "OWN", ASSET: p.received_asset }, `${p.received_asset} into hot wallet`),
+        L("11810", "C", p.sent_asset, num(p.amount_sent), { ASSET: p.sent_asset }, "Provider receivable cleared"),
+      ];
+      if (spread > 0) lines.push(L("50135", "D", "USD", spread, { ASSET: p.sent_asset }, "Rebalancing spread"));
+      if (spread < 0) lines.push(L("50135", "C", "USD", -spread, { ASSET: p.sent_asset }, "Rebalancing gain"));
+      lines.push(...gasLines(p.gas_usd, { ASSET: p.received_asset }));
+      return {
+        common: { PRODUCT: "REBALANCING", RAIL: p.rail, TRIGGER: p.trigger },
+        documents: [{ company: "STABYL-PAY", lines }],
+        documentNo: p.withdrawal_ref ? `RB-${p.withdrawal_ref}-S` : undefined,
+        headline: { amount: num(p.amount_received), currency: p.received_asset, counterparty: p.rail },
+      };
+    },
+  },
+
+  // ───────────────────────── INTERCOMPANY ─────────────────────────
+  {
+    code: "ic.settlement",
+    step: "ICS",
+    product: null,
+    title: "Intercompany cash settlement",
+    description:
+      "Settles an open intercompany balance in cash, at least monthly (guide: Intercompany). Stabyl Payments ⇄ Settyl settles in NGN: KongaPay 10131 (HOLDER = OWN) in Settyl, Operating Bank – NGN 10210 in Stabyl Payments; Stabyl Payments' 13013 clears at its book rate and the difference from the daily rate goes to 79010. Stabyl Payments ⇄ Stabyl, Inc. settles in USD: Mercury 10510 and Operating Bank – USD 10220. payer is the entity that owes the balance; the amount may not exceed what it owes. product (default OTC) and corridor (default NGN-USD) tag the FX line.",
+    entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
+    required: ["partner", "payer"],
+    sample: { partner: "SETTYL", payer: "STABYL-PAY", amount_ngn: 7686.78, period: "2026-12", bank_ref: "KPAY-IC-202612" },
+    build(p, ctx) {
+      const partner = p.partner;
+      if (!["SETTYL", "STABYL-INC"].includes(partner)) throw new Error("partner must be SETTYL or STABYL-INC (the other side is always Stabyl Payments)");
+      if (![SP, partner].includes(p.payer)) throw new Error(`payer must be STABYL-PAY or ${partner}`);
+      const ngn = partner === "SETTYL";
+      const ccy = ngn ? "NGN" : "USD";
+      const amt = r2(num(ngn ? p.amount_ngn : p.amount_usd));
+      if (!(amt > 0)) throw new Error(`${ngn ? "amount_ngn" : "amount_usd"} must be positive`);
+      const spPays = p.payer === SP;
+      const label = `IC settlement ${p.period || ""}`.trim();
+
+      // What Stabyl Payments owes the partner, from the partner's Due To (debit = owed by Stabyl Payments)
+      const dueTo = IC.DUE_TO[SP], dueFrom = IC.DUE_FROM[partner];
+      const bal = ctx.book(partner, dueTo, ccy);
+      if (bal) {
+        const owedBySP = r2(bal.fcy);
+        const owed = spPays ? owedBySP : -owedBySP;
+        if (owed < 0.005) throw new Error(`${p.payer} owes nothing on ${partner} ${dueTo} (open ${ccy} ${owedBySP.toFixed(2)}, debit = owed by Stabyl Payments)`);
+        if (amt > owed + 0.005) throw new Error(`${ccy} ${amt.toFixed(2)} exceeds the open balance of ${ccy} ${owed.toFixed(2)} that ${p.payer} owes`);
+      }
+
+      const bank = ngn ? { partner: "10131", sp: "10210" } : { partner: "10510", sp: "10220" };
+      const own = { HOLDER: "OWN" };
+      const partnerLines = [
+        L(bank.partner, spPays ? "D" : "C", ccy, amt, own, label),
+        L(dueTo, spPays ? "C" : "D", ccy, amt, {}, `${label} – Stabyl Payments`, { ic_partner: SP }),
+      ];
+      const spLines = [
+        L(bank.sp, spPays ? "C" : "D", ccy, amt, own, label),
+        ...(ngn
+          ? relieve(ctx, dueFrom, spPays ? "D" : "C", amt, null, {}, `${label} – Settyl`, { ic_partner: partner })
+          : [L(dueFrom, spPays ? "D" : "C", ccy, amt, {}, `${label} – Stabyl, Inc.`, { ic_partner: partner })]),
+      ];
+      return {
+        // The FX line (79010) needs PRODUCT and CORRIDOR: Settyl's IC flows are OTC NGN-USD
+        common: { PRODUCT: p.product || "OTC", CORRIDOR: p.corridor || "NGN-USD" },
+        documents: [
+          { company: partner, lines: partnerLines },
+          { company: SP, lines: spLines },
+        ],
+        headline: { amount: amt, currency: ccy, counterparty: spPays ? `Stabyl Payments → ${partner}` : `${partner} → Stabyl Payments` },
+      };
+    },
+  },
+
+  // ─────────────────────────── MANUAL ───────────────────────────
+  {
+    code: "fx.revaluation",
+    step: "FX1",
+    product: null,
+    title: "Month-end FX revaluation (unrealised, 79020)",
+    description:
+      "Revalues open foreign-currency balances to the closing rate (IAS 21.23): each line moves the account's LCY only, against 79020 Unrealized FX. Staged from the FX-residual control with an automatic reversal dated the 1st of the next month, so balances return to the rates they were booked at and later settlements realise FX once, in 79010. BC's Exch. Rate Adjustment must stay off for Stabyl accounts (it doesn't reverse, so it would double-count): bc:check fails if Source Currency Revaluation is on or BC has posted EXCHRATADJ entries to them.",
+    entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
+    required: ["as_of", "lines"],
+    sample: {
+      as_of: "2026-12-31",
+      lines: [{ company: "STABYL-PAY", account_no: "13013", currency: "NGN", balance_fcy: 1000000, closing_rate: 1450, amount_lcy: -12.34, dims: { PRODUCT: "OTC", CORRIDOR: "NGN-USD" } }],
+    },
+    build(p) {
+      const reversal = !!p.reversal_of;
+      const byCompany = new Map();
+      for (const l of p.lines || []) {
+        const amt = r2(num(l.amount_lcy));
+        if (!amt) continue;
+        const lcy = l.lcy || (l.company === "SETTYL" ? "NGN" : "USD");
+        const dims = l.dims || {};
+        const pl = { PRODUCT: dims.PRODUCT || "OTC", ...(dims.CORRIDOR ? { CORRIDOR: dims.CORRIDOR } : {}) };
+        const what = `${reversal ? "Reverse revaluation" : "Revalue"} ${l.currency} ${num(l.balance_fcy).toLocaleString("en-US")}${l.closing_rate ? ` @ ${l.closing_rate}` : ""}`;
+        const rows = byCompany.get(l.company) || [];
+        rows.push(L(l.account_no, amt > 0 ? "D" : "C", lcy, Math.abs(amt), dims, what, { lcy_adjustment: true }));
+        rows.push(L("79020", amt > 0 ? "C" : "D", lcy, Math.abs(amt), pl, `Unrealised FX on ${l.account_no}`));
+        byCompany.set(l.company, rows);
+      }
+      if (!byCompany.size) throw new Error("no balances to revalue");
+      const documents = [...byCompany].map(([company, lines]) => ({ company, lines }));
+      const total = r2([...byCompany.values()].flat().filter((l) => l.account === "79020").reduce((s, l) => s + l.amount, 0));
+      return {
+        common: {},
+        documents,
+        product: "OTC",
+        headline: { amount: total, currency: "USD", counterparty: reversal ? `Reversal of ${p.reversal_of}` : `Closing rates ${p.as_of}` },
+      };
+    },
+  },
+  {
+    code: "manual.journal",
+    step: "MJ",
+    product: null,
+    title: "Manual journal",
+    description: "A finance-keyed journal (accruals, allocations, corrections). Same validation as platform events and always needs a checker's approval.",
+    entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
+    required: ["company", "lines"],
+    sample: {
+      company: "STABYL-PAY",
+      product: "OTC",
+      narration: "Bridge December minimum-fee shortfall accrual (D14)",
+      lines: [
+        { account_no: "50130", debit: 12500, credit: 0, currency: "USD", description: "Bridge $20k minimum shortfall", dims: { PRODUCT: "OTC", ROUTE: "A", CORRIDOR: "NGN-USD", RAIL: "BRIDGE" } },
+        { account_no: "20110", debit: 0, credit: 12500, currency: "USD", description: "AP – Bridge", dims: {} },
+      ],
+    },
+    build(p) {
+      const lines = (p.lines || []).map((l) =>
+        L(
+          l.account_no,
+          num(l.debit) > 0 ? "D" : "C",
+          l.currency || null,
+          num(l.debit) > 0 ? num(l.debit) : num(l.credit),
+          l.dims || {},
+          l.description || p.narration || "",
+          l.lcy != null ? { lcy: num(l.lcy) } : {},
+        ),
+      );
+      return {
+        common: p.product ? { PRODUCT: p.product } : {},
+        documents: [{ company: p.company, lines }],
+        product: p.product || "OTC",
+        headline: {
+          amount: lines.filter((l) => l.side === "D").reduce((s, l) => s + l.amount, 0),
+          currency: lines[0]?.currency || "USD",
+          counterparty: p.narration || "Manual journal",
+        },
+      };
+    },
+  },
+];
+
+// Per-transaction OTC rules: with a trade_id, the engine posts under Document No. = trade ID + step
+// code (e.g. TRD-261210-0071-A3A), so every step of a trade can be found in BC with one filter.
+for (const r of RULES) {
+  if (!r.tradeStep) continue;
+  const build = r.build;
+  r.build = (p, ctx) => {
+    const out = build(p, ctx);
+    const step = typeof r.tradeStep === "function" ? r.tradeStep(p) : r.tradeStep;
+    return p.trade_id ? { ...out, trade: { id: String(p.trade_id), step } } : out;
+  };
+}
+
+export const ruleByCode = (code) => RULES.find((r) => r.code === code);
