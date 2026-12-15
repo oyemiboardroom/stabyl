@@ -59,8 +59,10 @@ async function sb(cfg, query, init = {}) {
     ...init,
     headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json", ...init.headers },
   });
-  if (!res.ok) throw new Error(`Supabase ${init.method || "GET"} ${cfg.table}: ${res.status} ${await res.text()}`);
-  return res.status === 204 ? null : res.json();
+  const text = await res.text();
+  if (!res.ok) throw new Error(`Supabase ${init.method || "GET"} ${cfg.table}: ${res.status} ${text}`);
+  // An upsert with return=minimal answers 201 with an empty body.
+  return text ? JSON.parse(text) : null;
 }
 
 // Load the state (null when there is none yet). fresh: re-read the Supabase row if another

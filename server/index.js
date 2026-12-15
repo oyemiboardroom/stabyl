@@ -21,21 +21,27 @@ const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist
 // stopped mid-request: BC may or may not have committed, so mark it as a transport failure
 // (re-posting checks BC for existing entries first). Not on Vercel, where another instance may
 // still be posting it.
-const ready = (async () => {
-  if (!(await store.load())) seed();
-  if (!process.env.VERCEL) {
-    for (const j of store.get().journals.filter((x) => x.status === "posting")) {
-      j.status = "failed";
-      j.failure_stage = "bc_transport";
-      j.errors = ["Server stopped while posting to Business Central. Post again to retry: it checks for existing entries first."];
-      j.history.push({ at: new Date().toISOString(), action: "bc_rejected", by: "system", note: j.errors[0] });
-      store.save();
+// If loading fails (e.g. Supabase is unreachable), the next request tries again.
+let readyPromise = null;
+const ready = () =>
+  (readyPromise ||= (async () => {
+    if (!(await store.load())) seed();
+    if (!process.env.VERCEL) {
+      for (const j of store.get().journals.filter((x) => x.status === "posting")) {
+        j.status = "failed";
+        j.failure_stage = "bc_transport";
+        j.errors = ["Server stopped while posting to Business Central. Post again to retry: it checks for existing entries first."];
+        j.history.push({ at: new Date().toISOString(), action: "bc_rejected", by: "system", note: j.errors[0] });
+        store.save();
+      }
     }
-  }
-  await store.flush();
-  console.log(`State store: ${store.backend()}`);
-})();
-ready.catch((e) => console.error("Could not load the state store:", e));
+    await store.flush();
+    console.log(`State store: ${store.backend()}`);
+  })().catch((e) => {
+    readyPromise = null;
+    throw e;
+  }));
+ready().catch((e) => console.error("Could not load the state store:", e));
 
 const routes = [];
 const route = (method, pattern, handler, { auth = true } = {}) => {
@@ -234,13 +240,31 @@ route("POST", "/api/v1/admin/clear", () => {
 // ── daily rates (Open Exchange Rates) ──
 // At start-up, fetch every day since OXR_HISTORY_FROM that is missing; then check hourly, which
 // picks up each new day and replaces the previous day's intraday rates with its closing rates.
-if (oxrConfigured() && !process.env.VERCEL) {
+const dailyRates = () => syncRateHistory().then(() => loadClosedRatesIntoBc(store));
+if (!oxrConfigured()) console.log("OXR_APP_ID not set: using the stored rates (set it to source daily rates from Open Exchange Rates)");
+else if (!process.env.VERCEL) {
   // In live mode each closed day then goes into BC's Currency Exchange Rates (server/bcRates.js):
   // shortly after midnight UTC the hourly check fetches yesterday's closing rates and loads them.
-  const dailyRates = () => syncRateHistory().then(() => loadClosedRatesIntoBc(store)).catch((e) => console.error(e));
-  dailyRates();
-  setInterval(dailyRates, 60 * 60 * 1000).unref();
-} else console.log("OXR_APP_ID not set: using the stored rates (set it to source daily rates from Open Exchange Rates)");
+  const run = () => dailyRates().catch((e) => console.error(e));
+  run();
+  setInterval(run, 60 * 60 * 1000).unref();
+}
+
+// On Vercel nothing runs between requests, so the first API request of each hour does the hourly
+// check (the time is kept in the shared state, so all instances share it). A daily Vercel cron
+// calls /api/health (vercel.json), so closing rates arrive even when nobody uses the console.
+async function ratesIfDue() {
+  if (!process.env.VERCEL || !oxrConfigured()) return;
+  const s = store.get();
+  if (s.rateSyncAt && Date.now() - Date.parse(s.rateSyncAt) < 60 * 60 * 1000) return;
+  s.rateSyncAt = new Date().toISOString();
+  store.save();
+  try {
+    await dailyRates();
+  } catch (e) {
+    console.error(e);
+  }
+}
 
 // ── server ──
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
@@ -278,8 +302,9 @@ export default async function handler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.pathname.startsWith("/api/")) {
     try {
-      await ready;
+      await ready();
       await store.load({ fresh: true });
+      await ratesIfDue();
     } catch (e) {
       console.error(e);
       return send(res, 503, { error: { code: "store_unavailable", message: `Could not load data: ${e.message}` } });
