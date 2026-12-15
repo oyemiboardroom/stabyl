@@ -159,7 +159,27 @@ const payoutDebit = (p, usd, description) =>
 // OTC exceptions (guide §10)
 const REFUND_REASONS = { CANCELLED: "Client cancelled before execution", UNFILLED: "Unfilled rest of a partial fill", EXCESS: "Deposit above the trade" };
 // Where a route's USD payout is paid from, and comes back to when it fails: [account, RAIL, fee account]
-const PAYOUT_LEG = { A: ["10330", "BRIDGE", "50130"], "B-DIRECT": ["11510", null, "50120"], "B-VIA": ["10350", "IFX", "50110"] };
+const PAYOUT_LEG = { A: ["10330", "BRIDGE", "50130"], "A/BANK": ["10450", "AUGUSTUS", "50110"], "A/LP": ["11510", null, "50120"], "B-DIRECT": ["11510", null, "50120"], "B-VIA": ["10350", "IFX", "50110"] };
+// Route A settles one of three ways (variant, on the C3; ROUTE stays A in BC):
+//   BRIDGE (default): USDT → USDC → OUSD → Bridge off-ramp and payout (A3a, A3b, A3c, A4–A5)
+//   BANK: USDC → Augustus FBO (10450), which off-ramps and pays the beneficiary (A3D, A4B)
+//   LP: USDT → an external LP, which pays the beneficiary in USD (A3L, then B2-direct)
+export const ROUTE_A_VARIANTS = ["BRIDGE", "BANK", "LP"];
+export const variantOf = (p) => (String(p?.route || "") === "A" ? String(p?.variant || "BRIDGE").toUpperCase() : null);
+const VARIANT_LABEL = { BRIDGE: "Bridge", BANK: "Augustus", LP: "external LP" };
+// Checks a C3's variant against its route and rail; returns the variant (null off route A)
+export function checkVariant(p) {
+  const sent = p.variant === undefined || p.variant === null || p.variant === "" ? null : String(p.variant).toUpperCase();
+  if (String(p.route || "") !== "A") {
+    if (sent && sent !== "BRIDGE") throw new Error(`variant ${sent} is for route A only; route ${p.route} has none`);
+    return null;
+  }
+  const v = sent || "BRIDGE";
+  if (!ROUTE_A_VARIANTS.includes(v)) throw new Error(`variant must be ${ROUTE_A_VARIANTS.join(", ")}`);
+  if (v === "LP" && !/^LP\d{2}$/.test(String(p.rail || ""))) throw new Error("Route A variant LP needs rail = the LP's code (LP01…LP99)");
+  if (v === "BANK" && p.rail && p.rail !== "AUGUSTUS") throw new Error(`Route A variant BANK pays through Augustus: rail must be AUGUSTUS, not ${p.rail}`);
+  return v;
+}
 // R1 (dir "returned": 21020 opens again) and R2 (dir "paid": 21020 clears again) for one route.
 // B-Inc runs through Stabyl, Inc.'s Mercury account and the intercompany accounts, as B2-Inc does.
 const payoutLeg = (p, usd, dir, description, feeUsd = 0) => {
@@ -186,11 +206,12 @@ const payoutLeg = (p, usd, dir, description, feeUsd = 0) => {
       ],
     };
   }
-  const leg = PAYOUT_LEG[p.route];
+  const v = variantOf(p);
+  const leg = PAYOUT_LEG[v && v !== "BRIDGE" ? `A/${v}` : p.route];
   if (!leg) throw new Error("route must be A, B-DIRECT, B-VIA or B-INC");
   const [account, fixedRail, feeAccount] = leg;
   const rail = fixedRail || p.lp_code;
-  if (!rail) throw new Error("Route B-direct needs lp_code (the LP that made the payout)");
+  if (!rail) throw new Error(`${v === "LP" ? "Route A (LP)" : "Route B-direct"} needs lp_code (the LP that made the payout)`);
   const holder = account === "11510" ? {} : { HOLDER: "OWN" };
   const lines = [...payable, L(account, back ? "D" : "C", "USD", usd, holder, back ? (account === "11510" ? `${rail} owes the returned payout again` : "Returned payout") : description)];
   if (feeUsd > 0)
@@ -404,12 +425,14 @@ export const RULES = [
       quoted_rate: 1430,
       actual_rate: 1435,
       route: "B-DIRECT",
+      variant: "",
       rail: "LP01",
       corridor: "NGN-USD",
     },
     build(p, ctx) {
       // Batch mode: the platform sends Σ USD owed (each client rounded down individually, guide §9)
       const { principal, fee, usdOwed, ngnPaid, spread, variance, margin } = c3Economics(p);
+      const variant = checkVariant(p);
       const fx = { NGN: num(p.actual_rate) };
       const prefunded = p.prefunded === true || p.prefunded === "true";
       // Revenue and USD owed for one trade (or the whole C3), with its dimensions and narration suffix
@@ -470,6 +493,7 @@ export const RULES = [
         memo: {
           title: "Trade economics (OTC guide §4)",
           rows: [
+            ...(variant ? [[`Route A settles via ${VARIANT_LABEL[variant]} (variant ${variant})`, variant, ""]] : []),
             ...(fill ? [[`Partial fill completed later: fill ${fill.n} of trade ${fill.of}`, `fill ${fill.n}`, ""]] : []),
             ...(prefunded ? [["Pre-funded (P2): 11010 instead of 21010", principal + fee, "NGN"]] : []),
             ["USD owed to beneficiary", usdOwed, "USD"],
@@ -742,6 +766,92 @@ export const RULES = [
         ],
         headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
         memo: { title: "Bridge fee", rows: [["Fee charged (50130)", fee, "USD"], ["SWIFT", swift ? "Yes" : "No", ""]] },
+      };
+    },
+  },
+  {
+    code: "otc.bank_offramp",
+    tradeStep: "A3D", // Document No. = trade ID + step code when trade_id is sent
+    step: "A3d",
+    product: "OTC",
+    title: "Route A (bank): USDC off-ramped to USD at Augustus",
+    description: "Route A, variant BANK: the desk's USDC goes to the Augustus FBO account (10450), which credits USD. Dr 10450 (HOLDER = OWN: it passes straight to the beneficiary) / Cr 10322 USDC. Any shortfall of USD received against USDC sent is conversion spread (50135); gas to 50140. The Augustus FBO account opens in Q1 2027: before then this warns.",
+    entities: ["STABYL-PAY"],
+    required: ["usdc_sent", "usd_received"],
+    sample: { trade_id: "TRD-20261215-0101", usdc_sent: 6896.55, usd_received: 6896.55, gas_usd: 0.4, route: "A", variant: "BANK", corridor: "NGN-USD" },
+    build(p, ctx) {
+      const sent = num(p.usdc_sent), got = num(p.usd_received);
+      if (!(sent > 0) || !(got > 0)) throw new Error("usdc_sent and usd_received must be positive");
+      if (variantOf(p) !== "BANK") throw new Error("A3d is for route A, variant BANK (USDC through Augustus)");
+      const shortfall = r2(sent / ctx.rate("USDC") - got);
+      const lines = [
+        L("10450", "D", "USD", got, { HOLDER: "OWN" }, "USD received at Augustus (A · Augustus)"),
+        L("10322", "C", "USDC", sent, { HOLDER: "OWN", ASSET: "USDC" }, "USDC sent to Augustus"),
+      ];
+      if (shortfall > 0) lines.push(L("50135", "D", "USD", shortfall, { ASSET: "USDC" }, "Off-ramp shortfall at Augustus"));
+      if (shortfall < 0) lines.push(L("50135", "C", "USD", -shortfall, { ASSET: "USDC" }, "Off-ramp gain at Augustus"));
+      lines.push(...gasLines(p.gas_usd, { ASSET: "USDC" }));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "AUGUSTUS" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: got, currency: "USD", counterparty: "Augustus" },
+        warnings: String(ctx.valueDate) < "2027-01-01" ? ["The Augustus FBO account opens in Q1 2027: check the USD really landed at Augustus"] : [],
+      };
+    },
+  },
+  {
+    code: "otc.bank_payout",
+    tradeStep: "A4B", // Document No. = trade ID + step code when trade_id is sent
+    step: "A4b",
+    product: "OTC",
+    title: "Route A (bank): Augustus pays the beneficiary",
+    description: "Route A, variant BANK: Augustus pays the beneficiary from 10450. Dr 21020 / Cr 10450. Its fee (fee_usd, from Augustus's advice: no schedule is held here) posts Dr 50110 Payout / Bank Rail Fees (RAIL = AUGUSTUS) / Cr 10450.",
+    entities: ["STABYL-PAY"],
+    required: ["usd_amount"],
+    sample: { trade_id: "TRD-20261215-0101", usd_amount: 6896.55, fee_usd: 15, beneficiary: "Shenzhen Parts Co.", route: "A", variant: "BANK", corridor: "NGN-USD" },
+    build(p) {
+      const usd = num(p.usd_amount), fee = r2(num(p.fee_usd));
+      if (variantOf(p) !== "BANK") throw new Error("A4b is for route A, variant BANK (USDC through Augustus)");
+      const lines = [...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"} (A · Augustus)`), L("10450", "C", "USD", usd, { HOLDER: "OWN" }, "Augustus payout")];
+      if (fee > 0) lines.push(L("50110", "D", "USD", fee, {}, "Augustus payout fee"), L("10450", "C", "USD", fee, { HOLDER: "OWN" }, "Augustus fee"));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "AUGUSTUS" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
+        memo: { title: "Augustus fee", rows: [["Fee charged (50110)", fee, "USD"]] },
+      };
+    },
+  },
+  {
+    code: "otc.lp_stablecoin_sent",
+    tradeStep: "A3L", // Document No. = trade ID + step code when trade_id is sent
+    step: "A3l",
+    product: "OTC",
+    title: "Route A (LP): USDT sent to an external LP",
+    description: "Route A, variant LP: the desk sends the USDT it bought to an external LP, which then pays the beneficiary in USD (confirmed with B2-direct, otc.lp_confirmed). Dr 11510 LP Receivable (RAIL = lp_code) at the USD the LP credits / Cr 10321 USDT. usd_credited defaults to the USDT's USD value; if the LP credits less, the difference is conversion spread (50135). Gas to 50140. lp_code comes from the C3's rail when left out.",
+    entities: ["STABYL-PAY"],
+    required: ["usdt_sent", "lp_code"],
+    sample: { trade_id: "TRD-20261215-0102", usdt_sent: 6896.55, usd_credited: 6896.55, lp_code: "LP01", gas_usd: 1.1, route: "A", variant: "LP", corridor: "NGN-USD" },
+    build(p, ctx) {
+      const sent = num(p.usdt_sent);
+      if (!(sent > 0)) throw new Error("usdt_sent must be positive");
+      if (variantOf(p) !== "LP") throw new Error("A3l is for route A, variant LP (USDT to an external LP)");
+      if (!/^LP\d{2}$/.test(String(p.lp_code || ""))) throw new Error("lp_code must be the LP's code (LP01…LP99)");
+      const value = r2(sent / ctx.rate("USDT"));
+      const credited = p.usd_credited === undefined || p.usd_credited === null || p.usd_credited === "" ? value : r2(num(p.usd_credited));
+      const spread = r2(value - credited);
+      const lines = [
+        L("11510", "D", "USD", credited, {}, `USD due from ${p.lp_code} for USDT (A · LP)`),
+        L("10321", "C", "USDT", sent, { HOLDER: "OWN", ASSET: "USDT" }, `USDT sent to ${p.lp_code}`),
+      ];
+      if (spread > 0) lines.push(L("50135", "D", "USD", spread, { ASSET: "USDT" }, `${p.lp_code} conversion spread`));
+      if (spread < 0) lines.push(L("50135", "C", "USD", -spread, { ASSET: "USDT" }, `${p.lp_code} conversion gain`));
+      lines.push(...gasLines(p.gas_usd, { ASSET: "USDT" }));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.lp_code },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: sent, currency: "USDT", counterparty: p.lp_code },
+        memo: { title: "LP receivable", rows: [["USDT sent", sent, "USDT"], ["USD due from LP (11510)", credited, "USD"]] },
       };
     },
   },
@@ -1206,7 +1316,7 @@ export const RULES = [
     product: "OTC",
     title: "Payout failed or returned",
     description:
-      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against where the money came back to: route A Dr 10330 Bridge; B-direct Dr 11510 (the LP owes it again); B-via Dr 10350 IFX; B-Inc through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012; Stabyl Payments Dr 13015). Rail fees already paid stay in cost. Then R2 pays it out again, to the beneficiary with corrected details or back to the client. route and lp_code come from the trade's C3 when left out.",
+      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against where the money came back to: route A Dr 10330 Bridge (variant BANK: 10450 Augustus; variant LP: 11510, the LP owes it again); B-direct Dr 11510 (the LP owes it again); B-via Dr 10350 IFX; B-Inc through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012; Stabyl Payments Dr 13015). Rail fees already paid stay in cost. Then R2 pays it out again, to the beneficiary with corrected details or back to the client. route, variant and lp_code come from the trade's C3 when left out.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", beneficiary: "Shenzhen Parts Co.", reason: "Beneficiary account closed" },
@@ -1227,7 +1337,7 @@ export const RULES = [
     product: "OTC",
     title: "Returned payout paid out again (beneficiary or client refund)",
     description:
-      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330; B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee (fee_usd) posts as on the first payout: Bridge 50130, LP 50120 against 21510, IFX 50110; Mercury fees are recharged monthly, not posted here. To re-convert to naira instead, book a new USD→NGN trade.",
+      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330 (variant BANK 10450, fee 50110; variant LP 11510, fee 50120 against 21510); B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee (fee_usd) posts as on the first payout: Bridge 50130, LP 50120 against 21510, IFX 50110; Mercury fees are recharged monthly, not posted here. To re-convert to naira instead, book a new USD→NGN trade.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", payee: "BENEFICIARY", beneficiary: "Shenzhen Parts Co.", fee_usd: 3.45 },

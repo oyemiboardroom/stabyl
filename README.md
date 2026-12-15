@@ -92,9 +92,21 @@ A C1 whose expected settlement date is more than 2 days after the lock is not re
 
 Day-one value (the client's spread over the market) isn't booked as part of the forward. It stays in 40110 at C3.
 
+## Route A variants
+
+A route A trade settles one of three ways. The C3 carries `variant`; ROUTE stays `A` in BC, so C5, P7, margins and the ROUTE dimension are unchanged. Later steps on the same trade take the variant (and an LP's `lp_code`, from the C3's rail) from the C3, and a step that belongs to another variant is refused.
+
+| Variant | C3 rail | Steps after A1 / A2 | Booking |
+|---|---|---|---|
+| `BRIDGE` (default) | BRIDGE / STABYLPRO | A3a, A3b, A3c, A4–A5 | USDT → USDC → OUSD → Bridge 10330 → payout |
+| `BANK` | AUGUSTUS | A3d `otc.bank_offramp`, A4b `otc.bank_payout` | A2 buys USDC. A3d: Dr 10450 Augustus FBO (OWN) / Cr 10322; shortfall to 50135, gas 50140. A4b: Dr 21020 / Cr 10450; `fee_usd` to 50110 (RAIL AUGUSTUS). Warns before Q1 2027, when the FBO account opens |
+| `LP` | LP01…LP99 | A3l `otc.lp_stablecoin_sent`, then B2-direct `otc.lp_confirmed` | A2 buys USDT. A3l: Dr 11510 (RAIL = LP) / Cr 10321 at `usd_credited` (default the USDT's USD value; less goes to 50135). B2-direct clears 11510 against 21020 |
+
+The trade tracker expects A1, A2, A3D, A4B, C4 (BANK) or A1, A2, A3L, B2D, C4 (LP). R1 / R2 return to and pay from 10450 (fee 50110) or 11510 (fee 50120 / 21510), and the payout-liability control lists them under AUGUSTUS or the LP's code.
+
 ## Document numbers
 
-A per-transaction OTC step sent with a `trade_id` posts under **Document No. = trade ID + step code**, with the year shortened to fit BC's 20 characters: `TRD-261210-0071-C2`, `-C3`, `-A1`, `-A2`, `-A2B`, `-A3A`, `-A3B`, `-A3C`, `-A4A5`, `-B1`, `-B2D`, `-B2VR`, `-B2VP`, `-B2IR`, `-B2IP`, `-P2`, `-P3`, `-P4`, `-C4`. Filter BC's General Ledger Entries on `TRD-261210-0071*` to see the whole trade. A3a and A3b are told apart by the asset converted into (OUSD = A3B). The same step twice for one trade is refused at staging. Steps without a trade_id (batch mode, C5, P1, P5–P7) keep `OTC-YYMMDD-nnnn`.
+A per-transaction OTC step sent with a `trade_id` posts under **Document No. = trade ID + step code**, with the year shortened to fit BC's 20 characters: `TRD-261210-0071-C2`, `-C3`, `-A1`, `-A2`, `-A2B`, `-A3A`, `-A3B`, `-A3C`, `-A4A5`, `-A3D`, `-A4B`, `-A3L`, `-B1`, `-B2D`, `-B2VR`, `-B2VP`, `-B2IR`, `-B2IP`, `-P2`, `-P3`, `-P4`, `-C4`. Filter BC's General Ledger Entries on `TRD-261210-0071*` to see the whole trade. A3a and A3b are told apart by the asset converted into (OUSD = A3B). The same step twice for one trade is refused at staging. Steps without a trade_id (batch mode, C5, P1, P5–P7) keep `OTC-YYMMDD-nnnn`.
 
 **Trade IDs are `TRD-<value date YYMMDD>-<serial>` (e.g. `TRD-261212-0006`), and nobody types them in the console.** Trades staged before this format keep their `TRD-YYYYMMDD-NNNN` IDs. Their serials still count toward the same date's next serial, and their Document Nos. were already in the short form.
 

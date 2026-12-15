@@ -12,7 +12,7 @@ export const CONTROLS = [
   { id: "otc.client_funds", name: "Client funds", frequency: "daily", run: otc.clientFunds, test: "Settyl 10130 (HOLDER = CLIENT) vs Stabyl Payments 21010 vs platform unconverted deposits", pass_condition: "All three equal in NGN after C4", statements: ["PLATFORM_UNCONVERTED"] },
   { id: "otc.settyl_own_money", name: "Settyl own money", frequency: "daily", run: otc.settylOwnMoney, test: "10131 (OWN) vs facility drawdowns, pre-funded trades and unremitted margin", pass_condition: "Explained in full; no borrowed money in 10130" },
   { id: "otc.intercompany", name: "Intercompany", frequency: "daily", run: otc.intercompany, test: "Settyl's 13011/13012 vs Stabyl Payments' 13013/13014 (MEM IC reconciliation), and any intercompany document posted on one side only", pass_condition: "Equal in NGN" },
-  { id: "otc.payout_liability", name: "Payout liability", frequency: "daily", run: otc.payoutLiability, test: "21020 vs Bridge, IFX, Mercury and LP pending-payout lists", pass_condition: "Equal in USD", statements: ["PENDING_PAYOUTS"] },
+  { id: "otc.payout_liability", name: "Payout liability", frequency: "daily", run: otc.payoutLiability, test: "21020 vs Bridge, Augustus, IFX, Mercury and LP pending-payout lists", pass_condition: "Equal in USD", statements: ["PENDING_PAYOUTS"] },
   { id: "otc.lp", name: "LP", frequency: "daily", run: otc.lp, test: "11510, 11520 and 21510 vs LP confirmations and statements", pass_condition: "Matched by ticket", statements: ["LP_STATEMENT"] },
   { id: "otc.desk_wallets", name: "Desk and wallets", frequency: "daily", run: otc.deskAndWallets, test: "10310 vs Stabyl Pro desk ledger; 10321–10323 and 10340 vs on-chain balances, by hot and treasury wallet", pass_condition: "Equal by asset", statements: ["DESK_LEDGER", "WALLET"] },
   { id: "otc.bridge", name: "Bridge", frequency: "daily", run: otc.bridge, test: "10330 vs Bridge statement; 50130 vs Bridge fee schedule", pass_condition: "Equal; fees within the schedule", statements: ["BRIDGE_BALANCE"] },
@@ -104,7 +104,7 @@ export function signOff(state, id, { actor, note }) {
 // The outside side of each reconciliation, keyed in (or uploaded as CSV items) per source and date.
 export const STATEMENT_TYPES = {
   PLATFORM_UNCONVERTED: { label: "Platform unconverted deposits", currency: "NGN", sources: ["PLATFORM"], control: "otc.client_funds" },
-  PENDING_PAYOUTS: { label: "Pending payouts", currency: "USD", sources: ["BRIDGE", "IFX", "MERCURY", "LP01…LP99"], items: true, control: "otc.payout_liability" },
+  PENDING_PAYOUTS: { label: "Pending payouts", currency: "USD", sources: ["BRIDGE", "AUGUSTUS", "IFX", "MERCURY", "LP01…LP99"], items: true, control: "otc.payout_liability" },
   LP_STATEMENT: { label: "LP confirmation / statement (net owed to Stabyl)", currency: "USD", sources: ["LP01…LP99"], items: true, control: "otc.lp" },
   DESK_LEDGER: { label: "Stabyl Pro desk ledger (NGN)", currency: "NGN", sources: ["STABYLPRO"], control: "otc.desk_wallets" },
   WALLET: { label: "On-chain wallet balance", currency: null, sources: ["wallet name or address"], account: true, control: "otc.desk_wallets" },

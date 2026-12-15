@@ -14,6 +14,7 @@ import { formatMoney } from "@/lib/format";
 const ASSETS = ["NGN", "USD", "USDT", "USDC", "OUSD", "CNGN"];
 const ENUMS = {
   route: ["A", "B-DIRECT", "B-VIA", "B-INC"],
+  variant: ["", "BRIDGE", "BANK", "LP"],
   corridor: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"],
   asset: ASSETS,
   from_asset: ASSETS,

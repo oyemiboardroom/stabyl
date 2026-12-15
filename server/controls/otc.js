@@ -42,7 +42,8 @@ function recRow(cx, { rec, label, currency, ledger, statement, found, missingLab
 // Executed trades (C3) by trade ID, for route, rail and client
 const tradesOf = (cx) => new Map(cx.posted.filter((j) => j.event_type === C3).map((j) => [j.payload?.trade_id || j.id, j]));
 // Who pays a route's USD out, and so whose pending-payout list it is on
-const payoutSource = (route, rail) => (route === "A" ? "BRIDGE" : route === "B-VIA" ? "IFX" : route === "B-INC" ? "MERCURY" : route === "B-DIRECT" ? rail || "LP" : "UNKNOWN");
+// Route A by variant: Bridge (default), Augustus (BANK) or the LP (LP, its code is the rail)
+const payoutSource = (route, rail, variant) => (route === "A" ? (variant === "BANK" ? "AUGUSTUS" : variant === "LP" ? rail || "LP" : "BRIDGE") : route === "B-VIA" ? "IFX" : route === "B-INC" ? "MERCURY" : route === "B-DIRECT" ? rail || "LP" : "UNKNOWN");
 
 // 21020 open by trade: C3 credits it, payouts (A4–A5, B2, R2) debit it, R1 credits it again
 function openPayouts(cx) {
@@ -52,9 +53,9 @@ function openPayouts(cx) {
     keyOf: (l) => l.payload?.trade_id || l.journal_id,
     extra: (l) => {
       const t = trades.get(l.payload?.trade_id)?.payload || l.payload || {};
-      return { customer: l.dims?.CUSTOMER || t.client_id || null, client_name: t.client_name || null, route: t.route || l.dims?.ROUTE || null, rail: t.rail || l.dims?.RAIL || null };
+      return { customer: l.dims?.CUSTOMER || t.client_id || null, client_name: t.client_name || null, route: t.route || l.dims?.ROUTE || null, rail: t.rail || l.dims?.RAIL || null, variant: t.route === "A" ? t.variant || "BRIDGE" : null };
     },
-  }).map((i) => ({ ...i, source: payoutSource(i.route, i.rail) }));
+  }).map((i) => ({ ...i, source: payoutSource(i.route, i.rail, i.variant ? String(i.variant).toUpperCase() : null) }));
 }
 
 // ── 1. Client funds ──────────────────────────────────────────────────────────────────────────

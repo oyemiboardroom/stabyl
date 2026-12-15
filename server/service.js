@@ -4,7 +4,7 @@ import { buildJournal, compactTradeId, ledgerFrom, lotFrom, tradeDocumentNo } fr
 import { buildBcRequest, livePost, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
 import { bcConfig, isLive } from "./bcConfig.js";
-import { RULES, ruleByCode, c3Economics, lockUsdOwed, OTC_CHARGE_DEFAULTS } from "./rules.js";
+import { RULES, ruleByCode, c3Economics, lockUsdOwed, OTC_CHARGE_DEFAULTS, variantOf } from "./rules.js";
 import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
@@ -302,11 +302,23 @@ function resolveDeposit(event, excludeId) {
 // C3 repeat per fill, and the fill number replaces the hyphen in their Document No.
 const FILL_STEPS = new Set([
   "otc.margin_remitted", "otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout",
+  "otc.bank_offramp", "otc.bank_payout", "otc.lp_stablecoin_sent",
   "otc.lp_funded", "otc.lp_confirmed", "otc.ifx_received", "otc.ifx_payout", "otc.mercury_received", "otc.mercury_payout", "otc.payout_returned", "otc.payout_resent",
 ]);
 const fillOf = (j) => Number(j.payload?.fill_seq) || 1;
-const ROUTE_A_STEPS = new Set(["otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout"]);
+const ROUTE_A_STEPS = new Set(["otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout", "otc.bank_offramp", "otc.bank_payout", "otc.lp_stablecoin_sent"]);
 const ROUTE_B_STEPS = new Set(["otc.lp_funded", "otc.lp_confirmed", "otc.ifx_received", "otc.ifx_payout", "otc.mercury_received", "otc.mercury_payout"]);
+// Route A steps that belong to one variant only (rules.js ROUTE_A_VARIANTS)
+const VARIANT_STEP = { "otc.bridge_offramp": "BRIDGE", "otc.bridge_payout": "BRIDGE", "otc.bank_offramp": "BANK", "otc.bank_payout": "BANK", "otc.lp_stablecoin_sent": "LP" };
+// Whether a step can belong to a fill (its C3's payload): route A steps to route A fills of their
+// variant, route B steps to route B fills; the LP's confirmation (B2-direct) also ends a route A LP fill
+const fitsFill = (type, cp) => {
+  const r = String(cp?.route || "");
+  if (type === "otc.lp_confirmed") return r.startsWith("B") || variantOf(cp) === "LP";
+  if (ROUTE_A_STEPS.has(type)) return r === "A" && (!VARIANT_STEP[type] || VARIANT_STEP[type] === variantOf(cp));
+  if (ROUTE_B_STEPS.has(type)) return r.startsWith("B");
+  return true;
+};
 // Pick the fill a step belongs to: the one sent (fill_seq), else the earliest fill that doesn't
 // have this step yet. A trade with one fill is unchanged.
 function resolveFill(event, excludeId) {
@@ -314,8 +326,7 @@ function resolveFill(event, excludeId) {
   const p = { ...event.payload };
   const c3s = p.trade_id ? liveJournals(excludeId).filter((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id) : [];
   // Fills can take different routes: a route A step belongs to a route A fill, a route B step to a route B one
-  const want = ROUTE_A_STEPS.has(event.event_type) ? (r) => r === "A" : ROUTE_B_STEPS.has(event.event_type) ? (r) => String(r).startsWith("B") : () => true;
-  const fits = c3s.filter((j) => want(String(j.payload?.route || "")));
+  const fits = c3s.filter((j) => fitsFill(event.event_type, j.payload));
   const fills = [...new Set((fits.length ? fits : c3s).map(fillOf))].sort((a, b) => a - b);
   const sent = Number(p.fill_seq) || 0;
   if (new Set(c3s.map(fillOf)).size < 2) delete p.fill_seq;
@@ -332,7 +343,7 @@ function resolveFill(event, excludeId) {
 }
 
 // Payouts clear 21020 by client, as the trade's C3 credited it: one client, or a batch's legs
-const PAYOUTS = new Set(["otc.bridge_payout", "otc.lp_confirmed", "otc.ifx_payout", "otc.mercury_payout", "otc.payout_returned", "otc.payout_resent"]);
+const PAYOUTS = new Set(["otc.bridge_payout", "otc.bank_payout", "otc.lp_confirmed", "otc.ifx_payout", "otc.mercury_payout", "otc.payout_returned", "otc.payout_resent"]);
 // A failed payout (R1) and its re-send or refund (R2) follow the trade's route; B-direct's LP is the C3's rail
 const RETURNS = new Set(["otc.payout_returned", "otc.payout_resent"]);
 function resolvePayout(event, excludeId) {
@@ -342,7 +353,7 @@ function resolvePayout(event, excludeId) {
   const usd = ngn(p.usd_amount);
   if (c3 && RETURNS.has(event.event_type)) {
     const cp = c3.payload;
-    for (const k of ["route", "corridor", "client_id", "client_name"]) if ((p[k] === undefined || p[k] === null || p[k] === "") && cp[k]) p[k] = cp[k];
+    for (const k of ["route", "variant", "corridor", "client_id", "client_name"]) if ((p[k] === undefined || p[k] === null || p[k] === "") && cp[k]) p[k] = cp[k];
     if (!p.lp_code && p.route === "B-DIRECT" && /^LP\d+$/.test(cp.rail || "")) p.lp_code = cp.rail;
   }
   if (c3 && usd) {
@@ -359,6 +370,28 @@ function resolvePayout(event, excludeId) {
     } else if (cp.client_id) p.payout_split = [{ client_id: cp.client_id, trade_id: cp.trade_id, usd }];
   }
   event.payload = p;
+}
+
+// Route A variant (BRIDGE, BANK, LP) comes from the fill's C3 onto its later steps; a step that
+// doesn't belong to that variant is refused. An LP fill's lp_code is the C3's rail.
+const VARIANT_CARRY = new Set([...ROUTE_A_STEPS, "otc.lp_confirmed", "otc.payout_returned", "otc.payout_resent"]);
+function resolveVariant(event, excludeId) {
+  const errors = [];
+  if (!VARIANT_CARRY.has(event.event_type) || !event.payload?.trade_id) return errors;
+  const p = { ...event.payload };
+  const c3 = liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
+  const cp = c3?.payload;
+  if (!cp || String(cp.route || "") !== "A") return errors;
+  const v = variantOf(cp);
+  const sent = p.variant === undefined || p.variant === null || p.variant === "" ? null : String(p.variant).toUpperCase();
+  if (sent && sent !== v) errors.push(`variant ${sent} doesn't match the C3 ${c3.id} (${v}): leave it out to take it from the C3`);
+  p.variant = v;
+  if (!p.route) p.route = "A";
+  if (!p.corridor && cp.corridor) p.corridor = cp.corridor;
+  if (v === "LP" && !p.lp_code && /^LP\d+$/.test(cp.rail || "")) p.lp_code = cp.rail;
+  if (!fitsFill(event.event_type, cp)) errors.push(`${c3.id} is a route A ${v} trade: ${ruleByCode(event.event_type)?.step || event.event_type} doesn't belong to it`);
+  event.payload = p;
+  return errors;
 }
 
 // P2 pre-funds the beneficiary's USD before the client pays: it should be what the lock owes
@@ -477,11 +510,13 @@ export function trades(eventType, valueDate) {
 // each fill's steps against what its route needs. GET /api/v1/trade-tracker?state=…&q=…
 const STEP_EVENT = {
   "otc.desk_funded": "A1", "otc.desk_purchase": "A2", "otc.desk_maker_fee": "A2B", "otc.stablecoin_conversion": "A3", "otc.bridge_offramp": "A3C", "otc.bridge_payout": "A4A5",
+  "otc.bank_offramp": "A3D", "otc.bank_payout": "A4B", "otc.lp_stablecoin_sent": "A3L",
   "otc.lp_funded": "B1", "otc.lp_confirmed": "B2D", "otc.ifx_received": "B2VR", "otc.ifx_payout": "B2VP", "otc.mercury_received": "B2IR", "otc.mercury_payout": "B2IP",
   "otc.margin_remitted": "C4", "otc.payout_returned": "R1", "otc.payout_resent": "R2",
 };
-// What a fill needs after its C3, by route (optional steps: A2B maker fee, A3C off-ramp, R1 / R2)
-const FILL_PATH = { A: ["A1", "A2", "A3", "A4A5", "C4"], "B-DIRECT": ["B1", "B2D", "C4"], "B-VIA": ["B1", "B2VR", "B2VP", "C4"], "B-INC": ["B1", "B2IR", "B2IP", "C4"] };
+// What a fill needs after its C3, by route and route A variant (optional steps: A2B maker fee,
+// A3C off-ramp, an A3 swap on BANK / LP, R1 / R2)
+const FILL_PATH = { A: ["A1", "A2", "A3", "A4A5", "C4"], "A/BANK": ["A1", "A2", "A3D", "A4B", "C4"], "A/LP": ["A1", "A2", "A3L", "B2D", "C4"], "B-DIRECT": ["B1", "B2D", "C4"], "B-VIA": ["B1", "B2VR", "B2VP", "C4"], "B-INC": ["B1", "B2IR", "B2IP", "C4"] };
 const TRACKER_STATES = ["awaiting_deposit", "awaiting_conversion", "partially_filled", "in_progress", "complete", "refunded"];
 export function tradeTracker(query = {}) {
   const js = S().journals.filter((j) => j.payload?.trade_id && inThisLedger(j) && j.status !== "rejected" && j.product !== "PRO");
@@ -511,7 +546,8 @@ export function tradeTracker(query = {}) {
         const cp = c3.payload || {};
         const route = String(cp.route || "");
         const steps = all.filter((j) => STEP_EVENT[j.event_type] && fillOf(j) === fill).map((j) => ({ ...brief(j), code: STEP_EVENT[j.event_type] }));
-        const need = (FILL_PATH[route] || ["C4"]).filter((c) => !(prefunded && (c === "A1" || c === "B1")));
+        const variant = variantOf(cp);
+        const need = (FILL_PATH[variant && variant !== "BRIDGE" ? `A/${variant}` : route] || ["C4"]).filter((c) => !(prefunded && (c === "A1" || c === "B1")));
         const done = (c) => steps.some((x) => x.code === c && x.status === "posted");
         const path = need.map((code) => {
           const s = steps.filter((x) => x.code === code);
@@ -524,6 +560,7 @@ export function tradeTracker(query = {}) {
           fill,
           c3: brief(c3),
           route,
+          variant,
           rail: cp.rail || null,
           ngn: r2(ngn(cp.principal_ngn) + ngn(cp.fee_ngn)),
           usd_owed: e.usdOwed,
@@ -989,13 +1026,14 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const client = resolveClient(event, source);
   event.payload = client.payload;
   resolveFill(event, excludeId);
+  const variantErrors = resolveVariant(event, excludeId);
   if (PAYOUTS.has(event.event_type)) resolvePayout(event, excludeId);
   const deposit = event.event_type === EV.C2 ? resolveDeposit(event, excludeId) : event.event_type === EV.P2 ? resolvePrefunding(event) : { errors: [], warnings: [] };
   if (deposit.payload) event.payload = deposit.payload;
   const link = resolveFunding(event, excludeId);
   event.payload = link.payload;
   const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {} });
-  built.errors.unshift(...client.errors, ...deposit.errors, ...link.errors);
+  built.errors.unshift(...client.errors, ...variantErrors, ...deposit.errors, ...link.errors);
   built.warnings.push(...client.warnings, ...deposit.warnings, ...(link.warnings || []));
   built.clientToAdd = client.add;
   built.funding = link.funding;

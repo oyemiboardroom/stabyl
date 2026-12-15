@@ -389,6 +389,68 @@ check("per-transaction OTC steps post under trade ID + step code; A3a and A3b st
   assert.equal(build("otc.facility_drawdown", { amount_ngn: 1, trade_id: T }).documentNo, "TEST");
 });
 
+check("Route A variant BANK: USDC → Augustus 10450 → payout; 10310, 10322, 10450 and 21020 clear", () => {
+  const SP = "STABYL-PAY";
+  const a = { route: "A", variant: "BANK", corridor: "NGN-USD" };
+  const js = chain([
+    ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, rail: "AUGUSTUS", ...a }],
+    ["otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, ...a }],
+    ["otc.desk_purchase", { amount_ngn: 9896549.25, asset: "USDC", amount_received: 6896.55, rate: 1435, ...a }],
+    ["otc.bank_offramp", { usdc_sent: 6896.55, usd_received: 6896.55, gas_usd: 0.4, ...a }],
+    ["otc.bank_payout", { usd_amount: 6896.55, fee_usd: 0, ...a }],
+  ]);
+  for (const acct of ["10310", "10322", "10450", "21020"]) assert.deepEqual(netOf(js, SP, acct), [0, 0], acct);
+  assert.match(js[1].memo.rows[0][0], /Augustus/, "C3 memo names the variant");
+  const off = js[4].documents[0];
+  assert.deepEqual([line(off, "10450").dims.HOLDER, line(off, "50140").dims.RAIL, line(off, "50140").dims.ROUTE], ["OWN", "AUGUSTUS", "A"]);
+  assert.ok(js[4].warnings.some((w) => w.includes("Q1 2027")), "Augustus opens in Q1 2027");
+  const fee = build("otc.bank_payout", { usd_amount: 100, fee_usd: 15, ...a }).documents[0];
+  assert.equal(line(fee, "50110").debit, 15);
+  assert.equal(line(fee, "50110").dims.RAIL, "AUGUSTUS");
+  const short = build("otc.bank_offramp", { usdc_sent: 100, usd_received: 99.5, ...a }).documents[0];
+  assert.equal(line(short, "50135").debit, 0.5);
+  assert.ok(build("otc.bank_offramp", { usdc_sent: 1, usd_received: 1, route: "A", corridor: "NGN-USD" }).errors.some((e) => e.includes("variant BANK")), "BRIDGE trade refused");
+});
+
+check("Route A variant LP: USDT → external LP (11510) → LP confirms payout; 10321, 11510 and 21020 clear", () => {
+  const SP = "STABYL-PAY";
+  const a = { route: "A", variant: "LP", corridor: "NGN-USD" };
+  const js = chain([
+    ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, rail: "LP01", ...a }],
+    ["otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, ...a }],
+    ["otc.desk_purchase", { amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, rate: 1435, ...a }],
+    ["otc.lp_stablecoin_sent", { usdt_sent: 6896.55, lp_code: "LP01", gas_usd: 1.1, ...a }],
+    ["otc.lp_confirmed", { usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", ...a }],
+  ]);
+  for (const acct of ["10310", "10321", "11510", "21020"]) assert.deepEqual(netOf(js, SP, acct), [0, 0], acct);
+  const sent = js[4].documents[0];
+  assert.deepEqual([line(sent, "11510").dims.RAIL, line(sent, "11510").debit], ["LP01", 6896.55]);
+  const less = build("otc.lp_stablecoin_sent", { usdt_sent: 100, usd_credited: 99.7, lp_code: "LP02", ...a }).documents[0];
+  assert.deepEqual([line(less, "11510").debit, line(less, "50135").debit, line(less, "50135").dims.RAIL], [99.7, 0.3, "LP02"]);
+});
+
+check("Route A variants: C3 checks variant against route and rail; R1 / R2 use the variant's account", () => {
+  const c3 = (extra) => build("otc.conversion_executed", { principal_ngn: 1e7, fee_ngn: 0, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, corridor: "NGN-USD", ...extra });
+  assert.deepEqual(c3({ route: "A", variant: "LP", rail: "LP01" }).errors, []);
+  assert.ok(c3({ route: "A", variant: "LP", rail: "STABYLPRO" }).errors.some((e) => e.includes("LP needs rail")));
+  assert.ok(c3({ route: "A", variant: "BANK", rail: "BRIDGE" }).errors.some((e) => e.includes("AUGUSTUS")));
+  assert.ok(c3({ route: "B-DIRECT", variant: "BANK", rail: "LP01" }).errors.some((e) => e.includes("route A only")));
+  assert.ok(c3({ route: "A", variant: "SWIFT", rail: "BRIDGE" }).errors.some((e) => e.includes("variant must be")));
+  assert.deepEqual(c3({ route: "A", rail: "STABYLPRO" }).errors, [], "no variant: Bridge, as before");
+  for (const [extra, acct, rail] of [[{ variant: "BANK" }, "10450", "AUGUSTUS"], [{ variant: "LP", lp_code: "LP03" }, "11510", "LP03"]]) {
+    const p = { usd_amount: 6896.55, route: "A", corridor: "NGN-USD", ...extra };
+    const js = chain([["otc.payout_returned", p], ["otc.payout_resent", { ...p, fee_usd: 2 }]]);
+    const r1 = js[0].documents[0];
+    assert.equal(line(r1, acct).debit, 6896.55, `${extra.variant}: R1 Dr ${acct}`);
+    assert.equal(line(r1, "21020").dims.ROUTE, "A");
+    assert.equal(js[1].documents[0].lines.find((l) => l.dims.RAIL).dims.RAIL, rail);
+    assert.deepEqual(netOf(js, "STABYL-PAY", "21020"), [0, 0]);
+  }
+  assert.ok(build("otc.payout_returned", { usd_amount: 1, route: "A", variant: "LP", corridor: "NGN-USD" }).errors.some((e) => e.includes("lp_code")));
+});
+
 check("document numbers longer than BC's 20 characters are rejected at staging", () => {
   const p = { ...RULES.find((r) => r.code === "otc.conversion_executed").sample, trade_id: "TRD-20261207-000000042" };
   assert.ok(build("otc.conversion_executed", p).errors.some((e) => e.includes("Business Central allows 20")));
