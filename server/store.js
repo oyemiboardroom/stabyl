@@ -85,6 +85,13 @@ export async function load({ fresh = false } = {}) {
   const [row] = await sb(cfg, `${id}&select=data,rev`);
   state = row?.data ?? null;
   rev = row?.rev ?? null;
+  // First use of an empty row: carry over a local server/data/db.json rather than seed demo data
+  // (the deployment has no such file, so there it seeds). Written by the next flush().
+  if (!row && !ON_VERCEL && fs.existsSync(FILE)) {
+    state = JSON.parse(fs.readFileSync(FILE, "utf8"));
+    dirty = true;
+    console.log(`State store: copied ${FILE} into ${cfg.table} row "${cfg.id}"`);
+  }
   return state;
 }
 
