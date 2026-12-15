@@ -14,6 +14,7 @@ import Clients from "@/pages/Clients";
 import Controls from "@/pages/Controls";
 import Statements from "@/pages/Statements";
 import Matching from "@/pages/Matching";
+import TradeTracker from "@/pages/TradeTracker";
 
 function NotFound() {
   return (
@@ -47,6 +48,7 @@ const routeTree = rootRoute.addChildren([
   r("/ledger", Ledger),
   r("/ledger/$accountNo", AccountHistory),
   r("/trial-balance", TrialBalance),
+  r("/trades", TradeTracker),
   r("/clients", Clients),
   r("/controls", Controls),
   r("/statements", Statements),

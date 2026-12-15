@@ -82,6 +82,16 @@ Open foreign-currency balances are revalued to the closing rate at each month en
 
 Both go through maker-checker. Lots don't include them, so trades keep their booking rates and settlements realise FX once, in 79010. Only journals posted to this ledger (BC's, once live) up to `as_of` are revalued, and that day's closing rates must be loaded. Don't also run BC's Exch. Rate Adjustment on these accounts, or the difference is counted twice.
 
+### Rate locks settling later than T+2 (FX forwards)
+
+A C1 whose expected settlement date is more than 2 days after the lock is not regular-way: it is treated as an FX forward on the naira principal, measured in USD (Stabyl Payments' LCY) against the closing rate on the lock day.
+
+- **At C3:** the server sets `forward` on the payload, so the conversion moves the market move since the lock (principal ÷ closing rate on the C3 day − principal ÷ closing rate on the lock day) out of the expected spread (40110) into **79050 FX Forward Gain or Loss**. A weaker naira is a loss: Dr 79050 / Cr 40110. The C3 memo shows the split. Each fill and each batch leg is measured on its own principal.
+- **At month-end:** revaluation also marks each lock still open (principal not yet converted) to the closing rate: Dr/Cr **11910 FX Forward Contracts – Fair Value** against 79050, reversed on the 1st with the rest. The C3 in the next month then books the full move since the lock.
+- `GET /api/v1/controls/locked-quotes` shows `mtm_usd` for each open not-regular-way lock.
+
+Day-one value (the client's spread over the market) isn't booked as part of the forward. It stays in 40110 at C3.
+
 ## Document numbers
 
 A per-transaction OTC step sent with a `trade_id` posts under **Document No. = trade ID + step code**, with the year shortened to fit BC's 20 characters: `TRD-261210-0071-C2`, `-C3`, `-A1`, `-A2`, `-A2B`, `-A3A`, `-A3B`, `-A3C`, `-A4A5`, `-B1`, `-B2D`, `-B2VR`, `-B2VP`, `-B2IR`, `-B2IP`, `-P2`, `-P3`, `-P4`, `-C4`. Filter BC's General Ledger Entries on `TRD-261210-0071*` to see the whole trade. A3a and A3b are told apart by the asset converted into (OUSD = A3B). The same step twice for one trade is refused at staging. Steps without a trade_id (batch mode, C5, P1, P5–P7) keep `OTC-YYMMDD-nnnn`.

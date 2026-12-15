@@ -1,6 +1,6 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
 import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, CREDIT_TERMS_DAYS, IC, OS_PAYMENT_DAYS, OUSD_WALLETS } from "./domain.js";
-import { buildJournal, ledgerFrom, lotFrom } from "./engine.js";
+import { buildJournal, compactTradeId, ledgerFrom, lotFrom, tradeDocumentNo } from "./engine.js";
 import { buildBcRequest, livePost, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
 import { bcConfig, isLive } from "./bcConfig.js";
@@ -233,9 +233,40 @@ function tradeDeposits(tradeId, excludeId) {
   if (!lock) return null;
   const live = liveJournals(excludeId).filter((j) => j.payload?.trade_id === tradeId);
   const deposits = live.filter((j) => j.event_type === EV.C2);
+  // The console's C1 no longer takes a fee (it is charged per fill, at C3); an older or API lock may carry one
+  const feeLocked = hasValue(lock.payload.fee_ngn);
   const due = r2(ngn(lock.payload.principal_ngn) + ngn(lock.payload.fee_ngn));
   const paid = r2(deposits.reduce((t, j) => t + ngn(j.payload?.amount_ngn), 0));
-  return { lock, deposits, due, paid, remaining: r2(due - paid), converted: live.some((j) => j.event_type === EV.C3) };
+  return { lock, deposits, due, paid, remaining: r2(due - paid), feeLocked, converted: live.some((j) => j.event_type === EV.C3) };
+}
+const hasValue = (v) => v !== undefined && v !== null && v !== "";
+// Days from the lock (C1) to its expected settlement; more than 2 is not regular-way (an FX forward)
+const lockDays = (lock) => Math.round((Date.parse(lock.payload?.expected_settlement_date || lock.value_date) - Date.parse(lock.value_date)) / 86400000);
+// Mark-to-market of a not-regular-way lock's naira since the lock day's closing rate, in USD
+// (Stabyl Payments' LCY): principal / rate today − principal / rate on the lock day.
+function forwardValue(lock, principal, onDate, warnings = []) {
+  if (!lock || lockDays(lock) <= 2 || !(principal > 0)) return null;
+  const at = ratesOn(S(), lock.value_date), on = ratesOn(S(), onDate);
+  const m0 = Number(at.rates.NGN), m1 = Number(on.rates.NGN);
+  if (!m0 || !m1) {
+    warnings.push(`No NGN closing rate for ${!m0 ? lock.value_date : onDate}: the FX forward move of ${lock.payload.trade_id} isn't measured`);
+    return null;
+  }
+  if (!at.exact) warnings.push(`No closing rates for the lock day ${lock.value_date}: the FX forward move of ${lock.payload.trade_id} uses ${at.rate_date || "the current rates"}`);
+  return {
+    trade_id: lock.payload.trade_id,
+    locked_on: lock.value_date,
+    expected_settlement_date: lock.payload.expected_settlement_date || lock.value_date,
+    days: lockDays(lock),
+    principal_ngn: r2(principal),
+    lock_rate: m0,
+    rate: m1,
+    usd: r2(principal / m1 - principal / m0),
+  };
+}
+function forwardMove(tradeId, principal, onDate, warnings, clientId) {
+  const f = forwardValue(tradeDeposits(tradeId)?.lock, principal, onDate, warnings);
+  return f && { ...f, ...(clientId ? { client_id: clientId } : {}) };
 }
 const fmtNgn = (n) => `NGN ${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 function resolveDeposit(event, excludeId) {
@@ -248,16 +279,56 @@ function resolveDeposit(event, excludeId) {
     if (t.deposits.length) p.deposit_seq = before.length + 1;
     if (p.deposit_seq > 26) errors.push(`Trade ${p.trade_id} has 26 deposits already: start a new trade`);
     if (t.converted) errors.push(`Trade ${p.trade_id} is already converted (C3): start a new trade for a further deposit`);
-    else if (t.deposits.length && t.paid >= t.due - 0.005)
+    else if (t.feeLocked && t.deposits.length && t.paid >= t.due - 0.005)
       errors.push(`Trade ${p.trade_id} is already funded (${fmtNgn(t.paid)} paid of ${fmtNgn(t.due)}): start a new trade for a further deposit`);
     else {
       const total = r2(t.paid + ngn(p.amount_ngn));
       const prior = t.deposits.length ? ` (with ${fmtNgn(t.paid)} already deposited)` : "";
-      if (total - t.due > 0.005) warnings.push(`${fmtNgn(total - t.due)} more than the lock's principal + fee (${fmtNgn(t.due)})${prior}: the excess stays open on 21010 as the client's money`);
-      else if (t.due - total > 0.005) warnings.push(`${fmtNgn(t.due - total)} short of the lock's principal + fee (${fmtNgn(t.due)})${prior}: stage a top-up deposit (C2) on this trade before the C3`);
+      const what = t.feeLocked ? "the lock's principal + fee" : "the locked principal";
+      if (total - t.due > 0.005)
+        warnings.push(
+          t.feeLocked
+            ? `${fmtNgn(total - t.due)} more than ${what} (${fmtNgn(t.due)})${prior}: the excess stays open on 21010 as the client's money`
+            : `${fmtNgn(total - t.due)} above ${what} (${fmtNgn(t.due)})${prior}: the customer fee (charged at C3) and any excess stay open on 21010 until converted or refunded`,
+        );
+      else if (t.due - total > 0.005) warnings.push(`${fmtNgn(t.due - total)} short of ${what} (${fmtNgn(t.due)})${prior}: stage a top-up deposit (C2) on this trade before the C3`);
     }
   }
   return { payload: p, errors, warnings };
+}
+
+// ── Partial fills ──
+// A trade filled in parts has a C3 per fill (fill_seq 2…9 on the later ones). The steps after a
+// C3 repeat per fill, and the fill number replaces the hyphen in their Document No.
+const FILL_STEPS = new Set([
+  "otc.margin_remitted", "otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout",
+  "otc.lp_funded", "otc.lp_confirmed", "otc.ifx_received", "otc.ifx_payout", "otc.mercury_received", "otc.mercury_payout", "otc.payout_returned", "otc.payout_resent",
+]);
+const fillOf = (j) => Number(j.payload?.fill_seq) || 1;
+const ROUTE_A_STEPS = new Set(["otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout"]);
+const ROUTE_B_STEPS = new Set(["otc.lp_funded", "otc.lp_confirmed", "otc.ifx_received", "otc.ifx_payout", "otc.mercury_received", "otc.mercury_payout"]);
+// Pick the fill a step belongs to: the one sent (fill_seq), else the earliest fill that doesn't
+// have this step yet. A trade with one fill is unchanged.
+function resolveFill(event, excludeId) {
+  if (!FILL_STEPS.has(event.event_type)) return;
+  const p = { ...event.payload };
+  const c3s = p.trade_id ? liveJournals(excludeId).filter((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id) : [];
+  // Fills can take different routes: a route A step belongs to a route A fill, a route B step to a route B one
+  const want = ROUTE_A_STEPS.has(event.event_type) ? (r) => r === "A" : ROUTE_B_STEPS.has(event.event_type) ? (r) => String(r).startsWith("B") : () => true;
+  const fits = c3s.filter((j) => want(String(j.payload?.route || "")));
+  const fills = [...new Set((fits.length ? fits : c3s).map(fillOf))].sort((a, b) => a - b);
+  const sent = Number(p.fill_seq) || 0;
+  if (new Set(c3s.map(fillOf)).size < 2) delete p.fill_seq;
+  else if (!sent || !fills.includes(sent)) {
+    const rule = ruleByCode(event.event_type);
+    const step = typeof rule.tradeStep === "function" ? rule.tradeStep(p) : rule.tradeStep;
+    const used = new Set(liveJournals(excludeId).map((j) => j.document_no));
+    const free = fills.find((f) => !used.has(tradeDocumentNo(p.trade_id, step, f)));
+    const fill = free ?? fills[fills.length - 1];
+    if (fill > 1) p.fill_seq = fill;
+    else delete p.fill_seq;
+  }
+  event.payload = p;
 }
 
 // Payouts clear 21020 by client, as the trade's C3 credited it: one client, or a batch's legs
@@ -267,7 +338,7 @@ const RETURNS = new Set(["otc.payout_returned", "otc.payout_resent"]);
 function resolvePayout(event, excludeId) {
   const p = { ...event.payload };
   delete p.payout_split; // built here, never taken from the payload
-  const c3 = p.trade_id && liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id);
+  const c3 = p.trade_id && liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
   const usd = ngn(p.usd_amount);
   if (c3 && RETURNS.has(event.event_type)) {
     const cp = c3.payload;
@@ -320,7 +391,7 @@ function syncClient(built, event, actor, source) {
 // trade (C1 rate lock, C2 deposit, P2 pre-funding) sent with no trade_id, or "new", gets the next
 // free one; the platform's own IDs are kept as sent. Linked steps inherit theirs from the link.
 const TRADE_ID = /^TRD-(?:20)?(\d{6})-(\d{4,})$/; // TRD-YYMMDD-NNNN, or the older TRD-YYYYMMDD-NNNN
-const TRADE_DOC = /^TRD-(\d{6})-(\d{4,})-/; // Document No.: TRD-YYMMDD-NNNN-STEP
+const TRADE_DOC = /^TRD-(\d{6})-(\d{4})[-1-9]/; // Document No.: TRD-YYMMDD-NNNN-STEP, or TRD-YYMMDD-NNNN<fill>STEP
 export const STARTS_TRADE = new Set(["otc.rate_agreed", EV.C2, EV.P2]);
 const isNewTradeId = (v) => v === undefined || v === null || ["", "new"].includes(String(v).trim().toLowerCase());
 export function nextTradeId(valueDate) {
@@ -378,6 +449,7 @@ export function trades(eventType, valueDate) {
     byTrade.set(id, t);
   }
   const has = (t, ...types) => t.steps.some((s) => types.includes(s.event_type));
+  const count = (t, type) => t.steps.filter((s) => s.event_type === type).length;
   const rows = [...byTrade.values()].filter((t) =>
     eventType === EV.C2
       ? t.lock && !has(t, EV.P2, EV.C3) && (tradeDeposits(t.trade_id)?.remaining ?? 0) > 0.005
@@ -385,9 +457,11 @@ export function trades(eventType, valueDate) {
         ? t.lock && !has(t, EV.C2, EV.P2, EV.C3)
         : eventType === EV.C3
           ? !has(t, EV.C3) || unfilledNgn(t) > 0.005 // a partial fill can be completed later
-          : eventType
-            ? !has(t, eventType)
-            : true,
+          : FILL_STEPS.has(eventType)
+            ? count(t, eventType) < Math.max(1, count(t, EV.C3)) // one per fill
+            : eventType
+              ? !has(t, eventType)
+              : true,
   );
   if (eventType === EV.C2)
     for (const t of rows) {
@@ -396,6 +470,111 @@ export function trades(eventType, valueDate) {
     }
   if (eventType === EV.C3) for (const t of rows) if (has(t, EV.C3)) t.unfilled_ngn = unfilledNgn(t);
   return { next_trade_id: nextTradeId(valueDate), rows: rows.reverse() };
+}
+
+// ── Trade tracker ────────────────────────────────────────────────────────────────────────────
+// One row per trade: naira due, deposited, converted (by fill), refunded and still unfilled, and
+// each fill's steps against what its route needs. GET /api/v1/trade-tracker?state=…&q=…
+const STEP_EVENT = {
+  "otc.desk_funded": "A1", "otc.desk_purchase": "A2", "otc.desk_maker_fee": "A2B", "otc.stablecoin_conversion": "A3", "otc.bridge_offramp": "A3C", "otc.bridge_payout": "A4A5",
+  "otc.lp_funded": "B1", "otc.lp_confirmed": "B2D", "otc.ifx_received": "B2VR", "otc.ifx_payout": "B2VP", "otc.mercury_received": "B2IR", "otc.mercury_payout": "B2IP",
+  "otc.margin_remitted": "C4", "otc.payout_returned": "R1", "otc.payout_resent": "R2",
+};
+// What a fill needs after its C3, by route (optional steps: A2B maker fee, A3C off-ramp, R1 / R2)
+const FILL_PATH = { A: ["A1", "A2", "A3", "A4A5", "C4"], "B-DIRECT": ["B1", "B2D", "C4"], "B-VIA": ["B1", "B2VR", "B2VP", "C4"], "B-INC": ["B1", "B2IR", "B2IP", "C4"] };
+const TRACKER_STATES = ["awaiting_deposit", "awaiting_conversion", "partially_filled", "in_progress", "complete", "refunded"];
+export function tradeTracker(query = {}) {
+  const js = S().journals.filter((j) => j.payload?.trade_id && inThisLedger(j) && j.status !== "rejected" && j.product !== "PRO");
+  const byTrade = new Map();
+  for (const j of js.slice().reverse()) {
+    const id = String(j.payload.trade_id);
+    byTrade.set(id, [...(byTrade.get(id) || []), j]);
+  }
+  const live = (j) => LEDGER_STATUSES.includes(j.status) || j.status === "recorded";
+  const brief = (j) => ({ id: j.id, step: j.step, event_type: j.event_type, status: j.status, failure_stage: j.failure_stage || null, document_no: j.document_no, value_date: j.value_date, amount_ngn: ngn(j.payload?.amount_ngn) || null });
+  const rows = [];
+  for (const [tradeId, all] of byTrade) {
+    const ok = all.filter(live);
+    const of = (type) => ok.filter((j) => j.event_type === type);
+    const lock = of("otc.rate_agreed")[0] || null;
+    const deposits = of(EV.C2), prefunding = of(EV.P2), c3s = of(EV.C3), refunds = of("otc.client_refund");
+    const first = lock || deposits[0] || prefunding[0] || c3s[0] || all[0];
+    const p = { ...(first.payload || {}), ...(lock?.payload || {}) };
+    const due = lock ? r2(ngn(lock.payload.principal_ngn) + ngn(lock.payload.fee_ngn)) : null;
+    const deposited = r2(deposits.reduce((t, j) => t + ngn(j.payload?.amount_ngn), 0));
+    const refunded = r2(refunds.reduce((t, j) => t + ngn(j.payload?.amount_ngn) + ngn(j.payload?.cancellation_fee_ngn), 0));
+    const unfilled = deposits.length ? openIn(lotBookFor(deposits.map((j) => j.id)), "21010", true) : 0;
+    const prefunded = prefunding.length > 0 || c3s.some((j) => isTrue(j.payload?.prefunded));
+    const fills = c3s
+      .map((c3) => {
+        const fill = fillOf(c3);
+        const cp = c3.payload || {};
+        const route = String(cp.route || "");
+        const steps = all.filter((j) => STEP_EVENT[j.event_type] && fillOf(j) === fill).map((j) => ({ ...brief(j), code: STEP_EVENT[j.event_type] }));
+        const need = (FILL_PATH[route] || ["C4"]).filter((c) => !(prefunded && (c === "A1" || c === "B1")));
+        const done = (c) => steps.some((x) => x.code === c && x.status === "posted");
+        const path = need.map((code) => {
+          const s = steps.filter((x) => x.code === code);
+          const best = s.find((x) => x.status === "posted") || s.find((x) => live(x)) || s[0] || null;
+          return { code, status: best?.status || "missing", id: best?.id || null, document_no: best?.document_no || null, failure_stage: best?.failure_stage || null };
+        });
+        const extras = steps.filter((x) => !need.includes(x.code));
+        const e = c3Economics(cp);
+        return {
+          fill,
+          c3: brief(c3),
+          route,
+          rail: cp.rail || null,
+          ngn: r2(ngn(cp.principal_ngn) + ngn(cp.fee_ngn)),
+          usd_owed: e.usdOwed,
+          actual_rate: Number(cp.actual_rate) || null,
+          path,
+          extras,
+          next: c3.status !== "posted" ? "C3" : path.find((x) => x.status !== "posted")?.code || null,
+          complete: c3.status === "posted" && need.every(done),
+        };
+      })
+      .sort((a, b) => a.fill - b.fill);
+    const converted = r2(fills.reduce((t, f) => t + f.ngn, 0));
+    const issues = all.filter((j) => j.status === "failed").map(brief);
+    const state = !deposits.length && !prefunding.length && !c3s.length
+      ? "awaiting_deposit"
+      : !c3s.length
+        ? refunded > 0.005 && unfilled <= 0.005 ? "refunded" : "awaiting_conversion"
+        : unfilled > 0.005
+          ? "partially_filled"
+          : fills.every((f) => f.complete)
+            ? "complete"
+            : "in_progress";
+    rows.push({
+      trade_id: tradeId,
+      client_id: p.client_id || null,
+      client_name: p.client_name || null,
+      route: p.route || fills[0]?.route || null,
+      corridor: p.corridor || null,
+      value_date: first.value_date,
+      last_activity: all[all.length - 1].value_date,
+      prefunded,
+      state,
+      due,
+      fee_locked: !!lock && hasValue(lock.payload.fee_ngn),
+      deposited,
+      converted,
+      refunded,
+      unfilled,
+      filled_pct: deposited > 0 ? Math.min(100, r2((converted / deposited) * 100)) : null,
+      fills,
+      trade_steps: all.filter((j) => !STEP_EVENT[j.event_type] && j.event_type !== EV.C3).map(brief),
+      issues,
+    });
+  }
+  const q = String(query.q || "").trim().toLowerCase();
+  const filtered = rows
+    .filter((r) => !query.state || query.state === "all" || (query.state === "open" ? r.state !== "complete" && r.state !== "refunded" : r.state === query.state))
+    .filter((r) => !q || [r.trade_id, r.client_id, r.client_name, ...r.fills.map((f) => f.c3.document_no)].some((v) => String(v || "").toLowerCase().includes(q)))
+    .reverse();
+  const counts = Object.fromEntries(TRACKER_STATES.map((s) => [s, rows.filter((r) => r.state === s).length]));
+  return { as_of: now().slice(0, 10), counts, total: rows.length, rows: filtered };
 }
 
 /**
@@ -420,7 +599,9 @@ function resolveFunding(event, excludeId) {
 
   if (!ids.length) {
     if (p.trade_id) {
-      const found = live.filter((j) => spec.targets.includes(j.event_type) && j.payload?.trade_id === p.trade_id);
+      let found = live.filter((j) => spec.targets.includes(j.event_type) && j.payload?.trade_id === p.trade_id);
+      // A trade filled in parts has a C3 per fill: take the fill resolveFill picked
+      if (found.length > 1 && found.every((j) => j.event_type === EV.C3)) found = found.filter((j) => fillOf(j) === (Number(p.fill_seq) || 1));
       // Matched only when it's unambiguous: one live C2 / P2 / C3 carries this trade ID
       // A C3 takes all of a trade's deposits (a short deposit and its top-ups)
       if (found.length > 1 && !(spec.multi && found.every((j) => j.event_type === EV.C2))) {
@@ -471,25 +652,35 @@ function resolveFunding(event, excludeId) {
   else if (p.trade_id && targets.length === 1 && tradeIds[0] && tradeIds[0] !== p.trade_id && !(event.event_type === EV.C3 && p.parent_trade_id === tradeIds[0]))
     errors.push(`trade_id ${p.trade_id} doesn't match ${targets[0].id} (${tradeIds[0]})`);
 
+  // A C3 on one rate-locked trade converts at the lock's client rate (every fill): left out, it is
+  // taken from the C1; a different rate is refused
+  if (event.event_type === EV.C3 && !errors.length && tradeIds.length === 1) {
+    const lockRate = Number(tradeDeposits(tradeIds[0], excludeId)?.lock?.payload?.client_rate) || 0;
+    if (lockRate) {
+      if (!hasValue(p.client_rate)) p.client_rate = lockRate;
+      else if (Math.abs(Number(p.client_rate) - lockRate) > 1e-9) errors.push(`client_rate ${p.client_rate} doesn't match the rate lock (C1) for ${tradeIds[0]}: ${lockRate}. Leave it out to take the lock's`);
+    }
+  }
+
   // A later fill: a C3 on deposits an earlier C3 has already part-converted (a partial fill
-  // completed later). It can't reuse the trade's Document Nos. (C3, A1, B1, C4, payouts), and a
-  // letter suffix would clash with step codes (A2B, A3B) or pass BC's 20 characters (A4A5), so
-  // the fill gets a trade ID of its own: the next serial, with parent_trade_id pointing back
-  // and fill_seq counting the fills. Its A1 / B1 / C4 and payouts then match on that ID.
+  // completed later). It keeps the trade ID; fill_seq numbers it, and the number replaces the
+  // hyphen in its Document No. (TRD-261214-00012C3) and in its later steps' (see resolveFill)
   if (event.event_type === EV.C3 && !errors.length) {
     const earlier = live.filter((j) => j.event_type === EV.C3 && (j.funding?.sources || []).some((s) => sources.includes(s)) && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
+    delete p.parent_trade_id; // an earlier version gave a later fill its own trade ID
     if (earlier.length) {
       const first = earlier[earlier.length - 1]; // journals are newest first
-      const parentId = first.payload?.parent_trade_id || first.payload?.trade_id || null;
-      const taken = new Set([parentId, ...earlier.map((j) => j.payload?.trade_id)].filter(Boolean));
-      if (!p.trade_id || taken.has(p.trade_id)) p.trade_id = assigned = nextTradeId(event.value_date);
-      if (parentId) p.parent_trade_id = parentId;
-      p.fill_seq = earlier.length + 1;
-      warnings.push(`Fill ${p.fill_seq} of trade ${parentId || first.id}: posts as trade ${p.trade_id}${assigned ? " (new trade ID for this fill)" : ""}`);
-    } else {
-      delete p.parent_trade_id;
-      delete p.fill_seq;
-    }
+      if (first.payload?.trade_id) p.trade_id = first.payload.trade_id;
+      p.fill_seq = Math.max(...earlier.map(fillOf)) + 1;
+      // Every fill keeps fill 1's quoted rate: left out, it is taken from fill 1; a different one is refused
+      const quoted = Number(earlier.find((j) => fillOf(j) === 1)?.payload?.quoted_rate || first.payload?.quoted_rate) || 0;
+      if (quoted) {
+        if (!hasValue(p.quoted_rate)) p.quoted_rate = quoted;
+        else if (Math.abs(Number(p.quoted_rate) - quoted) > 1e-9) errors.push(`quoted_rate ${p.quoted_rate} doesn't match fill 1 of ${p.trade_id} (${quoted}): a later fill keeps fill 1's quoted rate. Leave it out to take it`);
+      }
+      if (p.fill_seq > 9) errors.push(`Trade ${p.trade_id} has 9 fills already: refund the rest (C2R) or start a new trade`);
+      else warnings.push(`Fill ${p.fill_seq} of trade ${p.trade_id}: posts as ${compactTradeId(p.trade_id)}${p.fill_seq}C3, and its later steps carry fill ${p.fill_seq} too`);
+    } else delete p.fill_seq;
   }
 
   // prefunded follows the source (C3, C4); A1 / B1 don't exist on a pre-funded trade (P2 did that)
@@ -504,6 +695,11 @@ function resolveFunding(event, excludeId) {
   // A1 / B1 / C4 take their amounts from the C3 they settle: a value sent must match it
   let derived = null;
   const c3 = targets.length === 1 && targets[0].event_type === EV.C3 ? targets[0] : null;
+  // A step linked to a later fill's C3 carries its fill number (its Document No. follows it)
+  if (c3) {
+    if (fillOf(c3) > 1) p.fill_seq = fillOf(c3);
+    else delete p.fill_seq;
+  }
   if (c3 && FROM_C3[event.event_type]) {
     const cp = c3.payload || {};
     const route = String(cp.route || "");
@@ -539,8 +735,11 @@ function resolveFunding(event, excludeId) {
     if (p.refund_seq > 26) errors.push(`${sources.join(", ")} has 26 refunds already`);
     // KongaPay's payout fee on the refund posts to 50110, which carries ROUTE: take it from the
     // trade's rate lock (C1) when the platform leaves it out
+    // trade's rate lock (C1) when the platform leaves it out; a lock with no route (fills can take
+    // different routes) falls back to the trade's last fill (C3)
     if (!p.route && p.trade_id) {
-      const route = tradeDeposits(p.trade_id, excludeId)?.lock?.payload?.route;
+      const lastFill = live.filter((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id).sort((a, b) => fillOf(b) - fillOf(a))[0];
+      const route = tradeDeposits(p.trade_id, excludeId)?.lock?.payload?.route || lastFill?.payload?.route;
       if (route) p.route = route;
     }
   }
@@ -574,7 +773,7 @@ function resolveFunding(event, excludeId) {
           client_id: lock?.client_id || cp.client_id || null,
           client_name: lock?.client_name || cp.client_name || null,
           sources: ids,
-          ...(lock ? { principal_ngn: ngn(lock.principal_ngn), fee_ngn: ngn(lock.fee_ngn), client_rate: Number(lock.client_rate), usd_owed: lockUsdOwed(lock) } : {}),
+          ...(lock ? { principal_ngn: ngn(lock.principal_ngn), fee_ngn: ngn(lock.fee_ngn), fee_locked: hasValue(lock.fee_ngn), client_rate: Number(lock.client_rate), usd_owed: lockUsdOwed(lock) } : {}),
           amount_ngn: prefundedLot ? null : openIn(lotBook, "21010", true),
           lotBook,
         };
@@ -585,7 +784,14 @@ function resolveFunding(event, excludeId) {
       let split = true;
       if (full) {
         if (Math.abs(sum("principal_ngn") - ngn(p.principal_ngn)) > 0.005) errors.push(`principal_ngn ${fmtNum(ngn(p.principal_ngn))} doesn't match the batch's rate locks: ${list("principal_ngn")} = ${fmtNum(sum("principal_ngn"))}`);
-        if (Math.abs(sum("fee_ngn") - ngn(p.fee_ngn)) > 0.005) errors.push(`fee_ngn ${fmtNum(ngn(p.fee_ngn))} doesn't match the batch's rate locks: ${list("fee_ngn")} = ${fmtNum(sum("fee_ngn"))}`);
+        // Locks without a fee: the C3's fee is split over the trades by principal (rounding on the largest)
+        if (!legs.every((l) => l.fee_locked)) {
+          const fee = ngn(p.fee_ngn), base = sum("principal_ngn");
+          const big = legs.reduce((b, l) => (l.principal_ngn > b.principal_ngn ? l : b), legs[0]);
+          for (const l of legs) l.fee_ngn = base ? r2((fee * l.principal_ngn) / base) : 0;
+          big.fee_ngn = r2(big.fee_ngn + fee - sum("fee_ngn"));
+          if (fee > 0.005) warnings.push(`Customer fee ${fmtNum(fee)} split over the batch by principal: ${list("fee_ngn")}`);
+        } else if (Math.abs(sum("fee_ngn") - ngn(p.fee_ngn)) > 0.005) errors.push(`fee_ngn ${fmtNum(ngn(p.fee_ngn))} doesn't match the batch's rate locks: ${list("fee_ngn")} = ${fmtNum(sum("fee_ngn"))}`);
         if (p.usd_owed === undefined || p.usd_owed === null || p.usd_owed === "") p.usd_owed = sum("usd_owed");
         else if (Math.abs(ngn(p.usd_owed) - sum("usd_owed")) > 0.005) errors.push(`usd_owed ${fmtNum(ngn(p.usd_owed))} doesn't match the batch's rate locks (each client rounded down): ${list("usd_owed")} = ${fmtNum(sum("usd_owed"))}`);
         if (!prefundedLot)
@@ -602,9 +808,22 @@ function resolveFunding(event, excludeId) {
         } else warnings.push(`${unlocked.join(", ")} ${unlocked.length > 1 ? "have" : "has"} no rate lock: client money is split by client, revenue isn't`);
       }
       if (split) {
-        p.legs = legs.map(({ lotBook, ...l }) => l);
+        p.legs = legs.map(({ lotBook, fee_locked, ...l }) => l);
         lotBooks = Object.fromEntries(legs.map((l) => [l.key, l.lotBook]));
       }
+    }
+  }
+
+  // A lock settling later than T+2 is an FX forward: the C3 splits the market move since the
+  // lock out of the spread, to 79050 (set by the server; recomputed on every staging)
+  if (event.event_type === EV.C3) {
+    delete p.forward;
+    if (!errors.length) {
+      const deals = Array.isArray(p.legs) && p.legs.length > 1
+        ? p.legs.filter((l) => l.trade_id && l.principal_ngn != null).map((l) => [l.trade_id, ngn(l.principal_ngn), l.client_id])
+        : p.trade_id ? [[p.trade_id, ngn(p.principal_ngn), p.client_id]] : [];
+      const fwd = deals.map(([t, principal, client]) => forwardMove(t, principal, event.value_date, warnings, client)).filter(Boolean);
+      if (fwd.length) p.forward = fwd;
     }
   }
 
@@ -660,6 +879,14 @@ export function fundingSources(eventType) {
           ? (open["11010"]?.ngn || 0) > 0.005
           : (open["13013"]?.ngn || 0) > 0.005 && !(prefunded && eventType !== "otc.margin_remitted");
     if (!usable) continue;
+    // A C3 is one fill: A1 / A-route steps only for a route A fill, B1 / B-route steps only for a
+    // route B one, and a fill that already has this step isn't offered again
+    if (t.event_type === EV.C3) {
+      const r = String(t.payload?.route || "");
+      if (ROUTE_A_STEPS.has(eventType) && r !== "A") continue;
+      if (ROUTE_B_STEPS.has(eventType) && !r.startsWith("B")) continue;
+      if (live.some((j) => j.event_type === eventType && (j.funding?.links || []).includes(t.id))) continue;
+    }
     const p = t.payload || {};
     const lock = lockOf(p.trade_id)?.payload;
     rows.push({
@@ -679,6 +906,24 @@ export function fundingSources(eventType) {
       open,
       lock: lock ? { principal_ngn: lock.principal_ngn, fee_ngn: lock.fee_ngn, client_rate: lock.client_rate, quoted_rate: lock.quoted_rate } : null,
       linked,
+      // A deposit or pre-funding: what its fills (C3s) have converted so far, so the next fill can
+      // start from what's left of the lock
+      ...([EV.C2, EV.P2].includes(t.event_type)
+        ? (() => {
+            const c3s = live.filter((j) => j.event_type === EV.C3 && (j.funding?.sources || []).includes(t.id));
+            const sum = (k) => r2(c3s.reduce((a, j) => a + ngn(j.payload?.[k]), 0));
+            const fill1 = c3s.find((j) => fillOf(j) === 1) || c3s[c3s.length - 1];
+            return { converted: { fills: c3s.length, principal_ngn: sum("principal_ngn"), fee_ngn: sum("fee_ngn"), quoted_rate: Number(fill1?.payload?.quoted_rate) || null } };
+          })()
+        : {}),
+      // A C3 (one fill): its fill number and what this step takes from it (A1 / B1 NGN paid, C4 margin)
+      ...(t.event_type === EV.C3
+        ? (() => {
+            const e = c3Economics(p);
+            const d = FROM_C3[eventType]?.(p, e);
+            return { fill: fillOf(t), step_amount_ngn: d ? r2(ngn(d.amount_ngn)) : null };
+          })()
+        : {}),
     });
   }
   return rows;
@@ -743,6 +988,7 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const started = assignTradeId(event);
   const client = resolveClient(event, source);
   event.payload = client.payload;
+  resolveFill(event, excludeId);
   if (PAYOUTS.has(event.event_type)) resolvePayout(event, excludeId);
   const deposit = event.event_type === EV.C2 ? resolveDeposit(event, excludeId) : event.event_type === EV.P2 ? resolvePrefunding(event) : { errors: [], warnings: [] };
   if (deposit.payload) event.payload = deposit.payload;
@@ -767,9 +1013,11 @@ const refOf = (j) => j.reference ?? j.external_id;
 // would reuse a Document No., and posting checks BC by Document No. before sending, so the second
 // would be taken as already posted. Refuse it at staging instead.
 function checkTradeDocument(built, selfId) {
-  if (!built.tradeDocument || built.errors.length) return;
+  const chosen = built.rule?.code === "manual.journal" && built.chosenDocumentNo; // a manual journal sent with its own document_no
+  if ((!built.tradeDocument && !chosen) || built.errors.length) return;
   const other = S().journals.find((j) => j.id !== selfId && j.document_no === built.documentNo && j.status !== "rejected" && !(j.status === "failed" && j.failure_stage === "validation"));
-  if (other)
+  if (other && chosen) built.errors.push(`Document No. ${built.documentNo} is already used by ${other.id} (${other.step}, ${refOf(other)}): choose another document_no`);
+  else if (other)
     built.errors.push(
       `Document No. ${built.documentNo} is already used by ${other.id} (${other.step}, ${refOf(other)}): this trade already has step ${built.documentNo.split("-").pop()}. Correct or reject that journal, or check the trade_id.`,
     );
@@ -1677,7 +1925,33 @@ export function revaluationLines(asOf) {
       lines.push({ company: c.id, lcy: c.lcy, account_no: m.account_no, currency: m.currency, balance_fcy: fcy, balance_lcy: lcy, closing_rate: r2(rate / on.rates[c.lcy] * 1e6) / 1e6, amount_lcy: amount, dims: m.dims });
     }
   }
+  // Open rate locks settling later than T+2 (FX forwards): MTM to 11910 / 79050
+  for (const f of openForwards(asOf)) {
+    if (Math.abs(f.usd) <= FX_TOLERANCE) continue;
+    lines.push({ kind: "forward", company: "STABYL-PAY", lcy: "USD", account_no: "11910", trade_id: f.trade_id, currency: "NGN", balance_fcy: f.open_ngn, closing_rate: f.rate, lock_rate: f.lock_rate, locked_on: f.locked_on, amount_lcy: f.usd, dims: { PRODUCT: "OTC", ...(f.corridor ? { CORRIDOR: f.corridor } : {}), ...(f.client_id ? { CUSTOMER: f.client_id } : {}) } });
+  }
   return { as_of: asOf, rate_date: on.rate_date, exact: on.exact, lines };
+}
+
+// Rate locks open at as_of that settle later than T+2, with the naira not yet converted (C3) and
+// its mark-to-market since the lock day
+export function openForwards(asOf) {
+  const js = S().journals;
+  const c3s = js.filter((j) => j.event_type === EV.C3 && LEDGER_STATUSES.includes(j.status) && j.value_date <= asOf);
+  const converted = (t) =>
+    r2(c3s.reduce((s, j) => {
+      const legs = Array.isArray(j.payload?.legs) && j.payload.legs.length > 1 ? j.payload.legs : null;
+      if (legs) return s + legs.filter((l) => l.trade_id === t).reduce((x, l) => x + ngn(l.principal_ngn), 0);
+      return s + (j.payload?.trade_id === t ? ngn(j.payload.principal_ngn) : 0);
+    }, 0));
+  const out = [];
+  for (const lock of js.filter((j) => j.event_type === "otc.rate_agreed" && j.status === "recorded" && j.value_date <= asOf && lockDays(j) > 2)) {
+    const open = r2(ngn(lock.payload.principal_ngn) - converted(lock.payload.trade_id));
+    if (open <= 0.005) continue;
+    const f = forwardValue(lock, open, asOf);
+    if (f) out.push({ ...f, open_ngn: open, client_id: lock.payload.client_id || null, corridor: lock.payload.corridor || null });
+  }
+  return out;
 }
 
 const nextDay = (d) => new Date(Date.parse(`${d}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
@@ -1811,6 +2085,8 @@ export function lockedQuotes(asOf = now().slice(0, 10)) {
         usd_owed: Math.floor((num(p.principal_ngn) / num(p.client_rate)) * 100) / 100,
         days_open: Math.max(0, Math.round((Date.parse(asOf) - Date.parse(j.value_date)) / 86400000)),
         regular_way: lockDays <= 2,
+        // An FX forward's mark-to-market since the lock day (USD; booked at month-end to 11910 / 79050)
+        mtm_usd: lockDays > 2 ? forwardValue(j, num(p.principal_ngn), asOf)?.usd ?? null : null,
         overdue: settle < asOf,
       };
     });

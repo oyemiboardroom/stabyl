@@ -55,6 +55,11 @@ const kongapayFeeOn = (ctx) => kongapayPayoutFee(ctx.valueDate, chargesOf(ctx).k
 // rate) is realised FX, posted to 79010. A line that adds to the balance just posts at its value.
 const SP = "STABYL-PAY";
 // opts.fxDims: dimensions for the 79010 line (a document whose common dimensions don't carry CORRIDOR)
+// Narration figures: amounts with thousands separators, rates as they are (up to 4 decimals)
+const fmtAmt = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const fmtRate = (n) => String(Math.round(Number(n) * 10000) / 10000);
+// The rate a relief or receivable line was carried at: currency ÷ its LCY (2 decimals: LCY is in cents)
+const rateOf = (amount, lcy) => (lcy ? String(Math.round((amount / lcy) * 100) / 100) : "?");
 const relieve = (ctx, account, side, amountNgn, rate, dims = {}, description = "", { fxDims = {}, ...opts } = {}) => {
   const amt = r2(amountNgn);
   const valueRate = rate || ctx.rate("NGN");
@@ -68,7 +73,8 @@ const relieve = (ctx, account, side, amountNgn, rate, dims = {}, description = "
   const bookLcy = amt >= open - 0.005 ? r2(openLcy + Math.max(0, amt - open) / valueRate) : r2((amt * openLcy) / open);
   const lines = [L(account, side, "NGN", amt, dims, description, { ...opts, lcy: bookLcy, rate_source: "book rate" })];
   const diff = r2(valueLcy - bookLcy);
-  if (diff) lines.push(L("79010", diff > 0 ? side : side === "D" ? "C" : "D", "USD", Math.abs(diff), fxDims, `Realised FX: ${rate ? "deal" : "daily"} rate vs book rate on ${account}`));
+  // NGN amount at today's (deal or daily) rate vs the rate it was booked at
+  if (diff) lines.push(L("79010", diff > 0 ? side : side === "D" ? "C" : "D", "USD", Math.abs(diff), fxDims, `Realised FX on ${account}: NGN ${fmtAmt(amt)} @ ${fmtRate(valueRate)} (${rate ? "deal" : "daily"}) vs @ ${rateOf(amt, bookLcy)} (book)`));
   return lines;
 };
 
@@ -255,7 +261,7 @@ const settleReceivable = (ctx, account, currency, amount, valueLcy, dims = {}, d
   const creditLcy = bookLcy ?? r2(amt / ctx.rate(currency));
   const lines = [L(account, "C", currency, amt, dims, description, bookLcy != null ? { lcy: bookLcy, rate_source: "book rate" } : {})];
   const diff = r2(valueLcy - creditLcy);
-  if (diff) lines.push(L("79010", diff > 0 ? "C" : "D", "USD", Math.abs(diff), {}, fxLabel));
+  if (diff) lines.push(L("79010", diff > 0 ? "C" : "D", "USD", Math.abs(diff), {}, `${fxLabel}: ${currency} ${fmtAmt(amt)} @ ${rateOf(amt, valueLcy)} vs @ ${rateOf(amt, creditLcy)} (book)`));
   return lines;
 };
 // Carrying value (LCY) of `amount` of a receivable, from its open balance in the ledger (average
@@ -313,10 +319,10 @@ export const RULES = [
     product: "OTC",
     memoOnly: true,
     title: "Rate agreed (Blotter confirmation, memo only)",
-    description: "The rate is locked and the Blotter confirmation and invoice are issued. No G/L entry in either company: a locked rate is a commitment. It is recorded so open locked quotes can be reported at month-end (D3); a lock that settles later than T+2 is not regular-way and may be an FX forward.",
+    description: "The rate is locked and the Blotter confirmation and invoice are issued. No G/L entry in either company: a locked rate is a commitment. It is recorded so open locked quotes can be reported at month-end (D3); a lock that settles later than T+2 is not regular-way and may be an FX forward. The lock fixes the principal, customer fee and client rate: what the client deposits (C2). No route or quoted rate here: a trade can be filled in parts, on different routes, so each fill's C3 carries the route it takes and the quote it got. A refund (C2R) with no route takes the last fill's.",
     entities: [],
     required: ["principal_ngn", "client_rate"],
-    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 15000000, fee_ngn: 7500, client_rate: 1448, quoted_rate: 1429, expected_settlement_date: "2026-12-11", route: "B-DIRECT", corridor: "NGN-USD" },
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 15000000, fee_ngn: 7500, client_rate: 1448, expected_settlement_date: "2026-12-11", corridor: "NGN-USD" },
     build(p, ctx) {
       const principal = num(p.principal_ngn);
       const usdOwed = Math.floor((principal / num(p.client_rate)) * 100) / 100;
@@ -384,7 +390,7 @@ export const RULES = [
     step: "C3",
     product: "OTC",
     title: "Conversion executed (revenue)",
-    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010. A partial fill completed later: send another C3 on the same trade; it converts naira still open on 21010 and gets a trade ID of its own (parent_trade_id = the original), so its A1 / B1 / C4 and payouts post under that ID.",
+    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. A trade whose rate lock (C1) settles later than T+2 is an FX forward: the market move between the closing rate on the lock day and on the C3 day (principal / rate today − principal / rate then, in USD) is moved out of the expected spread (40110) to 79050 FX Forward Gain or Loss; month-end revaluation marks the locks still open (11910 / 79050, reversed on the 1st). Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010. A partial fill completed later: send another C3 on the same trade; it converts naira still open on 21010 under the same trade ID as fill 2, 3… (fill_seq, set by the server). The fill number replaces the hyphen in its Document No. and in those of its later steps (C4, A1–A4A5, B1–B2IP, R1, R2): TRD-261214-0001-C3, then TRD-261214-00012C3.",
     entities: ["STABYL-PAY"],
     required: ["principal_ngn", "client_rate", "quoted_rate", "actual_rate"],
     sample: {
@@ -407,16 +413,18 @@ export const RULES = [
       const fx = { NGN: num(p.actual_rate) };
       const prefunded = p.prefunded === true || p.prefunded === "true";
       // Revenue and USD owed for one trade (or the whole C3), with its dimensions and narration suffix
+      // Each revenue line shows its formula (NGN figures are converted at the deal rate, @ actual)
+      const ar = fmtRate(p.actual_rate), qr = fmtRate(p.quoted_rate);
       const revenue = (e, dims = {}, tag = "") => [
         e.variance >= 0
-          ? L("40190", "D", "NGN", e.variance, dims, `Execution variance (unfavourable)${tag}`, { fx })
-          : L("40190", "C", "NGN", -e.variance, dims, `Execution variance (favourable)${tag}`, { fx }),
+          ? L("40190", "D", "NGN", e.variance, dims, `Execution variance${tag}: USD ${fmtAmt(e.usdOwed)} × (${ar} − ${qr}) @ ${ar}`, { fx })
+          : L("40190", "C", "NGN", -e.variance, dims, `Execution variance (favourable)${tag}: USD ${fmtAmt(e.usdOwed)} × (${qr} − ${ar}) @ ${ar}`, { fx }),
         L("21020", "C", "USD", e.usdOwed, dims, `USD owed to beneficiary${tag}`),
-        L("40120", "C", "NGN", e.fee, dims, `Customer fee${tag}`, { fx }),
+        L("40120", "C", "NGN", e.fee, dims, `Customer fee${tag}: NGN ${fmtAmt(e.fee)} @ ${ar}`, { fx }),
         // Quoted rate above the client rate: the trade is priced at a loss, so the spread is a debit
         e.spread >= 0
-          ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}`, { fx })
-          : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative: quoted above client rate)${tag}`, { fx }),
+          ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}: NGN ${fmtAmt(e.principal)} − USD ${fmtAmt(e.usdOwed)} × ${qr} @ ${ar}`, { fx })
+          : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative)${tag}: USD ${fmtAmt(e.usdOwed)} × ${qr} − NGN ${fmtAmt(e.principal)} @ ${ar}`, { fx }),
       ];
       const clientFunds = (amount, c, dims = {}, tag = "") =>
         prefunded
@@ -427,8 +435,8 @@ export const RULES = [
       // split only the client funds; their revenue stays at batch level.
       const legs = Array.isArray(p.legs) && p.legs.length > 1 ? p.legs : null;
       // A later fill of a partial fill (parent_trade_id and fill_seq, set by the server)
-      const fill = Number(p.fill_seq) > 1 && p.parent_trade_id ? { of: p.parent_trade_id, n: Number(p.fill_seq) } : null;
-      const fillTag = fill ? ` – fill ${fill.n} of ${fill.of}` : "";
+      const fill = Number(p.fill_seq) > 1 ? { of: p.trade_id, n: Number(p.fill_seq) } : null;
+      const fillTag = fill ? ` – fill ${fill.n}` : "";
       const fullLegs = legs && legs.every((l) => l.principal_ngn != null && l.principal_ngn !== "");
       const legTag = (l) => ` – ${l.trade_id || l.key}${p.trade_id ? ` (batch ${p.trade_id})` : ""}`;
       const legEcon = (l) => c3Economics({ principal_ngn: l.principal_ngn, fee_ngn: l.fee_ngn, client_rate: l.client_rate, usd_owed: l.usd_owed, quoted_rate: p.quoted_rate, actual_rate: p.actual_rate });
@@ -437,9 +445,23 @@ export const RULES = [
             ...legs.flatMap((l) =>
               clientFunds(fullLegs ? r2(num(l.principal_ngn) + num(l.fee_ngn)) : r2(num(l.amount_ngn)), { ...ctx, book: ctx.lotBook(l.key) }, l.client_id ? { CUSTOMER: l.client_id } : {}, legTag(l)),
             ),
-            ...(fullLegs ? legs.flatMap((l) => revenue(legEcon(l), l.client_id ? { CUSTOMER: l.client_id } : {}, legTag(l))) : revenue({ usdOwed, spread, variance, fee })),
+            // Revenue tags carry the client's trade only (the batch is the Document No.), to keep the formula within BC's 100 characters
+            ...(fullLegs ? legs.flatMap((l) => revenue(legEcon(l), l.client_id ? { CUSTOMER: l.client_id } : {}, ` – ${l.trade_id || l.key}`)) : revenue({ principal, usdOwed, spread, variance, fee })),
           ]
-        : [...clientFunds(principal + fee, ctx, {}, fillTag), ...revenue({ usdOwed, spread, variance, fee }, {}, fillTag)];
+        : [...clientFunds(principal + fee, ctx, {}, fillTag), ...revenue({ principal, usdOwed, spread, variance, fee }, {}, fillTag)];
+      // A lock settling later than T+2 is an FX forward (p.forward, set by the server): the market move
+      // between the lock day's closing rate and today's comes out of the spread into 79050
+      const forwards = (Array.isArray(p.forward) ? p.forward : []).filter((f) => Math.abs(r2(num(f.usd))) >= 0.005);
+      for (const f of forwards) {
+        const usd = r2(num(f.usd));
+        const dims = legs && f.client_id ? { CUSTOMER: f.client_id } : {};
+        const tag = legs ? ` – ${f.trade_id}` : fillTag;
+        const move = `NGN ${num(f.principal_ngn).toLocaleString("en-US")} @ ${f.lock_rate} on ${f.locked_on} → ${f.rate}`;
+        lines.push(
+          L("79050", usd < 0 ? "D" : "C", "USD", Math.abs(usd), dims, `FX forward ${usd < 0 ? "loss" : "gain"}: ${move}${tag}`),
+          L("40110", usd < 0 ? "C" : "D", "USD", Math.abs(usd), dims, `Spread restated to the lock day's market${tag}: forward move to 79050`),
+        );
+      }
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.rail, CUSTOMER: p.client_id },
         documents: [{ company: "STABYL-PAY", lines }],
@@ -448,7 +470,7 @@ export const RULES = [
         memo: {
           title: "Trade economics (OTC guide §4)",
           rows: [
-            ...(fill ? [[`Later fill of trade ${fill.of}`, `fill ${fill.n}`, ""]] : []),
+            ...(fill ? [[`Partial fill completed later: fill ${fill.n} of trade ${fill.of}`, `fill ${fill.n}`, ""]] : []),
             ...(prefunded ? [["Pre-funded (P2): 11010 instead of 21010", principal + fee, "NGN"]] : []),
             ["USD owed to beneficiary", usdOwed, "USD"],
             ["NGN paid to LP/Maker", ngnPaid, "NGN"],
@@ -457,6 +479,10 @@ export const RULES = [
             ["Execution variance (40190)", -variance, "NGN"],
             ["Margin before rail costs", margin, "NGN"],
             ["Margin before rail costs (USD)", r2(r2(spread / num(p.actual_rate)) + r2(fee / num(p.actual_rate)) - r2(variance / num(p.actual_rate))), "USD"],
+            ...forwards.flatMap((f) => [
+              [`Not regular-way: ${f.trade_id} locked ${f.locked_on}, settling ${f.expected_settlement_date} (T+${f.days})`, "FX forward", ""],
+              [`FX forward ${num(f.usd) < 0 ? "loss" : "gain"} since the lock (79050, out of 40110): NGN rate ${f.lock_rate} → ${f.rate}`, r2(num(f.usd)), "USD"],
+            ]),
             ...(legs
               ? legs.flatMap((l) => {
                   const who = `${l.trade_id || l.key} · ${l.client_name || l.client_id || "?"}`;
@@ -976,7 +1002,8 @@ export const RULES = [
       // Each relief carries its own 79010 against the daily rate; net them into one line
       const fx = r2([...ic, ...recv].filter((l) => l.account === "79010").reduce((s, l) => s + (l.side === "D" ? 1 : -1) * l.amount, 0));
       const lines = [...ic, ...recv].filter((l) => l.account !== "79010");
-      if (fx) lines.push(L("79010", fx > 0 ? "D" : "C", "USD", Math.abs(fx), {}, "Realised FX on pre-funded receivable"));
+      // Both relieved at the daily rate, so what's left is the gap between their book rates
+      if (fx) lines.push(L("79010", fx > 0 ? "D" : "C", "USD", Math.abs(fx), {}, `Realised FX on pre-funded receivable: NGN ${fmtAmt(amt)}, 13013 @ ${rateOf(amt, ic[0].lcy ?? amt / ctx.rate("NGN"))} vs 11010 @ ${rateOf(amt, recv[0].lcy ?? amt / ctx.rate("NGN"))} (book)`));
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
         documents: [
@@ -1141,7 +1168,12 @@ export const RULES = [
       const spLines = relieved.filter((l) => l.account !== "79010");
       if (fee) spLines.push(L("40120", "C", "NGN", fee, {}, "Cancellation fee retained"));
       if (remit) spLines.push(L("10210", "D", "NGN", fee, { HOLDER: "OWN" }, "Cancellation fee received from Settyl"));
-      if (fx) spLines.push(L("79010", fx > 0 ? "D" : "C", "USD", Math.abs(fx), {}, "Realised FX: daily rate vs book rate on refunded client naira"));
+      if (fx) {
+        // 21010 and 13013 relieved at the daily rate against their own book rates
+        const d = relieved.find((l) => l.account === "21010"), ic = relieved.find((l) => l.account === IC.DUE_FROM.SETTYL);
+        const part = (l) => (l ? `${l.account} NGN ${fmtAmt(l.amount)} @ ${rateOf(l.amount, l.lcy ?? l.amount / ctx.rate("NGN"))}` : "");
+        spLines.push(L("79010", fx > 0 ? "D" : "C", "USD", Math.abs(fx), {}, `Realised FX: ${[part(d), part(ic)].filter(Boolean).join(", ")} (book) vs @ ${fmtRate(ctx.rate("NGN"))} daily`));
+      }
       // KongaPay charges the refund payout; a fee-only C2R (nothing refunded) pays nothing out
       const kp = refund ? kongapayRecharge(p, ctx) : { settyl: [], sp: [], memo: [] };
       if (kp.sp.length && !p.route) throw new Error("route is required for KongaPay's payout fee on the refund (50110 carries ROUTE); send it, link the trade's C1, or send kongapay_fee_ngn: 0");
@@ -2264,9 +2296,9 @@ export const RULES = [
     code: "fx.revaluation",
     step: "FX1",
     product: null,
-    title: "Month-end FX revaluation (unrealised, 79020)",
+    title: "Month-end FX revaluation (unrealised, 79020; FX forwards, 79050)",
     description:
-      "Revalues open foreign-currency balances to the closing rate (IAS 21.23): each line moves the account's LCY only, against 79020 Unrealized FX. Staged from the FX-residual control with an automatic reversal dated the 1st of the next month, so balances return to the rates they were booked at and later settlements realise FX once, in 79010. BC's Exch. Rate Adjustment must stay off for Stabyl accounts (it doesn't reverse, so it would double-count): bc:check fails if Source Currency Revaluation is on or BC has posted EXCHRATADJ entries to them.",
+      "Revalues open foreign-currency balances to the closing rate (IAS 21.23): each line moves the account's LCY only, against 79020 Unrealized FX. Rate locks still open that settle later than T+2 (FX forwards) are marked to market too: Dr/Cr 11910 FX Forward Contracts against 79050. Staged from the FX-residual control with an automatic reversal dated the 1st of the next month, so balances return to the rates they were booked at and later settlements realise FX once, in 79010. BC's Exch. Rate Adjustment must stay off for Stabyl accounts (it doesn't reverse, so it would double-count): bc:check fails if Source Currency Revaluation is on or BC has posted EXCHRATADJ entries to them.",
     entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
     required: ["as_of", "lines"],
     sample: {
@@ -2284,13 +2316,21 @@ export const RULES = [
         const pl = { PRODUCT: dims.PRODUCT || "OTC", ...(dims.CORRIDOR ? { CORRIDOR: dims.CORRIDOR } : {}) };
         const what = `${reversal ? "Reverse revaluation" : "Revalue"} ${l.currency} ${num(l.balance_fcy).toLocaleString("en-US")}${l.closing_rate ? ` @ ${l.closing_rate}` : ""}`;
         const rows = byCompany.get(l.company) || [];
+        if (l.kind === "forward") {
+          // An open rate lock settling later than T+2: its mark-to-market since the lock day
+          const fwd = `${reversal ? "Reverse " : ""}FX forward MTM ${l.trade_id}: NGN ${num(l.balance_fcy).toLocaleString("en-US")} @ ${l.lock_rate} on ${l.locked_on} → ${l.closing_rate}`;
+          rows.push(L("11910", amt > 0 ? "D" : "C", lcy, Math.abs(amt), dims, fwd));
+          rows.push(L("79050", amt > 0 ? "C" : "D", lcy, Math.abs(amt), dims, fwd));
+          byCompany.set(l.company, rows);
+          continue;
+        }
         rows.push(L(l.account_no, amt > 0 ? "D" : "C", lcy, Math.abs(amt), dims, what, { lcy_adjustment: true }));
         rows.push(L("79020", amt > 0 ? "C" : "D", lcy, Math.abs(amt), pl, `Unrealised FX on ${l.account_no}`));
         byCompany.set(l.company, rows);
       }
       if (!byCompany.size) throw new Error("no balances to revalue");
       const documents = [...byCompany].map(([company, lines]) => ({ company, lines }));
-      const total = r2([...byCompany.values()].flat().filter((l) => l.account === "79020").reduce((s, l) => s + l.amount, 0));
+      const total = r2([...byCompany.values()].flat().filter((l) => l.account === "79020" || l.account === "79050").reduce((s, l) => s + l.amount, 0));
       return {
         common: {},
         documents,
@@ -2304,7 +2344,7 @@ export const RULES = [
     step: "MJ",
     product: null,
     title: "Manual journal",
-    description: "A finance-keyed journal (accruals, allocations, corrections). Same validation as platform events and always needs a checker's approval.",
+    description: "A finance-keyed journal (accruals, allocations, corrections). Same validation as platform events and always needs a checker's approval. document_no (optional, up to 20 characters) posts it under a chosen Document No., such as a correction filed with its trade (TRD-261210-0002-FWD); it must not be in use.",
     entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
     required: ["company", "lines"],
     sample: {
@@ -2332,6 +2372,8 @@ export const RULES = [
         common: p.product ? { PRODUCT: p.product } : {},
         documents: [{ company: p.company, lines }],
         product: p.product || "OTC",
+        // Optional: post under a chosen Document No. (e.g. a correction filed with its trade, TRD-…-FWD)
+        ...(p.document_no ? { documentNo: String(p.document_no).trim() } : {}),
         headline: {
           amount: lines.filter((l) => l.side === "D").reduce((s, l) => s + l.amount, 0),
           currency: lines[0]?.currency || "USD",
@@ -2350,7 +2392,8 @@ for (const r of RULES) {
   r.build = (p, ctx) => {
     const out = build(p, ctx);
     const step = typeof r.tradeStep === "function" ? r.tradeStep(p) : r.tradeStep;
-    return p.trade_id ? { ...out, trade: { id: String(p.trade_id), step } } : out;
+    // fill_seq (set by the server on a later fill's steps) numbers the fill in the Document No.
+    return p.trade_id ? { ...out, trade: { id: String(p.trade_id), step, fill: Number(p.fill_seq) || 1 } } : out;
   };
 }
 

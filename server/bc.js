@@ -110,6 +110,18 @@ const entryRange = (company, documentNo, rows) => {
   return { company, document_no: documentNo, gl_entry_from: Math.min(...nos), gl_entry_to: Math.max(...nos) };
 };
 
+// Do BC's G/L entries for a Document No. match this document? Posting date, and net LCY per account
+export function sameDocument(journal, doc, entries) {
+  const net = new Map();
+  const add = (acct, v) => net.set(acct, Math.round(((net.get(acct) || 0) + v) * 100) / 100);
+  for (const l of doc.lines) add(String(l.account_no), (Number(l.debit) || 0) - (Number(l.credit) || 0));
+  for (const e of entries) {
+    if (String(e.postingDate).slice(0, 10) !== String(journal.value_date)) return false;
+    add(String(e.accountNumber), -((Number(e.debitAmount) || 0) - (Number(e.creditAmount) || 0)));
+  }
+  return [...net.values()].every((v) => Math.abs(v) < 0.015);
+}
+
 /**
  * Post a journal to a real Business Central environment.
  * Returns { ok, status, body, entries, request }. Throws BcError only for set-up problems
@@ -121,6 +133,27 @@ export async function livePost(journal, settings) {
   // Idempotency: if BC already holds G/L entries for these document numbers (e.g. an earlier
   // attempt timed out after BC committed), don't post again.
   const existing = await Promise.all(journal.documents.map((d) => glEntriesFor(companyIds[d.company], d.document_no)));
+  // Entries under the same Document No. count as this document only when they are this document:
+  // same posting date and the same debits and credits per account. Anything else is another
+  // document that reused the number (e.g. a trade ID handed out again after the console was
+  // cleared): refuse, rather than take its entries as ours and send nothing.
+  const clashes = journal.documents.map((d, i) => (existing[i].length && !sameDocument(journal, d, existing[i]) ? { d, e: existing[i] } : null)).filter(Boolean);
+  if (clashes.length)
+    return {
+      ok: false,
+      status: 409,
+      body: {
+        error: {
+          code: "Stabyl_DocumentNoInUse",
+          message: clashes
+            .map(({ d, e }) => `${d.company} already holds a different document ${d.document_no} (G/L ${e[0].entryNumber}–${e.at(-1).entryNumber}, posted ${e[0].postingDate})`)
+            .concat("Nothing was sent. Give the trade an unused trade ID (or reverse the old document in BC), then stage it again.")
+            .join(". "),
+        },
+      },
+      entries: [],
+      request: null,
+    };
   const todo = journal.documents.filter((_, i) => !existing[i].length);
   if (!todo.length) {
     const entries = journal.documents.map((d, i) => entryRange(d.company, d.document_no, existing[i]));

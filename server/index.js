@@ -97,6 +97,7 @@ route("GET", "/api/v1/rules/:code", ({ params }) => svc.rulesCatalog().find((r) 
 
 // ── events (the staging API the Stabyl platform calls) ──
 route("GET", "/api/v1/trades", ({ query }) => svc.trades(query.event_type, query.value_date));
+route("GET", "/api/v1/trade-tracker", ({ query }) => svc.tradeTracker(query));
 route("GET", "/api/v1/funding-sources", ({ query }) => svc.fundingSources(query.event_type));
 route("GET", "/api/v1/fx/revaluation", ({ query }) => svc.revaluationLines(query.as_of));
 route("POST", "/api/v1/fx/revaluation", ({ body, actor, res }) => {

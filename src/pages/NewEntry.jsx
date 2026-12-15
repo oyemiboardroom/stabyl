@@ -37,9 +37,9 @@ const today = () => {
 const LINKED = {
   "otc.conversion_executed": { multi: true, label: "C2 / P2", hint: "the client deposit(s) or pre-funding this trade converts; pick several for a batch" },
   // fromC3: fields the server takes from the linked C3 (service.js FROM_C3); shown, not typed
-  "otc.desk_funded": { label: "C3", hint: "the conversion whose naira funds the desk", fromC3: ["amount_ngn", "rate", "route", "corridor"], formula: "amount = the C3's NGN paid (USD owed × actual rate), at the actual rate" },
-  "otc.lp_funded": { label: "C3", hint: "the conversion whose naira pays the LP", fromC3: ["amount_ngn", "rate", "route", "corridor", "lp_code"], formula: "amount = the C3's NGN paid (USD owed × actual rate), at the actual rate; lp_code = the C3's rail" },
-  "otc.margin_remitted": { label: "C3", hint: "the conversion whose margin is remitted", fromC3: ["amount_ngn", "corridor"], formula: "amount = the C3's margin (principal + fee − NGN paid)" },
+  "otc.desk_funded": { label: "C3", amountLabel: "NGN paid", hint: "the conversion whose naira funds the desk", fromC3: ["amount_ngn", "rate", "route", "corridor"], formula: "amount = the C3's NGN paid (USD owed × actual rate), at the actual rate" },
+  "otc.lp_funded": { label: "C3", amountLabel: "NGN paid", hint: "the conversion whose naira pays the LP", fromC3: ["amount_ngn", "rate", "route", "corridor", "lp_code"], formula: "amount = the C3's NGN paid (USD owed × actual rate), at the actual rate; lp_code = the C3's rail" },
+  "otc.margin_remitted": { label: "C3", amountLabel: "margin", hint: "the conversion whose margin is remitted", fromC3: ["amount_ngn", "corridor"], formula: "amount = the C3's margin (principal + fee − NGN paid)" },
   "otc.prefunded_client_paid": { label: "P2", hint: "the pre-funding this client payment settles" },
   "otc.client_refund": { label: "C2", hint: "the client deposit whose open naira is refunded" },
 };
@@ -114,6 +114,8 @@ export default function NewEntry() {
     // inherits its link's, and other per-trade steps pick an existing trade
     const sample = { ...rule.sample };
     for (const k of LINKED[rule.code]?.fromC3 || []) delete sample[k];
+    // Dates start at today, never the sample's fixed date (e.g. C1's expected_settlement_date)
+    if ("expected_settlement_date" in sample) sample.expected_settlement_date = today();
     if (rule.trade_step) {
       if (LINKED[rule.code]) delete sample.trade_id;
       else sample.trade_id = "";
@@ -183,6 +185,12 @@ export default function NewEntry() {
     api(`/funding-sources?event_type=${code}`).then(setSources).catch(() => setSources([]));
   }, [code, !!link]);
   const picked = linkedIds(payload);
+  // A C3 on one rate-locked trade converts at the lock's client rate: shown, not typed
+  const pickedRows = picked.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
+  const lockRate =
+    code === "otc.conversion_executed" && pickedRows.length && pickedRows.every((r) => r.trade_id && r.trade_id === pickedRows[0].trade_id) ? pickedRows[0].lock?.client_rate ?? null : null;
+  // A later fill keeps fill 1's quoted rate: shown, not typed
+  const fill1Quote = code === "otc.conversion_executed" && pickedRows.length && pickedRows[0].converted?.fills ? pickedRows[0].converted.quoted_rate : null;
 
   function pickSources(ids) {
     const rows = ids.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
@@ -202,11 +210,27 @@ export default function NewEntry() {
       const byTrade = [...new Map(rows.map((r) => [r.trade_id || r.id, r])).values()];
       const batchLocks = byTrade.length > 1 && byTrade.every((r) => r.lock) ? byTrade.map((r) => r.lock) : null;
       const sum = (f) => batchLocks.reduce((t, l) => t + (Number(l[f]) || 0), 0);
-      if (lock) Object.assign(patch, { principal_ngn: lock.principal_ngn, fee_ngn: lock.fee_ngn, client_rate: lock.client_rate, usd_owed: undefined, ...(lock.quoted_rate ? { quoted_rate: lock.quoted_rate } : {}) });
-      else if (batchLocks)
+      // The lock gives principal and client rate; an older lock may also carry a fee and quoted rate
+      const has = (v) => v !== undefined && v !== null && v !== "";
+      const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+      const oneTrade = rows.every((r) => (r.trade_id || r.id) === (rows[0].trade_id || rows[0].id));
+      // What's left to convert: the lock less earlier fills, capped at the naira still open (C2)
+      const open = r2(rows.reduce((t, r) => t + (r.open["21010"]?.ngn || 0), 0));
+      const done = rows[0].converted || { principal_ngn: 0, fee_ngn: 0 }; // a deposit and its top-ups share their fills
+      if (done.fills && done.quoted_rate) patch.quoted_rate = done.quoted_rate; // a later fill keeps fill 1's quote
+      if (lock) {
+        const feeLeft = Math.max(0, r2((Number(lock.fee_ngn) || 0) - done.fee_ngn));
+        const principalLeft = Math.max(0, r2(Number(lock.principal_ngn) - done.principal_ngn));
+        const fee = patch.prefunded ? feeLeft : Math.min(feeLeft, open);
+        const principal = patch.prefunded ? principalLeft : Math.max(0, Math.min(principalLeft, r2(open - fee)));
+        Object.assign(patch, { principal_ngn: principal, fee_ngn: fee, client_rate: lock.client_rate, usd_owed: undefined, ...(lock.quoted_rate && !done.fills ? { quoted_rate: lock.quoted_rate } : {}) });
+      } else if (oneTrade && !batchLocks) {
+        // No rate lock: the deposit's open naira (pre-funding: its amount), no fee
+        Object.assign(patch, { principal_ngn: patch.prefunded ? r2(rows.reduce((t, r) => t + (Number(r.amount_ngn) || 0), 0)) : open, fee_ngn: 0, usd_owed: undefined });
+      } else if (batchLocks)
         Object.assign(patch, {
           principal_ngn: sum("principal_ngn"),
-          fee_ngn: sum("fee_ngn"),
+          ...(batchLocks.every((l) => l.fee_ngn !== undefined && l.fee_ngn !== null && l.fee_ngn !== "") ? { fee_ngn: sum("fee_ngn") } : {}),
           usd_owed: Math.round(batchLocks.reduce((t, l) => t + Math.floor((Number(l.principal_ngn) / Number(l.client_rate)) * 100) / 100, 0) * 100) / 100,
           client_rate: batchLocks[0].client_rate,
           ...(batchLocks[0].quoted_rate ? { quoted_rate: batchLocks[0].quoted_rate } : {}),
@@ -398,9 +422,19 @@ export default function NewEntry() {
                   </div>
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key)).map((key) => (
-                      <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} required={rule?.required?.includes(key)} onChange={(v) => setField(key, v)} />
-                    ))}
+                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key)).map((key) =>
+                      key === "client_rate" && lockRate ? (
+                        <Field key={key} label="client_rate (from the rate lock, C1)">
+                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockRate}</p>
+                        </Field>
+                      ) : key === "quoted_rate" && fill1Quote ? (
+                        <Field key={key} label={`quoted_rate (from fill 1, fill ${(pickedRows[0].converted.fills || 0) + 1} keeps it)`}>
+                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{fill1Quote}</p>
+                        </Field>
+                      ) : (
+                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} required={rule?.required?.includes(key)} onChange={(v) => setField(key, v)} />
+                      ),
+                    )}
                   </div>
                 )}
               </div>
@@ -541,6 +575,21 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
   const openAcct = link.label === "C2 / P2" || link.label === "C2" ? "21010" : link.label === "P2" ? "11010" : "13013";
   const describe = (s) => {
     const open = s.open[openAcct];
+    // A C3 is one fill: its own Document No., route and what this step takes from it (the
+    // trade's 13013 is shared by all its fills, so it isn't shown per fill)
+    if (s.step === "C3")
+      return [
+        s.id,
+        s.document_no || s.trade_id,
+        `fill ${s.fill || 1}`,
+        `route ${s.route || "?"}`,
+        s.client_name || s.client_id,
+        s.value_date,
+        s.step_amount_ngn != null ? `${link.amountLabel || "amount"} ${formatMoney(s.step_amount_ngn, "NGN")}` : null,
+        s.status === "posted" ? null : s.status,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     return [
       s.id,
       s.step,
@@ -816,6 +865,14 @@ function PayloadField({ name, value, sample, required, onChange }) {
             </option>
           ))}
         </select>
+      </Field>
+    );
+  }
+  // Dates (expected_settlement_date, …): a calendar picker; the payload keeps YYYY-MM-DD
+  if (/_date$/.test(name)) {
+    return (
+      <Field label={label}>
+        <input type="date" value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="field w-full" />
       </Field>
     );
   }

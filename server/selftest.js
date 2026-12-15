@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { DEFAULT_RATES } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom } from "./engine.js";
-import { buildBcRequest } from "./bc.js";
+import { buildBcRequest, sameDocument } from "./bc.js";
 import { RULES, c3Economics } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
@@ -327,6 +327,43 @@ check("C1 records the locked quote with no G/L entry", () => {
   assert.equal(j.memoOnly, true);
   const late = build("otc.rate_agreed", { trade_id: "TRD-1", principal_ngn: 1e6, client_rate: 1450, expected_settlement_date: "2026-12-20" }, "2026-12-10");
   assert.ok(late.memo.rows.some(([k, v]) => k.startsWith("Regular-way") && String(v).startsWith("No")));
+});
+
+check("FX forward: a C3 on a lock settling later than T+2 moves the market move since the lock out of 40110 into 79050; month-end MTM to 11910 / 79050", () => {
+  const sample = RULES.find((r) => r.code === "otc.conversion_executed").sample;
+  const fwd = { trade_id: "TRD-261210-0002", locked_on: "2026-12-10", expected_settlement_date: "2026-12-15", days: 5, principal_ngn: 10000000, lock_rate: 1368.16, rate: 1369, usd: -4.48 };
+  const plain = build("otc.conversion_executed", sample, "2026-12-15");
+  const j = build("otc.conversion_executed", { ...sample, forward: [fwd] }, "2026-12-15");
+  assert.deepEqual(j.errors, []);
+  const d = j.documents[0];
+  assert.equal(d.totals.debit, d.totals.credit);
+  assert.equal(line(d, "79050").debit, 4.48, "loss when the naira weakened");
+  const sum2 = (xs) => Math.round(xs.reduce((a, b) => a + b, 0) * 100) / 100;
+  const spread = (doc) => sum2(doc.lines.filter((l) => l.account_no === "40110").map((l) => l.credit - l.debit));
+  assert.equal(sum2([spread(d), -spread(plain.documents[0])]), 4.48, "40110 restated up by the move");
+  assert.ok(j.memo.rows.some(([k]) => k.startsWith("Not regular-way")));
+  const gain = build("otc.conversion_executed", { ...sample, forward: [{ ...fwd, usd: 2.5 }] }, "2026-12-15").documents[0];
+  assert.equal(line(gain, "79050").credit, 2.5);
+  // Month-end MTM of a lock still open, and its reversal on the 1st
+  const mtm = (amt, rev) => build("fx.revaluation", { as_of: "2026-12-31", ...(rev ? { reversal_of: "RV" } : {}), lines: [{ kind: "forward", company: "STABYL-PAY", lcy: "USD", account_no: "11910", trade_id: "TRD-261228-0001", currency: "NGN", balance_fcy: 10000000, closing_rate: 1375, lock_rate: 1368.16, locked_on: "2026-12-28", amount_lcy: amt, dims: { PRODUCT: "OTC", CUSTOMER: "CL-1" } }] }, rev ? "2027-01-01" : "2026-12-31");
+  const m = mtm(-36.36).documents[0], r = mtm(36.36, true).documents[0];
+  assert.deepEqual([line(m, "11910").credit, line(m, "79050").debit, line(r, "11910").debit, line(r, "79050").credit], [36.36, 36.36, 36.36, 36.36]);
+  assert.ok(!m.lines.some((l) => l.account_no === "79020"));
+});
+
+check("narrations show their formula: C3 fee, spread and variance; realised FX against the book rate; all within BC's 100 characters", () => {
+  const [dep, c3] = chain([
+    ["otc.client_deposit", { trade_id: "TRD-261209-0064", client_id: "CL-1", amount_ngn: 14007000, corridor: "NGN-USD" }, 1369],
+    ["otc.conversion_executed", { trade_id: "TRD-261209-0064", client_id: "CL-1", principal_ngn: 14000000, fee_ngn: 7000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-INC", rail: "LP03", corridor: "NGN-USD" }, 1369],
+  ]);
+  const d = c3.documents[0];
+  assert.equal(line(d, "40120").description, "Customer fee: NGN 7,000 @ 1435");
+  assert.equal(line(d, "40110").description, "Expected spread: NGN 14,000,000 − USD 9,655.17 × 1430 @ 1435");
+  assert.equal(line(d, "40190").description, "Execution variance: USD 9,655.17 × (1435 − 1430) @ 1435");
+  assert.match(line(d, "79010").description, /^Realised FX on 21010: NGN 14,007,000 @ 1435 \(deal\) vs @ 1369 \(book\)$/);
+  for (const j of [dep, c3]) for (const doc of j.documents) for (const l of doc.lines) assert.ok(l.description.length <= 100, l.description);
+  const flat = build("otc.conversion_executed", { trade_id: "T", principal_ngn: 1e6, fee_ngn: 0, client_rate: 1450, quoted_rate: 1430, actual_rate: 1430, route: "B-VIA", corridor: "NGN-USD" }).documents[0];
+  assert.ok(!line(flat, "40120") && !line(flat, "40190"), "no fee and no variance: no lines");
 });
 
 check("per-transaction OTC steps post under trade ID + step code; A3a and A3b stay distinct; ≤ 20 characters", () => {
@@ -843,23 +880,36 @@ check("partial fill: C3 on the executed part, B1 and C4, then the unfilled rest 
   assert.ok(refused.errors.some((e) => e.includes("only when the client cancels")), JSON.stringify(refused.errors));
 });
 
-check("partial fill completed later: a second C3 (its own trade ID, parent_trade_id) converts the rest; B1 and C4 per fill clear the lot", () => {
+check("partial fill completed later: a second C3 on the same trade ID (fill 2) converts the rest; B1 and C4 per fill clear the lot", () => {
   const p = { client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" };
   const js = chain([
     ["otc.client_deposit", { amount_ngn: 20010000, corridor: "NGN-USD" }, 1450],
     ["otc.conversion_executed", { trade_id: "TRD-261209-0001", principal_ngn: 10000000, fee_ngn: 5000, ...p }, 1440],
     ["otc.lp_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, 1440],
     ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }, 1440],
-    ["otc.conversion_executed", { trade_id: "TRD-261209-0002", parent_trade_id: "TRD-261209-0001", fill_seq: 2, principal_ngn: 10000000, fee_ngn: 5000, ...p }, 1440],
-    ["otc.lp_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, 1440],
-    ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }, 1440],
+    ["otc.conversion_executed", { trade_id: "TRD-261209-0001", fill_seq: 2, principal_ngn: 10000000, fee_ngn: 5000, ...p }, 1440],
+    ["otc.lp_funded", { trade_id: "TRD-261209-0001", fill_seq: 2, kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, 1440],
+    ["otc.margin_remitted", { trade_id: "TRD-261209-0001", fill_seq: 2, amount_ngn: 108450.75, corridor: "NGN-USD" }, 1440],
   ]);
   assert.deepEqual(netOf(js, "STABYL-PAY", "21010"), [0, 0]);
   assert.deepEqual(netOf(js, "STABYL-PAY", "13013"), [0, 0]);
   const fill2 = js[4];
-  assert.equal(fill2.documentNo, "TRD-261209-0002-C3");
-  for (const acct of ["21010", "21020", "40110", "40120"]) assert.ok(line(fill2.documents[0], acct).description.endsWith("fill 2 of TRD-261209-0001"), `${acct}: ${line(fill2.documents[0], acct).description}`);
-  assert.ok(fill2.memo.rows.some((r) => r[0] === "Later fill of trade TRD-261209-0001"));
+  assert.equal(js[1].documentNo, "TRD-261209-0001-C3");
+  assert.equal(fill2.documentNo, "TRD-261209-00012C3");
+  assert.equal(js[5].documentNo, "TRD-261209-00012B1");
+  assert.equal(js[6].documentNo, "TRD-261209-00012C4");
+  for (const acct of ["21010", "21020", "40110", "40120"]) assert.ok(line(fill2.documents[0], acct).description.includes("fill 2"), `${acct}: ${line(fill2.documents[0], acct).description}`);
+  assert.ok(fill2.memo.rows.some((r) => r[0].includes("fill 2 of trade TRD-261209-0001")));
+});
+
+check("posting: BC entries under the same Document No. count as already posted only when they are that document", () => {
+  const j = { value_date: "2026-12-15" };
+  const doc = { lines: [{ account_no: "13013", debit: 7999.6, credit: 0 }, { account_no: "21010", debit: 0, credit: 7999.6 }] };
+  const ours = [{ postingDate: "2026-12-15", accountNumber: "13013", debitAmount: 7999.6, creditAmount: 0 }, { postingDate: "2026-12-15", accountNumber: "21010", debitAmount: 0, creditAmount: 7999.6 }];
+  assert.equal(sameDocument(j, doc, ours), true);
+  // An old trade's deposit that reused the number: other date and amount
+  assert.equal(sameDocument(j, doc, [{ postingDate: "2026-12-11", accountNumber: "13013", debitAmount: 18293.71, creditAmount: 0 }, { postingDate: "2026-12-11", accountNumber: "21010", debitAmount: 0, creditAmount: 18293.71 }]), false);
+  assert.equal(sameDocument(j, doc, ours.map((e) => ({ ...e, postingDate: "2026-12-14" }))), false);
 });
 
 check("payout fails: R1 reopens 21020 against the route's account, R2 pays it out again; each route nets to zero", () => {

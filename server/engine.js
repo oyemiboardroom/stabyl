@@ -12,7 +12,9 @@ const ROUNDING_TOLERANCE = 0.05; // LCY; above this the document is rejected (OT
 // ID with a 4-digit year is shortened (TRD-20261210-0071 → TRD-261210-0071) so a 4-character step
 // code fits BC's 20 characters.
 export const compactTradeId = (id) => String(id).trim().replace(/(^|\D)20(\d{6})(?=\D|$)/, "$1$2");
-export const tradeDocumentNo = (tradeId, step) => `${compactTradeId(tradeId)}-${step}`;
+// A partial fill completed later keeps the trade ID: fill 2…9 replaces the "-" before the step
+// code with its number (TRD-261214-0001-C3, then TRD-261214-00012C3), so it still fits 20 characters
+export const tradeDocumentNo = (tradeId, step, fill = 1) => `${compactTradeId(tradeId)}${Number(fill) > 1 ? Number(fill) : "-"}${step}`;
 
 export function requiredDims(acct, product) {
   const req = new Set(acct.dims);
@@ -112,7 +114,7 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
   const route = common.ROUTE;
   const corridor = common.CORRIDOR;
   const trade = out.trade?.id ? out.trade : null; // { id: trade_id, step: code } from per-transaction OTC rules
-  const documentNo = trade ? tradeDocumentNo(trade.id, trade.step) : out.documentNo || docNoFactory({ product, corridor, route, valueDate: event.value_date, eventType: event.event_type });
+  const documentNo = trade ? tradeDocumentNo(trade.id, trade.step, trade.fill) : out.documentNo || docNoFactory({ product, corridor, route, valueDate: event.value_date, eventType: event.event_type });
   if (String(documentNo).length > BC_DOC_NO_MAX)
     errors.push(`Document No. "${documentNo}" is ${String(documentNo).length} characters; Business Central allows ${BC_DOC_NO_MAX}${trade ? ` (trade_id "${trade.id}" plus step code ${trade.step})` : ""}`);
 
@@ -240,5 +242,5 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
 
   if (!documents.length && !rule.memoOnly) errors.push(`Rule ${rule.code} produced no documents`);
 
-  return { rule, product, documents, errors, warnings, memo: out.memo || null, headline: out.headline || null, route, corridor, documentNo, memoOnly: !!rule.memoOnly, tradeDocument: !!trade };
+  return { rule, product, documents, errors, warnings, memo: out.memo || null, headline: out.headline || null, route, corridor, documentNo, memoOnly: !!rule.memoOnly, tradeDocument: !!trade, chosenDocumentNo: !trade && !!out.documentNo };
 }

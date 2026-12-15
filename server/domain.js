@@ -75,6 +75,7 @@ export const ACCOUNTS = [
   A("11650", "cNGN Redemption Receivable", SP, "NGN"),
   A("11710", "Credit Trade Receivable", SP, null, ["ASSET"]),
   A("11810", "Conversion Provider Receivable", SP, null, ["ASSET", "RAIL"]),
+  A("11910", "FX Forward Contracts – Fair Value", SP, null, [], { purpose: "Month-end mark-to-market of open rate locks settling later than T+2 (not regular-way); reverses on the 1st" }),
   // Intercompany: 13010 totals one Due From and one Due To account per counterparty entity.
   // Each company holds the four accounts for its two counterparties (also used by MEM Intercompany Setup).
   A("13010", "Intercompany Current Accounts", ALL, null, [], { intercompany: true, type: "Total", totaling: "13011..13016" }),
@@ -128,6 +129,7 @@ export const ACCOUNTS = [
   A("79020", "Unrealized FX Gain or Loss", ALL, null),
   A("79030", "FX Rounding", ALL, null),
   A("79040", "Gain / Loss on Credit Trade Close-outs", SP, null),
+  A("79050", "FX Forward Gain or Loss", SP, null, [], { purpose: "Market move on a rate lock settling later than T+2: month-end MTM and the C3 split" }),
 ].map((a) => ({ type: "Posting", ...a, category: a.category || categoryOf(a.no) }));
 
 export const isPostingAccount = (a) => a.type === "Posting";
