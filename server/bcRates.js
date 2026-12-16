@@ -3,7 +3,10 @@
 // loads each day from the rate history once the day has closed (its end-of-day rates fetched),
 // so BC and the console translate at the same rate for every date.
 //
-// BC never has a rate overwritten here: a date that already has a rate keeps it.
+// `bc:setup --rates` never overwrites a rate already in BC. The server's automatic load does
+// replace a rate that differs from the console's history (a day re-sourced, e.g. NGN moved to
+// the CBN rate), so BC holds the same rate as the console for every date. Posted entries are not
+// affected: each Stabyl line carries its own LCY amount.
 import { COMPANIES, DEFAULT_RATES } from "./domain.js";
 import { customApiPath, isLive } from "./bcConfig.js";
 import { bcCall, resolveCompanies } from "./bcClient.js";
@@ -18,12 +21,35 @@ export function ratesToAdd(lcy, have, days) {
   const out = [];
   for (const date of Object.keys(days).sort()) {
     const day = days[date];
-    const perUsd = (code) => (code === "USD" ? 1 : day[code] ?? DEFAULT_RATES[code]);
+    const perUsd = (code) => (code === "USD" ? 1 : (day[code] ?? DEFAULT_RATES[code]));
     for (const code of Object.keys(DEFAULT_RATES)) {
       if (code === lcy || have.has(`${code}|${date}`)) continue;
       // only where the cross rate can have moved: this currency or the LCY has a rate that day
       if (day[code] == null && day[lcy] == null) continue;
       out.push({ currencyCode: code, startingDate: date, exchangeRateAmount: perUsd(code), relationalExchangeRateAmount: perUsd(lcy) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Rates a company already has that differ from the history: `have` is a Map of "CODE|date" to
+ * { id, exchangeRateAmount, relationalExchangeRateAmount }. Returns { id, body } per rate to
+ * replace. Pure.
+ */
+export function ratesToReplace(lcy, have, days) {
+  const out = [];
+  for (const date of Object.keys(days).sort()) {
+    const day = days[date];
+    const perUsd = (code) => (code === "USD" ? 1 : (day[code] ?? DEFAULT_RATES[code]));
+    for (const code of Object.keys(DEFAULT_RATES)) {
+      const cur = code === lcy ? null : have.get?.(`${code}|${date}`);
+      if (!cur) continue;
+      const body = { currencyCode: code, startingDate: date, exchangeRateAmount: perUsd(code), relationalExchangeRateAmount: perUsd(lcy) };
+      // compare as a cross rate, so 1:1368 and 0.000731:1 count as the same rate
+      const want = body.relationalExchangeRateAmount / body.exchangeRateAmount;
+      const got = Number(cur.relationalExchangeRateAmount) / Number(cur.exchangeRateAmount);
+      if (!(Math.abs(got - want) <= Math.abs(want) * 1e-9)) out.push({ id: cur.id, body });
     }
   }
   return out;
@@ -40,10 +66,10 @@ async function all(path) {
   return rows;
 }
 
-/** Existing exchange rates of one company from `from` on, as a Set of "CODE|date". */
+/** Existing exchange rates of one company from `from` on, as a Map of "CODE|date" to the rate. */
 export async function existingRates(base, from) {
-  const rows = await all(`${base}/exchangeRates?$select=currencyCode,startingDate${from ? `&$filter=startingDate ge ${from}` : ""}`);
-  return new Set(rows.map((r) => `${r.currencyCode}|${r.startingDate}`));
+  const rows = await all(`${base}/exchangeRates?$select=id,currencyCode,startingDate,exchangeRateAmount,relationalExchangeRateAmount${from ? `&$filter=startingDate ge ${from}` : ""}`);
+  return new Map(rows.map((r) => [`${r.currencyCode}|${r.startingDate}`, r]));
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -65,13 +91,14 @@ let running = null;
  * @returns {Promise<{ loaded: string[], added: number, error?: string }>}
  */
 export function loadClosedRatesIntoBc(store) {
-  if (!isLive()) return Promise.resolve({ loaded: [], added: 0 });
+  if (!isLive()) return Promise.resolve({ loaded: [], added: 0, replaced: 0 });
   running ||= (async () => {
     const state = store.get();
     const dates = daysToLoad(state);
-    if (!dates.length) return { loaded: [], added: 0 };
+    if (!dates.length) return { loaded: [], added: 0, replaced: 0 };
     const days = Object.fromEntries(dates.map((d) => [d, state.rateHistory[d]]));
     let added = 0;
+    let replaced = 0;
     try {
       const ids = await resolveCompanies();
       for (const c of COMPANIES) {
@@ -81,20 +108,26 @@ export function loadClosedRatesIntoBc(store) {
           await bcCall(`${base}/exchangeRates`, { method: "POST", body });
           added++;
         }
+        // delete and insert again (not PATCH), so BC's insert trigger keeps the adjustment amounts in step
+        for (const { id, body } of ratesToReplace(c.lcy, have, days)) {
+          await bcCall(`${base}/exchangeRates(${id})`, { method: "DELETE", headers: { "If-Match": "*" } });
+          await bcCall(`${base}/exchangeRates`, { method: "POST", body });
+          replaced++;
+        }
       }
     } catch (e) {
       const s = store.get();
       s.bcRates = { ...(s.bcRates || {}), last_error: e.message, failed_at: new Date().toISOString() };
       store.save();
       console.error(`Loading daily rates into Business Central failed (${dates.join(", ")}): ${e.message}`);
-      return { loaded: [], added, error: e.message };
+      return { loaded: [], added, replaced, error: e.message };
     }
     const s = store.get();
     const at = new Date().toISOString();
     s.bcRates = { loaded: { ...(s.bcRates?.loaded || {}), ...Object.fromEntries(dates.map((d) => [d, at])) }, last_run: at };
     store.save();
-    console.log(`Daily rates loaded into Business Central: ${dates[0]}${dates.length > 1 ? `..${dates.at(-1)}` : ""} (${added} rate${added === 1 ? "" : "s"} added)`);
-    return { loaded: dates, added };
+    console.log(`Daily rates loaded into Business Central: ${dates[0]}${dates.length > 1 ? `..${dates.at(-1)}` : ""} (${added} added, ${replaced} replaced)`);
+    return { loaded: dates, added, replaced };
   })().finally(() => (running = null));
   return running;
 }

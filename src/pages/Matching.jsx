@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import AmountInput from "@/components/AmountInput";
 import { useSearch } from "@tanstack/react-router";
 import { Link2, Upload, Wand2 } from "lucide-react";
 import { useApi } from "@/lib/useApi";
@@ -246,8 +247,8 @@ function Importer({ acct, asOf, imports, onDone }) {
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} className="field w-full font-mono text-[11px]" placeholder={"Paste the CSV export, header row first\nDate,Reference,Narration,Amount\n09/12/2026,KPAY-STL-882417,Client deposit,20010000"} />
           <div className="grid grid-cols-3 gap-2">
             {wallet && <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="Wallet name / address" className="field col-span-3" />}
-            <input value={opening} onChange={(e) => setOpening(e.target.value)} placeholder="Opening balance" inputMode="decimal" className="field" />
-            <input value={closing} onChange={(e) => setClosing(e.target.value)} placeholder="Closing balance" inputMode="decimal" className="field" />
+            <AmountInput value={opening} onChange={setOpening} signed placeholder="Opening balance" className="field" />
+            <AmountInput value={closing} onChange={setClosing} signed placeholder="Closing balance" className="field" />
             <span className="self-center">{proof == null ? <span className="text-muted-foreground">No proof without both</span> : <StatusBadge status={proof ? "pass" : "fail"} label={proof ? "Adds up" : "Doesn't add up"} />}</span>
             {reversed && (
               <p className="col-span-3 text-[11px] text-destructive">

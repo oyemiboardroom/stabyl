@@ -1,4 +1,5 @@
 import { useState } from "react";
+import AmountInput from "@/components/AmountInput";
 import { Link } from "@tanstack/react-router";
 import { Check, Pencil, X } from "lucide-react";
 import { formatMoney } from "@/lib/format";
@@ -31,12 +32,12 @@ export default function BalanceRow({ row, onSave, currency = "USD", company }) {
       <td className="px-4 py-3 text-right">
         {editing ? (
           <span className="inline-flex items-center gap-1">
-            <input
+            <AmountInput
               value={value}
-              onChange={(event) => setValue(event.target.value.replace(/[^0-9.-]/g, ""))}
-              inputMode="decimal"
+              onChange={setValue}
+              signed
               autoFocus
-              className="h-7 w-28 rounded-sm border border-input bg-background px-2 text-right font-mono text-[11.5px] tabular outline-none focus:border-primary"
+              className="h-7 w-28 rounded-sm border border-input bg-background px-2 text-[11.5px] outline-none focus:border-primary"
             />
             <button type="button" onClick={save} disabled={busy} aria-label="Save opening balance" className="rounded-sm p-1 text-primary transition-opacity hover:opacity-70 disabled:opacity-40">
               <Check className="h-3.5 w-3.5" strokeWidth={2} />

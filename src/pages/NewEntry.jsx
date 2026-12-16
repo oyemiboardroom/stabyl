@@ -8,13 +8,15 @@ import { PRODUCTS, PRODUCT_LABELS } from "@/lib/products";
 import GlLinesTable from "@/components/GlLinesTable";
 import LinesEditor from "@/components/LinesEditor";
 import JsonBlock from "@/components/JsonBlock";
+import AmountInput from "@/components/AmountInput";
 import { Panel, PageHeader, Tabs, Loading } from "@/components/Panel";
 import { formatMoney } from "@/lib/format";
 
 const ASSETS = ["NGN", "USD", "USDT", "USDC", "OUSD", "CNGN"];
 const ENUMS = {
   route: ["A", "B-DIRECT", "B-VIA", "B-INC"],
-  variant: ["", "BRIDGE", "BANK", "LP"],
+  // Route A only; empty is BRIDGE (server: rules.js variantOf), so the list doesn't repeat it
+  variant: ["BANK", "LP"],
   corridor: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"],
   asset: ASSETS,
   from_asset: ASSETS,
@@ -47,6 +49,18 @@ const LINKED = {
 const LINK_FIELDS = ["funding_journal_id", "funding_journal_ids"];
 const linkedIds = (p) => [...(Array.isArray(p?.funding_journal_ids) ? p.funding_journal_ids : []), ...(p?.funding_journal_id ? [p.funding_journal_id] : [])];
 const newExternalId = () => `DEMO-${Date.now().toString(36).toUpperCase()}`;
+// C1, as on the Blotter: the amount is entered in the corridor's destination currency and the
+// naira principal follows (server: rules.js principalFor / destCurrency, which stay authoritative)
+const destCurrency = (corridor) => {
+  const to = String(corridor || "NGN-USD").split("-")[1];
+  return to && to !== "NGN" ? to : null;
+};
+const principalFor = (dest, rate) => Math.ceil(Number(dest) * Number(rate) * 100 - 1e-6) / 100;
+const hasValue = (v) => v !== undefined && v !== null && v !== "";
+// A trade picker row's key: the trade, or trade#fill for a step that repeats per fill
+// Numeric payload fields that aren't amounts: no thousands separators
+const NOT_AMOUNT = /rate|days|seq|pct|payments|bps/;
+const rowKey = (r) => (r.fill ? `${r.trade_id}#${r.fill}` : r.trade_id);
 
 export default function NewEntry() {
   const search = useSearch({ strict: false });
@@ -173,6 +187,11 @@ export default function NewEntry() {
   function setFields(patch) {
     const next = { ...payload, ...patch };
     for (const [k, v] of Object.entries(patch)) if (v === undefined) delete next[k];
+    // C1: the principal follows the destination amount; a naira payout (USD-NGN) has none
+    if (code === "otc.rate_agreed") {
+      if (!destCurrency(next.corridor)) delete next.destination_amount;
+      else if (hasValue(next.destination_amount) && Number(next.client_rate) > 0) next.principal_ngn = principalFor(next.destination_amount, next.client_rate);
+    }
     setPayload(next);
     setJsonText(JSON.stringify(next, null, 2));
   }
@@ -285,9 +304,29 @@ export default function NewEntry() {
     setFields(patch);
   }
 
-  function pickTrade(tradeId) {
-    const t = trades?.rows.find((r) => r.trade_id === tradeId);
+  function pickTrade(key) {
+    // A per-fill step's rows are keyed trade#fill (server: trades() perFill)
+    const t = trades?.rows.find((r) => rowKey(r) === key);
+    const tradeId = t?.trade_id ?? key.split("#")[0];
     const patch = { trade_id: tradeId };
+    if (t?.fill) {
+      patch.fill_seq = t.fill > 1 ? t.fill : undefined; // fill 1 carries no fill_seq
+      // The fill's figures, where the step takes them: the USD it owes, the naira it paid the desk
+      if ("usd_amount" in payload && t.usd_owed != null) patch.usd_amount = t.usd_owed;
+      if (code === "otc.desk_purchase") Object.assign(patch, { amount_ngn: t.ngn_paid, amount_received: t.usd_owed, rate: undefined });
+      if ("lp_code" in payload && /^LP\d+$/.test(t.rail || "")) patch.lp_code = t.rail;
+      // Route A's coin steps send what the fill holds now (A2's coin, or the last swap's output);
+      // what comes back starts at the same amount, to be corrected to what actually arrived
+      const held = t.holding?.amount ?? t.usd_owed;
+      const passOn = (sent, received) => Object.assign(patch, { [sent]: held, [received]: held });
+      if (code === "otc.stablecoin_conversion" && t.next_swap) {
+        Object.assign(patch, { from_asset: t.next_swap.from, to_asset: t.next_swap.to });
+        passOn("amount_sent", "amount_received");
+      }
+      if (code === "otc.bridge_offramp") passOn("ousd_sent", "usd_received");
+      if (code === "otc.bank_offramp") passOn("usdc_sent", "usd_received");
+      if (code === "otc.lp_stablecoin_sent") passOn("usdt_sent", "usd_credited");
+    }
     if (t) {
       for (const k of ["client_id", "client_name", "corridor", "route"]) if (t[k] && k in payload) patch[k] = t[k];
       // C2: the client pays principal + fee agreed at the lock
@@ -321,6 +360,19 @@ export default function NewEntry() {
       setBusy(false);
     }
   }
+
+  // A per-fill step on a picked fill: its route, variant and corridor are the fill's (server:
+  // resolveFillDims, resolveVariant), shown, not typed
+  const fillRow = tradeMode === "existing" && payload.trade_id ? trades?.rows.find((r) => r.fill && r.trade_id === payload.trade_id && r.fill === (Number(payload.fill_seq) || 1)) : null;
+  const FILL_DIMS = ["route", "variant", "corridor"];
+
+  // OTC route: picked as A or B, with B's sub-route (DIRECT / VIA / INC) in the variant slot
+  const otcRoute = mode === "event" && rule?.product === "OTC";
+  const hasVariantField = "variant" in { ...(rule?.sample || {}), ...payload };
+
+  // C1: the destination currency of the lock's corridor, and whether the principal is derived
+  const c1Dest = mode === "event" && code === "otc.rate_agreed" ? destCurrency(payload.corridor) : null;
+  const c1Derived = !!c1Dest && hasValue(payload.destination_amount);
 
   const productRules = (rules || []).filter((r) => r.product === product);
   const curl = `curl -X POST ${window.location.origin}/api/v1/events \\
@@ -409,7 +461,7 @@ export default function NewEntry() {
                 {rule && <p className="text-[12px] leading-relaxed text-muted-foreground">{rule.description}</p>}
                 {link && <FundingPicker link={link} sources={sources} picked={picked} onPick={pickSources} payload={payload} />}
                 {mode === "event" && rule?.trade_step && !jsonMode && (
-                  <TradePicker mode={tradeMode} trades={trades} value={payload.trade_id} onPick={pickTrade} preview={preview} editing={!!editing} picked={picked.length > 0} />
+                  <TradePicker mode={tradeMode} trades={trades} value={payload.trade_id} fillSeq={payload.fill_seq} onPick={pickTrade} preview={preview} editing={!!editing} picked={picked.length > 0} />
                 )}
                 {link?.fromC3 && !jsonMode && <FromC3 link={link} derived={picked.length ? preview?.derived : null} />}
                 {clientMode && !jsonMode && <ClientPicker mode={clientMode} clients={clients} payload={payload} onPick={pickClient} />}
@@ -423,8 +475,26 @@ export default function NewEntry() {
                   </div>
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key)).map((key) =>
-                      key === "client_rate" && lockRate ? (
+                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.desk_purchase" && key === "rate")).map((key) =>
+                      key === "destination_amount" && c1Dest ? (
+                        <PayloadField key={key} name={key} label={`destination_amount (${c1Dest}) *`} value={payload[key]} sample={rule?.sample?.[key]} onChange={(v) => setField(key, v)} />
+                      ) : key === "principal_ngn" && c1Derived ? (
+                        <Field key={key} label={`principal_ngn (${c1Dest} × client rate)`}>
+                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload.principal_ngn) ? formatMoney(Number(payload.principal_ngn), "NGN") : "—"}</p>
+                        </Field>
+                      ) : fillRow && FILL_DIMS.includes(key) ? (
+                        <Field key={key} label={`${key} (from fill ${fillRow.fill})`}>
+                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{(key === "variant" ? fillRow.variant : key === "route" ? fillRow.route : fillRow.corridor) || "—"}</p>
+                        </Field>
+                      ) : otcRoute && key === "route" ? (
+                        <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} />
+                      ) : otcRoute && key === "variant" ? (
+                        <VariantField key={key} payload={payload} setFields={setFields} />
+                      ) : key === "corridor" && code === "otc.conversion_executed" && payload.corridor && new Set(pickedRows.map((r) => r.corridor).filter(Boolean)).size === 1 ? (
+                        <Field key={key} label="corridor (from the deposit)">
+                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{payload.corridor}</p>
+                        </Field>
+                      ) : key === "client_rate" && lockRate ? (
                         <Field key={key} label="client_rate (from the rate lock, C1)">
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockRate}</p>
                         </Field>
@@ -433,7 +503,7 @@ export default function NewEntry() {
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{fill1Quote}</p>
                         </Field>
                       ) : (
-                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} required={rule?.required?.includes(key)} onChange={(v) => setField(key, v)} />
+                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest)} onChange={(v) => setField(key, v)} />
                       ),
                     )}
                   </div>
@@ -685,7 +755,7 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
 
 // Trade ID: never typed. New trades get TRD-<value date>-<next serial> when staged; C2 / P2 can
 // carry on an open rate lock (C1); linked steps inherit the link's; other steps pick a trade.
-function TradePicker({ mode, trades, value, onPick, preview, editing, picked }) {
+function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, picked }) {
   const assigned = preview?.assigned_trade_id;
   const shown = preview?.payload?.trade_id;
   const label = <span>Trade ID{mode === "existing" && <span className="text-destructive"> *</span>}</span>;
@@ -721,8 +791,23 @@ function TradePicker({ mode, trades, value, onPick, preview, editing, picked }) 
       </>,
     );
   if (!trades) return <Loading label="Loading trades" />;
+  // A per-fill row names its fill: route, the naira it converted and the USD it owes
   const describe = (t) =>
-    [
+    t.fill
+      ? [
+          t.trade_id,
+          t.client_name || t.client_id,
+          `fill ${t.fill}${t.fills > 1 ? ` of ${t.fills}` : ""}`,
+          [t.route, t.variant && t.variant !== "BRIDGE" ? t.variant : null, t.rail].filter(Boolean).join(" · "),
+          `${formatMoney(t.fill_ngn, "NGN")} converted`,
+          `${formatMoney(t.usd_owed, "USD")} owed`,
+          t.next_swap ? `next swap ${t.next_swap.from}→${t.next_swap.to}` : null,
+          t.holding ? `holds ${formatMoney(t.holding.amount, "USD").replace("$", "")} ${t.holding.asset}` : null,
+          t.steps.map((s) => s.step).join(" "),
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : [
       t.trade_id,
       t.client_name || t.client_id,
       t.lock?.principal_ngn ? `${formatMoney(Number(t.lock.principal_ngn) + (Number(t.lock.fee_ngn) || 0), "NGN")} @ ${t.lock.client_rate}` : null,
@@ -731,15 +816,17 @@ function TradePicker({ mode, trades, value, onPick, preview, editing, picked }) 
     ]
       .filter(Boolean)
       .join(" · ");
-  const known = trades.rows.some((t) => t.trade_id === value);
+  const perFill = trades.rows.some((t) => t.fill);
+  const current = value && perFill ? `${value}#${Number(fillSeq) || 1}` : value;
+  const known = trades.rows.some((t) => rowKey(t) === current);
   return box(
     <>
       <Field label={label}>
-        <select value={mode === "lock" && !value ? "" : value || ""} onChange={(e) => onPick(e.target.value)} className="field w-full">
+        <select value={mode === "lock" && !value ? "" : current || ""} onChange={(e) => onPick(e.target.value)} className="field w-full">
           {mode === "lock" ? <option value="">New trade (ID assigned on staging)</option> : <option value="">{trades.rows.length ? "— pick the trade —" : "No open trades: stage its first step"}</option>}
-          {value && !known && <option value={value}>{value}</option>}
+          {value && !known && <option value={current}>{perFill ? `${value} · fill ${Number(fillSeq) || 1}` : value}</option>}
           {trades.rows.map((t) => (
-            <option key={t.trade_id} value={t.trade_id}>
+            <option key={rowKey(t)} value={rowKey(t)}>
               {mode === "lock" ? "Rate lock · " : ""}
               {describe(t)}
             </option>
@@ -748,7 +835,7 @@ function TradePicker({ mode, trades, value, onPick, preview, editing, picked }) 
       </Field>
       {mode === "lock"
         ? note(value ? lockNote(trades.rows.find((t) => t.trade_id === value)) : <>A new trade gets <Id id={assigned || trades.next_trade_id} /> (the next serial for the value date). Or pick an open rate lock (C1) to carry on its trade.</>)
-        : note("Trades with no such step yet. Steps of one trade share its ID, so BC can show the whole trade with one filter.")}
+        : note(perFill ? "Each fill that still needs this step and whose route it fits: a trade split across routes lists only the fills on this step's route. Picking one fills in that fill's amounts." : "Trades with no such step yet. Steps of one trade share its ID, so BC can show the whole trade with one filter.")}
     </>,
   );
 }
@@ -843,6 +930,65 @@ function Prefunded({ yes }) {
   );
 }
 
+// OTC routes are picked in two parts: A or B, then B's sub-route. The payload keeps the full route
+// (A, B-DIRECT, B-VIA, B-INC): it is the ROUTE dimension in BC. Route A's variants (BRIDGE, BANK,
+// LP) and B's sub-routes share the variant slot; a rule with no variant field gets B's beside route.
+const B_ROUTES = ["DIRECT", "VIA", "INC"];
+const isB = (r) => String(r || "").startsWith("B-");
+function RouteFields({ payload, hasVariant, setFields }) {
+  const route = payload.route || "";
+  const top = isB(route) ? "B" : route;
+  const pick = (v) => {
+    if (v === "B") return setFields({ route: isB(route) ? route : "B-DIRECT", ...("variant" in payload ? { variant: undefined } : {}) });
+    setFields({ route: v });
+  };
+  const known = ["", "A", "B"].includes(top);
+  return (
+    <>
+      <Field label="route">
+        <select value={top} onChange={(e) => pick(e.target.value)} className="field w-full">
+          <option value="">— none —</option>
+          <option value="A">A</option>
+          <option value="B">B</option>
+          {!known && <option value={top}>{top}</option>}
+        </select>
+      </Field>
+      {!hasVariant && isB(route) && <BSubRoute route={route} setFields={setFields} />}
+    </>
+  );
+}
+function BSubRoute({ route, setFields, label = "route B via" }) {
+  return (
+    <Field label={label}>
+      <select value={route.slice(2)} onChange={(e) => setFields({ route: `B-${e.target.value}` })} className="field w-full">
+        {B_ROUTES.map((v) => (
+          <option key={v} value={v}>
+            {v}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+function VariantField({ payload, setFields }) {
+  if (isB(payload.route)) return <BSubRoute route={payload.route} setFields={setFields} label="variant (route B)" />;
+  const value = payload.variant || "";
+  return (
+    <Field label="variant">
+      <select value={value} onChange={(e) => setFields({ variant: e.target.value })} className="field w-full" disabled={payload.route !== "A"}>
+        {/* Route A: empty is BRIDGE (server: rules.js variantOf) */}
+        <option value="">{payload.route === "A" ? "BRIDGE (default)" : "— pick a route first —"}</option>
+        {payload.route === "A" &&
+          [...new Set(["BANK", "LP", ...(value ? [value] : [])])].map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+      </select>
+    </Field>
+  );
+}
+
 function Field({ label, children }) {
   return (
     <label className="block">
@@ -852,15 +998,15 @@ function Field({ label, children }) {
   );
 }
 
-function PayloadField({ name, value, sample, required, onChange }) {
-  const label = `${name}${required ? " *" : ""}`;
+function PayloadField({ name, label: labelOverride, value, sample, required, onChange, noneLabel = "— none —", options }) {
+  const label = labelOverride || `${name}${required ? " *" : ""}`;
   const kind = typeof (sample ?? value);
   if (ENUMS[name]) {
     return (
       <Field label={label}>
         <select value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="field w-full">
-          <option value="">— none —</option>
-          {[...new Set([...ENUMS[name], ...(value ? [value] : [])])].map((v) => (
+          <option value="">{noneLabel}</option>
+          {[...new Set([...(options || ENUMS[name]), ...(value ? [value] : [])])].map((v) => (
             <option key={v} value={v}>
               {v}
             </option>
@@ -894,6 +1040,14 @@ function PayloadField({ name, value, sample, required, onChange }) {
           <pre className="max-h-40 overflow-auto rounded-sm border border-input bg-background p-2 font-mono text-[10.5px]">{JSON.stringify(value, null, 2)}</pre>
         </Field>
       </div>
+    );
+  }
+  // Amounts get thousands separators; rates, day counts, percentages and sequence numbers don't
+  if (kind === "number" && !NOT_AMOUNT.test(name)) {
+    return (
+      <Field label={label}>
+        <AmountInput value={value} signed onChange={(v) => onChange(v === "" || v === "-" || v.endsWith(".") || isNaN(Number(v)) ? v : Number(v))} className="field w-full" />
+      </Field>
     );
   }
   return (

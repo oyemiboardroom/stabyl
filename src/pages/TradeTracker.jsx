@@ -77,11 +77,12 @@ export default function TradeTracker() {
           value={state}
           onChange={setState}
           options={[
+            // Open (every unfinished state), then the states in the order a trade passes through them
             { value: "open", label: label("Open", openCount) },
-            { value: "partially_filled", label: label("Partially filled", c.partially_filled) },
-            { value: "awaiting_conversion", label: label("Awaiting conversion", c.awaiting_conversion) },
-            { value: "in_progress", label: label("Settling", c.in_progress) },
             { value: "awaiting_deposit", label: label("Awaiting deposit", c.awaiting_deposit) },
+            { value: "awaiting_conversion", label: label("Awaiting conversion", c.awaiting_conversion) },
+            { value: "partially_filled", label: label("Partially filled", c.partially_filled) },
+            { value: "in_progress", label: label("Settling", c.in_progress) },
             { value: "complete", label: label("Complete", c.complete) },
             { value: "refunded", label: label("Refunded", c.refunded) },
             { value: "all", label: label("All", data?.total) },
@@ -149,6 +150,8 @@ function TradeCard({ t, expanded, onToggle }) {
                   <th className="th text-left">Route</th>
                   <th className="th text-right">Naira converted</th>
                   <th className="th text-right">USD owed</th>
+                  <th className="th text-right">Expected spread</th>
+                  <th className="th text-right">Net margin</th>
                   <th className="th text-left">Steps</th>
                   <th className="th text-left">Next</th>
                 </tr>
@@ -171,6 +174,10 @@ function TradeCard({ t, expanded, onToggle }) {
                     </td>
                     <td className="px-4 py-3 text-right font-mono">{ngn(f.ngn)}</td>
                     <td className="px-4 py-3 text-right font-mono">{formatMoney(f.usd_owed, "USD")}</td>
+                    <td className="px-4 py-3 text-right font-mono">{ngn(f.expected_spread)}</td>
+                    <td className="px-4 py-3 text-right">
+                      <Margin m={f} />
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1">
                         {f.path.map((s) => (
@@ -231,20 +238,55 @@ function FillBar({ t, base }) {
 function Figures({ t }) {
   const cells = [
     [t.fee_locked ? "Locked (principal + fee)" : "Locked principal", t.due != null ? ngn(t.due) : "No rate lock"],
+    [`Destination (${t.destination?.currency || "USD"})`, <Destination d={t.destination} />],
     [t.prefunded ? "Pre-funded" : "Deposited", t.prefunded ? "Yes (P2)" : ngn(t.deposited)],
     ["Converted", `${ngn(t.converted)}${t.filled_pct != null ? ` · ${t.filled_pct}%` : ""}`],
     ["Refunded", ngn(t.refunded)],
     ["Unfilled (open on 21010)", ngn(t.unfilled)],
+    ["Expected spread", t.expected_spread != null ? ngn(t.expected_spread) : "—"],
+    ["Net margin", t.net_margin != null ? <Margin m={t} /> : "—"],
   ];
   return (
-    <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-5">
+    <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4 xl:grid-cols-8">
       {cells.map(([k, v]) => (
         <div key={k} className="bg-card px-5 py-3">
           <p className="eyebrow">{k}</p>
-          <p className="mt-1 font-mono text-[12.5px]">{v}</p>
+          <div className="mt-1 font-mono text-[12.5px]">{v}</div>
         </div>
       ))}
     </div>
+  );
+}
+
+// The beneficiary's amount: locked (C1), with what the fills owe so far when it differs; with no
+// rate lock, what the fills owe
+function Destination({ d }) {
+  if (!d || (d.locked == null && d.converted == null)) return "—";
+  const fmt = (n) => formatMoney(n, d.currency);
+  if (d.locked == null) return <span title="No rate lock: what the fills owe">{fmt(d.converted)}</span>;
+  const gap = d.converted != null && Math.abs(d.converted - d.locked) >= 0.005;
+  return (
+    <span>
+      {fmt(d.locked)}
+      {gap && <span className="block text-[10.5px] text-muted-foreground">{fmt(d.converted)} converted</span>}
+    </span>
+  );
+}
+
+// Net margin = expected spread − execution variance + FX forward gain (− loss), with the two
+// adjustments shown under it when there are any (server: tradeTracker)
+function Margin({ m }) {
+  const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${ngn(Math.abs(n))}`;
+  const parts = [
+    Math.abs(m.execution_variance) >= 0.005 ? `variance ${signed(-m.execution_variance)}` : null,
+    Math.abs(m.fx_forward_ngn) >= 0.005 ? `FX forward ${signed(m.fx_forward_ngn)}` : null,
+  ].filter(Boolean);
+  const title = `Expected spread ${ngn(m.expected_spread)} − execution variance ${ngn(m.execution_variance)} + FX forward ${ngn(m.fx_forward_ngn)} = ${ngn(m.net_margin)}`;
+  return (
+    <span title={title}>
+      <span className={cn("font-mono", m.net_margin < 0 && "text-destructive")}>{ngn(m.net_margin)}</span>
+      {parts.length > 0 && <span className="block text-[10.5px] text-muted-foreground font-mono">{parts.join(" · ")}</span>}
+    </span>
   );
 }
 

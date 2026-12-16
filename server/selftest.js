@@ -4,11 +4,13 @@ import assert from "node:assert/strict";
 import { DEFAULT_RATES } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom } from "./engine.js";
 import { buildBcRequest, sameDocument } from "./bc.js";
-import { RULES, c3Economics } from "./rules.js";
+import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
 import { reconcileFxAccounts } from "./service.js";
-import { ratesToAdd } from "./bcRates.js";
+import { ratesToAdd, ratesToReplace } from "./bcRates.js";
+import { cbnNgnOn } from "./cbn.js";
+import { datesToFetch } from "./rateHistory.js";
 
 const ctx = { rates: DEFAULT_RATES, docNoFactory: () => "TEST" };
 const build = (event_type, payload, value_date = "2026-12-09") => buildJournal({ event_type, external_id: "T", value_date, payload }, ctx);
@@ -329,6 +331,28 @@ check("C1 records the locked quote with no G/L entry", () => {
   assert.ok(late.memo.rows.some(([k, v]) => k.startsWith("Regular-way") && String(v).startsWith("No")));
 });
 
+check("C1 from a destination amount: principal = destination × client rate, rounded up to the kobo, and the amount owed gives it back", () => {
+  const row = (j, k) => j.memo.rows.find(([name]) => name.startsWith(k))?.[1];
+  const j = build("otc.rate_agreed", { corridor: "NGN-USD", destination_amount: 10000, client_rate: 1448 }, "2026-12-10");
+  assert.deepEqual(j.errors, []);
+  assert.equal(row(j, "Principal"), 14480000);
+  assert.equal(row(j, "Destination amount (USD)"), 10000);
+  assert.equal(row(j, "USD owed"), 10000);
+  // Rounded up: 100.01 × 1448.37 = 144,851.4837 → 144,851.49 (rounding to nearest would owe 100.00)
+  assert.equal(principalFor(100.01, 1448.37), 144851.49);
+  // Round trips, including quotients that sit on a floating-point edge
+  for (const [d, r] of [[6896.55, 1435], [100.01, 1448.37], [10359.11, 1448], [0.01, 1500.5], [947668.65, 1515], [152718.39, 1631.47]])
+    assert.equal(lockUsdOwed({ principal_ngn: principalFor(d, r), client_rate: r }), d, `${d} @ ${r}`);
+  // GBP corridor labels the currency
+  const gbp = build("otc.rate_agreed", { corridor: "NGN-GBP", destination_amount: 145000, client_rate: 1940 }, "2026-12-10");
+  assert.equal(row(gbp, "GBP owed"), 145000);
+  // USD-NGN pays out naira: the typed principal, not the destination amount
+  const usdNgn = build("otc.rate_agreed", { corridor: "USD-NGN", destination_amount: 5, principal_ngn: 1e6, client_rate: 1450 }, "2026-12-10");
+  assert.equal(row(usdNgn, "Principal"), 1e6);
+  const none = build("otc.rate_agreed", { corridor: "NGN-USD", client_rate: 1448 }, "2026-12-10");
+  assert.ok(none.errors.some((e) => e.includes("principal_ngn or destination_amount is required")));
+});
+
 check("FX forward: a C3 on a lock settling later than T+2 moves the market move since the lock out of 40110 into 79050; month-end MTM to 11910 / 79050", () => {
   const sample = RULES.find((r) => r.code === "otc.conversion_executed").sample;
   const fwd = { trade_id: "TRD-261210-0002", locked_on: "2026-12-10", expected_settlement_date: "2026-12-15", days: 5, principal_ngn: 10000000, lock_rate: 1368.16, rate: 1369, usd: -4.48 };
@@ -439,6 +463,8 @@ check("Route A variants: C3 checks variant against route and rail; R1 / R2 use t
   assert.ok(c3({ route: "B-DIRECT", variant: "BANK", rail: "LP01" }).errors.some((e) => e.includes("route A only")));
   assert.ok(c3({ route: "A", variant: "SWIFT", rail: "BRIDGE" }).errors.some((e) => e.includes("variant must be")));
   assert.deepEqual(c3({ route: "A", rail: "STABYLPRO" }).errors, [], "no variant: Bridge, as before");
+  assert.ok(c3({ route: "A", rail: "LP01" }).errors.some((e) => e.includes("rail LP01 is an LP: use variant LP")), "no variant + an LP rail: refused");
+  assert.ok(c3({ route: "A", variant: "BRIDGE", rail: "LP02" }).errors.some((e) => e.includes("use variant LP")));
   for (const [extra, acct, rail] of [[{ variant: "BANK" }, "10450", "AUGUSTUS"], [{ variant: "LP", lp_code: "LP03" }, "11510", "LP03"]]) {
     const p = { usd_amount: 6896.55, route: "A", corridor: "NGN-USD", ...extra };
     const js = chain([["otc.payout_returned", p], ["otc.payout_resent", { ...p, fee_usd: 2 }]]);
@@ -1171,6 +1197,61 @@ check("daily rates into BC: per-company cross rates, existing dates kept", () =>
   assert.ok(!ngnCo.some((r) => r.currencyCode === "NGN"));
   // a CSV day with only NGN: a USD company gets NGN (and CNGN off the default peg is untouched)
   assert.deepEqual(ratesToAdd("USD", new Set(), { "2026-12-09": { NGN: 1364.82 } }).map((r) => r.currencyCode), ["NGN"]);
+});
+
+check("CBN NGN: business days, weekend and holiday carry-forward, final once published", () => {
+  // Fri 11 Dec, Mon 14 Dec, Tue 15 Dec published; Wed 16 not yet
+  const series = { "2026-12-11": 1395.9937, "2026-12-14": 1397.0317, "2026-12-15": 1398.1756 };
+  assert.deepEqual(cbnNgnOn(series, "2026-12-14"), { rate: 1397.0317, rate_date: "2026-12-14", final: true });
+  assert.deepEqual(cbnNgnOn(series, "2026-12-12"), { rate: 1395.9937, rate_date: "2026-12-11", final: true }); // Saturday
+  assert.deepEqual(cbnNgnOn(series, "2026-12-13"), { rate: 1395.9937, rate_date: "2026-12-11", final: true }); // Sunday
+  assert.deepEqual(cbnNgnOn(series, "2026-12-16"), { rate: 1398.1756, rate_date: "2026-12-15", final: false }); // not published yet
+  // a weekday holiday (no rate for Thu 10) is final once a later day is published
+  assert.deepEqual(cbnNgnOn({ "2026-12-09": 1393.17, "2026-12-11": 1395.99 }, "2026-12-10"), { rate: 1393.17, rate_date: "2026-12-09", final: true });
+  // a weekend whose Friday isn't out yet is not final
+  assert.equal(cbnNgnOn({ "2026-12-10": 1394.79 }, "2026-12-12").final, false);
+  assert.equal(cbnNgnOn(series, "2026-12-01"), null);
+});
+
+check("daily rates into BC: rates that differ from the history are replaced", () => {
+  const day = { USD: 1, NGN: 1393.1736, CNGN: 1393.1736, USDT: 1, USDC: 1, OUSD: 1, USDB: 1, GBP: 0.77, EUR: 0.93, CAD: 1.44, GHS: 11.9, XOF: 608 };
+  const d = "2026-12-09";
+  const old = { ...day, NGN: 1364.82, CNGN: 1364.82 };
+  const inBc = (lcy, rates) => new Map(ratesToAdd(lcy, new Set(), { [d]: rates }).map((r, i) => [`${r.currencyCode}|${d}`, { id: `id${i}`, ...r }]));
+  // USD company: only NGN and CNGN moved
+  const usd = ratesToReplace("USD", inBc("USD", old), { [d]: day });
+  assert.deepEqual(usd.map((r) => r.body.currencyCode).sort(), ["CNGN", "NGN"]);
+  assert.equal(usd.find((r) => r.body.currencyCode === "NGN").body.exchangeRateAmount, 1393.1736);
+  assert.ok(usd.every((r) => r.id));
+  // NGN company: every currency's cross rate moved (CNGN stays 1:1 with NGN, so not)
+  const ngn = ratesToReplace("NGN", inBc("NGN", old), { [d]: day });
+  assert.equal(ngn.length, Object.keys(DEFAULT_RATES).length - 2);
+  assert.equal(ngn.find((r) => r.body.currencyCode === "USD").body.relationalExchangeRateAmount, 1393.1736);
+  // unchanged, or the same rate written another way: nothing to replace
+  assert.equal(ratesToReplace("USD", inBc("USD", day), { [d]: day }).length, 0);
+  const scaled = new Map([[`NGN|${d}`, { id: "x", exchangeRateAmount: 1, relationalExchangeRateAmount: 1 / 1393.1736 }]]);
+  assert.equal(ratesToReplace("USD", scaled, { [d]: day }).length, 0);
+});
+
+check("rate history: days without a CBN NGN rate are fetched again, manual days never", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const y = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const y2 = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10);
+  const y3 = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10);
+  const state = {
+    rateHistoryMeta: {
+      [y3]: { source: "historical" }, // OXR NGN: re-source
+      [y2]: { source: "manual" },
+      [y]: { source: "historical", ngn: { source: "cbn", final: true } },
+      [today]: { source: "latest", ngn: { source: "cbn", final: false } },
+    },
+  };
+  assert.deepEqual(datesToFetch(state, y3), [y3]);
+  assert.deepEqual(datesToFetch(state, y3, { cbn: false }), []);
+  assert.deepEqual(datesToFetch(state, y3, { force: true }), [y3, today]);
+  // today held with OXR's NGN: fetched again without forcing
+  state.rateHistoryMeta[today] = { source: "latest" };
+  assert.deepEqual(datesToFetch(state, y3), [y3, today]);
 });
 
 // ───────────────── Reconciling items and transaction matching ─────────────────

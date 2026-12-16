@@ -240,7 +240,8 @@ route("POST", "/api/v1/admin/clear", () => {
 // ── daily rates (Open Exchange Rates) ──
 // At start-up, fetch every day since OXR_HISTORY_FROM that is missing; then check hourly, which
 // picks up each new day and replaces the previous day's intraday rates with its closing rates.
-const dailyRates = () => syncRateHistory().then(() => loadClosedRatesIntoBc(store));
+// wait for the state store to load before touching the rate history
+const dailyRates = () => ready().then(() => syncRateHistory()).then(() => loadClosedRatesIntoBc(store));
 if (!oxrConfigured()) console.log("OXR_APP_ID not set: using the stored rates (set it to source daily rates from Open Exchange Rates)");
 else if (!process.env.VERCEL) {
   // In live mode each closed day then goes into BC's Currency Exchange Rates (server/bcRates.js):

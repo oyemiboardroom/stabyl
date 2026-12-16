@@ -23,7 +23,8 @@ import fs from "node:fs";
 import { ACCOUNTS, COMPANIES, DEFAULT_RATES, DIMENSIONS } from "./domain.js";
 import { ALL_BATCHES } from "./bc.js";
 import { bcConfig, customApiPath, missingLiveSettings } from "./bcConfig.js";
-import { dateRange, fetchOxrRates } from "./oxr.js";
+import { dateRange, fetchOxrRates, NGN_PEGGED } from "./oxr.js";
+import { cbnEnabled, cbnNgnOn, fetchCbnUsdNgn } from "./cbn.js";
 import { ratesToAdd } from "./bcRates.js";
 import { bcCall, bcFetch, BcError, eq, filter, getToken, listCompanies, resolveCompanies } from "./bcClient.js";
 
@@ -67,11 +68,15 @@ async function fetchDailyRates(range) {
   if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) || from > to) throw new Error(`Bad --rates range "oxr:${range}" (oxr:YYYY-MM-DD..YYYY-MM-DD)`);
   const dates = dateRange(from, to > today ? today : to);
   if (dates.length > 400) throw new Error(`--rates range is ${dates.length} days; fetch at most 400 at a time`);
-  console.log(`Fetching ${dates.length} day(s) of rates from Open Exchange Rates`);
+  console.log(`Fetching ${dates.length} day(s) of rates: NGN from the CBN${cbnEnabled() ? "" : " (off: CBN_RATES_URL=off)"}, others from Open Exchange Rates`);
+  // NGN (and CNGN) at the CBN official rate, as in the server's rate history (rateHistory.js)
+  const cbn = cbnEnabled() ? await fetchCbnUsdNgn() : null;
   const rows = [];
   for (const date of dates) {
     // today: latest rates (the day is not closed yet); past days: end-of-day historical rates
     const { rates } = await fetchOxrRates(date === today ? undefined : date);
+    const ngn = cbn && cbnNgnOn(cbn, date);
+    if (ngn) for (const c of ["NGN", ...NGN_PEGGED]) rates[c] = ngn.rate;
     for (const [currency, perUsd] of Object.entries(rates)) if (currency !== "USD") rows.push({ date, currency, perUsd });
   }
   return rows;

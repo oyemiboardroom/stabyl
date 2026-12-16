@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import AmountInput from "@/components/AmountInput";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { api } from "@/lib/api";
@@ -286,7 +287,7 @@ function Settings({ meta }) {
       notify(
         r.failed.length
           ? `${r.fetched.length} day(s) loaded; ${r.failed.length} failed: ${r.failed[0].error}`
-          : `Rates loaded from Open Exchange Rates (${r.fetched.length} day(s), latest ${r.rates_source.date}).`,
+          : `Rates loaded: NGN from the CBN, others from Open Exchange Rates (${r.fetched.length} day(s), latest ${r.rates_source.date}).`,
         r.failed.length ? "error" : "ok",
       );
     } catch (e) {
@@ -337,7 +338,11 @@ function Settings({ meta }) {
             }
           >
             {ratesSource.source === "openexchangerates"
-              ? `Open Exchange Rates · ${ratesSource.date} · as of ${new Date(ratesSource.as_of).toLocaleString()}`
+              ? `${
+                  ratesSource.ngn?.source === "cbn"
+                    ? `NGN: CBN official (NFEM), rate of ${ratesSource.ngn.rate_date}; others: `
+                    : ""
+                }Open Exchange Rates · ${ratesSource.date} · as of ${new Date(ratesSource.as_of).toLocaleString()}`
               : ratesSource.source === "manual"
                 ? "Edited by hand"
                 : "Default rates (set OXR_APP_ID to source daily rates)"}
@@ -454,14 +459,11 @@ function OtcCharges({ initial, className }) {
         {label}
       </span>
       <div className="flex items-center gap-2">
-        <input
-          type="number"
-          min="0"
-          step="any"
-          value={c[k]}
-          onChange={(e) => setC({ ...c, [k]: e.target.value })}
-          className="field w-full text-right font-mono"
-        />
+        {/Ngn$/.test(k) ? (
+          <AmountInput value={c[k]} onChange={(v) => setC({ ...c, [k]: v })} className="field w-full" />
+        ) : (
+          <input type="number" min="0" step="any" value={c[k]} onChange={(e) => setC({ ...c, [k]: e.target.value })} className="field w-full text-right font-mono" />
+        )}
         <span className="text-[11.5px] text-muted-foreground">{suffix}</span>
       </div>
       {hint && <span className="mt-1 block text-[11px] text-muted-foreground">{hint}</span>}
@@ -499,13 +501,10 @@ function OtcCharges({ initial, className }) {
                     />
                   </td>
                   <td className="py-1 pr-2">
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
+                    <AmountInput
                       value={r.amount_ngn}
-                      onChange={(e) => setRow(i, "amount_ngn", e.target.value)}
-                      className="field w-full text-right font-mono"
+                      onChange={(v) => setRow(i, "amount_ngn", v)}
+                      className="field w-full"
                     />
                   </td>
                   <td className="py-1 text-right">
@@ -553,10 +552,12 @@ function OtcCharges({ initial, className }) {
 
 const HISTORY_CCYS = ["NGN", "CNGN", "GBP", "EUR", "CAD", "GHS", "XOF"];
 const SOURCE_TAG = {
-  historical: ["Closing", "tone-ok", "OXR end-of-day rate"],
-  latest: ["Intraday", "tone-info", "OXR latest rate; replaced by the closing rate once the day ends"],
+  historical: ["Closing", "tone-ok", "End-of-day rates: NGN from the CBN, others from OXR"],
+  latest: ["Intraday", "tone-info", "Latest rates; replaced by the closing rates once the day ends and the CBN has published"],
+  awaiting: ["Awaiting CBN", "tone-warn", "The day has closed; NGN waits for the CBN's rate (normally out the next morning)"],
   manual: ["Manual", "tone-warn", "Edited by hand; not refetched"],
 };
+const todayIso = () => new Date().toISOString().slice(0, 10);
 
 function RateHistory({ reloadKey, className }) {
   const [rows, setRows] = useState(null);
@@ -592,7 +593,7 @@ function RateHistory({ reloadKey, className }) {
         </p>
       ) : (
         <div className="max-h-[480px] overflow-auto">
-          <table className="w-full min-w-[760px] border-collapse text-[12.5px]">
+          <table className="w-full min-w-[860px] border-collapse text-[12.5px]">
             <thead className="sticky top-0 bg-card">
               <tr className="border-b border-border bg-secondary/40 text-left">
                 <th className="th">Date</th>
@@ -602,6 +603,7 @@ function RateHistory({ reloadKey, className }) {
                     {c}
                   </th>
                 ))}
+                <th className="th" title="Where the NGN (and CNGN) rate comes from; a date means the CBN's last business day before this one">NGN source</th>
                 <th className="th text-right">NGN Δ</th>
                 <th className="th">As of</th>
                 <th className="th" title="Loaded into Business Central's Currency Exchange Rates (live mode, once the day has closed)">In BC</th>
@@ -611,7 +613,8 @@ function RateHistory({ reloadKey, className }) {
               {rows.map((r, i) => {
                 const prev = rows[i + 1]?.rates.NGN;
                 const delta = prev ? ((r.rates.NGN - prev) / prev) * 100 : null;
-                const [label, tone, hint] = SOURCE_TAG[r.source] || [r.source || "?", "tone-info", ""];
+                const status = r.source === "latest" && r.date < todayIso() ? "awaiting" : r.source;
+                const [label, tone, hint] = SOURCE_TAG[status] || [r.source || "?", "tone-info", ""];
                 return (
                   <tr key={r.date} className="border-b border-border/60 last:border-0">
                     <td className="px-4 py-2 font-mono text-[11.5px]">{r.date}</td>
@@ -625,6 +628,13 @@ function RateHistory({ reloadKey, className }) {
                         {fmt(r.rates[c])}
                       </td>
                     ))}
+                    <td className="px-4 py-2 font-mono text-[11px] text-muted-foreground">
+                      {r.ngn?.source === "cbn"
+                        ? `CBN${r.ngn.rate_date && r.ngn.rate_date !== r.date ? ` · ${r.ngn.rate_date.slice(5)}` : ""}`
+                        : r.source === "manual"
+                          ? "manual"
+                          : "OXR"}
+                    </td>
                     <td
                       className={`px-4 py-2 text-right font-mono text-[11px] tabular ${
                         delta == null || Math.abs(delta) < 0.005 ? "text-muted-foreground" : delta > 0 ? "text-destructive" : "text-[hsl(158_52%_21%)]"

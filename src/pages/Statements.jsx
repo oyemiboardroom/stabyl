@@ -1,4 +1,5 @@
 import { useState } from "react";
+import AmountInput from "@/components/AmountInput";
 import { Link, useSearch } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
 import { useApi } from "@/lib/useApi";
@@ -189,11 +190,11 @@ export default function Statements() {
               )
             )}
             <Field label={`Balance${spec?.currency ? ` (${spec.currency})` : ""}${spec?.items ? " — blank to total the items" : ""}`}>
-              <input value={form.balance} onChange={set("balance")} inputMode="decimal" className="field w-full" />
+              <AmountInput value={form.balance} onChange={(v) => setForm((f) => ({ ...f, balance: v }))} signed className="field w-full" />
             </Field>
             {spec?.interest && (
               <Field label="Accrued interest (NGN)">
-                <input value={form.interest} onChange={set("interest")} inputMode="decimal" className="field w-full" />
+                <AmountInput value={form.interest} onChange={(v) => setForm((f) => ({ ...f, interest: v }))} className="field w-full" />
               </Field>
             )}
             {spec?.items && (

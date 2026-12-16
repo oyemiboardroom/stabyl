@@ -7,6 +7,7 @@ import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, WALLET_BY_ASSET } from "
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
+const hasRate = (p) => p.rate !== undefined && p.rate !== null && p.rate !== "";
 
 // Line helper
 const L = (account, side, currency, amount, dims = {}, description = "", opts = {}) => ({
@@ -141,14 +142,25 @@ const deskFundedSP = (ctx, p) => [
 export function c3Economics(p) {
   const principal = num(p.principal_ngn);
   const fee = num(p.fee_ngn);
-  const usdOwed = p.usd_owed != null && p.usd_owed !== "" ? r2(p.usd_owed) : Math.floor((principal / num(p.client_rate)) * 100) / 100;
+  const usdOwed = p.usd_owed != null && p.usd_owed !== "" ? r2(p.usd_owed) : floorCents(principal / num(p.client_rate));
   const ngnPaid = r2(usdOwed * num(p.actual_rate));
   const spread = r2(principal - usdOwed * num(p.quoted_rate));
   const variance = r2(usdOwed * (num(p.actual_rate) - num(p.quoted_rate)));
   return { principal, fee, usdOwed, ngnPaid, spread, variance, margin: r2(principal + fee - ngnPaid) };
 }
 // USD the beneficiary is owed at a rate lock (C1): the same floor as C1's memo and C3
-export const lockUsdOwed = (lock) => Math.floor((num(lock.principal_ngn) / num(lock.client_rate)) * 100) / 100;
+// Round down to the cent; the epsilon keeps an exact quotient (9896549.25 ÷ 1435 = 6896.55) from
+// flooring a cent short on floating-point noise
+const floorCents = (n) => Math.floor(n * 100 + 1e-6) / 100;
+export const lockUsdOwed = (lock) => floorCents(num(lock.principal_ngn) / num(lock.client_rate));
+// C1: the naira principal for a destination amount at the client rate, rounded UP to the kobo so
+// the USD owed (principal ÷ rate, rounded down) gives the destination amount back
+export const principalFor = (dest, rate) => Math.ceil(num(dest) * num(rate) * 100 - 1e-6) / 100;
+// The corridor's destination currency (NGN-USD → USD); null when it pays out naira (USD-NGN)
+export const destCurrency = (corridor) => {
+  const to = String(corridor || "NGN-USD").split("-")[1];
+  return to && to !== "NGN" ? to : null;
+};
 // The payout's 21020 debit, by client like the C3's credit: payout_split (set by the server from
 // the trade's C3) is [{ client_id, trade_id, usd }]; without it, one line
 const payoutDebit = (p, usd, description) =>
@@ -178,6 +190,8 @@ export function checkVariant(p) {
   if (!ROUTE_A_VARIANTS.includes(v)) throw new Error(`variant must be ${ROUTE_A_VARIANTS.join(", ")}`);
   if (v === "LP" && !/^LP\d{2}$/.test(String(p.rail || ""))) throw new Error("Route A variant LP needs rail = the LP's code (LP01…LP99)");
   if (v === "BANK" && p.rail && p.rail !== "AUGUSTUS") throw new Error(`Route A variant BANK pays through Augustus: rail must be AUGUSTUS, not ${p.rail}`);
+  // No variant means BRIDGE: an LP's rail there is almost always a missed variant LP
+  if (v === "BRIDGE" && /^LP\d{2}$/.test(String(p.rail || ""))) throw new Error(`rail ${p.rail} is an LP: use variant LP, or the Bridge rail`);
   return v;
 }
 // R1 (dir "returned": 21020 opens again) and R2 (dir "paid": 21020 clears again) for one route.
@@ -340,18 +354,26 @@ export const RULES = [
     product: "OTC",
     memoOnly: true,
     title: "Rate agreed (Blotter confirmation, memo only)",
-    description: "The rate is locked and the Blotter confirmation and invoice are issued. No G/L entry in either company: a locked rate is a commitment. It is recorded so open locked quotes can be reported at month-end (D3); a lock that settles later than T+2 is not regular-way and may be an FX forward. The lock fixes the principal, customer fee and client rate: what the client deposits (C2). No route or quoted rate here: a trade can be filled in parts, on different routes, so each fill's C3 carries the route it takes and the quote it got. A refund (C2R) with no route takes the last fill's.",
+    description: "The rate is locked and the Blotter confirmation and invoice are issued. No G/L entry in either company: a locked rate is a commitment. It is recorded so open locked quotes can be reported at month-end (D3); a lock that settles later than T+2 is not regular-way and may be an FX forward. The lock fixes the principal, customer fee and client rate: what the client deposits (C2). As on the Blotter, the amount is entered in the corridor's destination currency (destination_amount): principal_ngn = destination_amount × client_rate, rounded up to the kobo (a USD-NGN lock, which pays out naira, takes principal_ngn). No route or quoted rate here: a trade can be filled in parts, on different routes, so each fill's C3 carries the route it takes and the quote it got. A refund (C2R) with no route takes the last fill's.",
     entities: [],
-    required: ["principal_ngn", "client_rate"],
-    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 15000000, fee_ngn: 7500, client_rate: 1448, expected_settlement_date: "2026-12-11", corridor: "NGN-USD" },
+    // principal_ngn or destination_amount: the server derives the principal from the destination
+    // amount (service.js resolveLock), as the Blotter does
+    required: ["client_rate"],
+    // Key order is the form's field order: corridor first, then the amount in its currency
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", destination_amount: 10000, client_rate: 1448, principal_ngn: 14480000, fee_ngn: 7500, expected_settlement_date: "2026-12-11" },
     build(p, ctx) {
-      const principal = num(p.principal_ngn);
-      const usdOwed = Math.floor((principal / num(p.client_rate)) * 100) / 100;
+      const dest = destCurrency(p.corridor);
+      const hasDest = dest && p.destination_amount !== undefined && p.destination_amount !== null && p.destination_amount !== "";
+      if (!hasDest && (p.principal_ngn === undefined || p.principal_ngn === null || p.principal_ngn === "")) throw new Error(dest ? "principal_ngn or destination_amount is required" : "principal_ngn is required");
+      const principal = hasDest ? principalFor(p.destination_amount, p.client_rate) : num(p.principal_ngn);
+      const usdOwed = lockUsdOwed({ principal_ngn: principal, client_rate: p.client_rate });
       const settle = p.expected_settlement_date || ctx.valueDate;
       const days = Math.round((Date.parse(settle) - Date.parse(ctx.valueDate)) / 86400000);
       if (!Number.isFinite(days) || days < 0) throw new Error("expected_settlement_date must be on or after value_date");
       const rows = [
-        ["USD owed at the locked rate", usdOwed, "USD"],
+        ...(hasDest ? [[`Destination amount (${dest})`, r2(p.destination_amount), dest]] : []),
+        ["Principal (NGN)", principal, "NGN"],
+        [`${dest || "USD"} owed at the locked rate`, usdOwed, dest || "USD"],
         ["Settles in (days)", days, ""],
         ["Regular-way (≤ T+2)", days <= 2 ? "Yes" : "No: report at month-end as a possible FX forward (D3)", ""],
       ];
@@ -636,11 +658,18 @@ export const RULES = [
     title: "Route A: desk buys stablecoin on the order book",
     description: "The desk buys USDT/USDC with its NGN on Stabyl Pro; the coin lands in the DFNS hot wallet. 10310 is relieved at the rate the desk NGN was booked at in A1 (normally the same deal rate); any difference goes to 79010. A fee charged to the desk's own side is internal (no entry); a third-party maker's fee is A2b.",
     entities: ["STABYL-PAY"],
-    required: ["amount_ngn", "amount_received", "rate"],
-    sample: { trade_id: "TRD-20261208-0051", amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, rate: 1435, corridor: "NGN-USD", route: "A" },
+    // rate is derived (NGN spent ÷ coin received): the lines use the two amounts only, so a typed
+    // rate was a label that could disagree with them. One sent is ignored, with a warning.
+    required: ["amount_ngn", "amount_received"],
+    sample: { trade_id: "TRD-20261208-0051", amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, corridor: "NGN-USD", route: "A" },
     build(p, ctx) {
       const asset = p.asset || "USDT";
+      if (!(num(p.amount_received) > 0)) throw new Error("amount_received must be positive");
+      const rate = Math.round((num(p.amount_ngn) / num(p.amount_received)) * 10000) / 10000;
+      const warnings = hasRate(p) && Math.abs(num(p.rate) - rate) >= 0.005 ? [`rate ${p.rate} ignored: the fill's rate is NGN spent ÷ ${asset} received = ${rate}`] : [];
       return {
+        warnings,
+        memo: { title: "Desk fill", rows: [[`Fill rate (NGN per ${asset})`, rate, ""]] },
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route },
         documents: [
           {

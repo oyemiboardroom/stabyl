@@ -1,4 +1,5 @@
 import { useState } from "react";
+import AmountInput from "@/components/AmountInput";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown, ChevronRight, Play } from "lucide-react";
 import { useApi } from "@/lib/useApi";
@@ -363,7 +364,7 @@ function ItemForm({ rec, ccy, asOf, initial, onDone, onCancel }) {
         <option value="ledger">In the ledger only</option>
         <option value="statement">On the statement only</option>
       </select>
-      <input value={f.amount} onChange={set("amount")} placeholder={`Amount (${ccy}), signed`} inputMode="decimal" className="field" />
+      <AmountInput value={f.amount} onChange={(v) => setF((x) => ({ ...x, amount: v }))} signed placeholder={`Amount (${ccy}), signed`} className="field" />
       <input value={f.reference} onChange={set("reference")} placeholder="Reference (trade / journal / statement)" className="field" />
       <input value={f.reason} onChange={set("reason")} placeholder="Reason and who is dealing with it" className="field col-span-2" />
       <label className="col-span-2 flex items-center gap-2 text-muted-foreground">

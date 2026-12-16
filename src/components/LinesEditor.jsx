@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from "lucide-react";
 import { isBalanced, lineTotals } from "@/lib/journal";
 import { formatMoney } from "@/lib/format";
+import AmountInput from "@/components/AmountInput";
 
 const CELL = "h-8 w-full rounded-sm border border-input bg-background px-2 text-[12px] outline-none focus:border-primary";
 
@@ -52,22 +53,10 @@ export default function LinesEditor({ lines = [], accounts = [], currency = "NGN
                   <input value={line.description || ""} onChange={(event) => update(index, { description: event.target.value })} placeholder="Line narration" className={CELL} />
                 </td>
                 <td className="px-3 py-2">
-                  <input
-                    value={line.debit || ""}
-                    onChange={(event) => update(index, { debit: toAmount(event.target.value), credit: 0 })}
-                    inputMode="decimal"
-                    placeholder="0"
-                    className={`${CELL} text-right font-mono tabular`}
-                  />
+                  <AmountInput value={line.debit || ""} onChange={(v) => update(index, { debit: toAmount(v), credit: 0 })} placeholder="0" className={CELL} />
                 </td>
                 <td className="px-3 py-2">
-                  <input
-                    value={line.credit || ""}
-                    onChange={(event) => update(index, { credit: toAmount(event.target.value), debit: 0 })}
-                    inputMode="decimal"
-                    placeholder="0"
-                    className={`${CELL} text-right font-mono tabular`}
-                  />
+                  <AmountInput value={line.credit || ""} onChange={(v) => update(index, { credit: toAmount(v), debit: 0 })} placeholder="0" className={CELL} />
                 </td>
                 <td className="px-2 py-2 text-center">
                   <button
