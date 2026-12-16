@@ -2,7 +2,8 @@
 // Run: npm run test:engine
 import assert from "node:assert/strict";
 import { DEFAULT_RATES } from "./domain.js";
-import { buildJournal, ledgerFrom, lotFrom } from "./engine.js";
+import { buildJournal, ledgerFrom, lotFrom, stageCode, stbDocumentNo } from "./engine.js";
+import { makeDocNoFactory, nextStamp } from "./docno.js";
 import { buildBcRequest, sameDocument } from "./bc.js";
 import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
@@ -12,7 +13,10 @@ import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
 import { datesToFetch } from "./rateHistory.js";
 
-const ctx = { rates: DEFAULT_RATES, docNoFactory: () => "TEST" };
+// A trade step takes the trade's stamp (fixed here); anything else a placeholder
+const STAMP = "1765843200";
+const DOCNO = ({ tradeId, stage, fill }) => (tradeId ? stbDocumentNo(STAMP, stage, fill) : "TEST");
+const ctx = { rates: DEFAULT_RATES, docNoFactory: DOCNO };
 const build = (event_type, payload, value_date = "2026-12-09") => buildJournal({ event_type, external_id: "T", value_date, payload }, ctx);
 const line = (doc, acct) => doc.lines.find((l) => l.account_no === acct);
 // Build events in order, each seeing the ledger of the ones before it (as the service does).
@@ -21,7 +25,7 @@ const chain = (steps) => {
   const done = [];
   for (const [event_type, payload, ngn = DEFAULT_RATES.NGN] of steps) {
     const rates = { ...DEFAULT_RATES, NGN: ngn, CNGN: ngn };
-    done.push(buildJournal({ event_type, external_id: "T", value_date: "2026-12-09", payload }, { rates, docNoFactory: () => "TEST", book: ledgerFrom(done) }));
+    done.push(buildJournal({ event_type, external_id: "T", value_date: "2026-12-09", payload }, { rates, docNoFactory: DOCNO, book: ledgerFrom(done) }));
   }
   return done;
 };
@@ -70,7 +74,7 @@ check("C3 matches OTC guide §5 (per transaction)", () => {
 });
 
 check("C3 matches OTC guide §9 (daily batch)", () => {
-  const j = build("otc.conversion_executed", { principal_ngn: 50000000, fee_ngn: 25000, usd_owed: 34482.76, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" });
+  const j = build("otc.conversion_executed", { principal_ngn: 50000000, fee_ngn: 25000, usd_owed: 34482.76, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" });
   const d = j.documents[0];
   assert.equal(line(d, "21010").debit, 34860.63);
   assert.equal(line(d, "40190").debit, 120.15);
@@ -116,7 +120,7 @@ check("21010 and 13013 clear in USD as well as NGN when the deal rate ≠ the da
     return [Math.round(fcy * 100) / 100 + 0, Math.round(lcy * 100) / 100 + 0];
   };
   const deposit = ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }];
-  const trade = ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }];
+  const trade = ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }];
   const margin = ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }];
   const routeA = run([deposit, trade, ["otc.desk_funded", { amount_ngn: 9896549.25, rate: 1435, corridor: "NGN-USD", route: "A" }], margin]);
   assert.deepEqual(net(routeA, "21010"), [0, 0], "21010 (NGN, USD) after C2 + C3");
@@ -162,7 +166,7 @@ check("A1, B1 and P2 recharge KongaPay's payout fee to Stabyl Payments", () => {
 // Console charges reach the rules through ctx.charges; a payload value still wins
 check("OTC charges from the console: KongaPay fee schedule and markup, P7 markup, C5 monthly fee", () => {
   const charges = { kongapayFeeSchedule: [{ from: "2026-01-01", amount_ngn: 75 }, { from: "2026-12-10", amount_ngn: 100 }], kongapayFeeMarkupPct: 10, costOfFundsMarkupPct: 8, serviceFeeMonthlyNgn: 2000000 };
-  const opts = { rates: DEFAULT_RATES, docNoFactory: () => "TEST", charges };
+  const opts = { rates: DEFAULT_RATES, docNoFactory: DOCNO, charges };
   const run = (event_type, payload, value_date = "2026-12-09") => buildJournal({ event_type, external_id: "T", value_date, payload }, opts);
   const lines = (j, c) => j.documents.find((d) => d.company === c).lines;
   const a1 = run("otc.desk_funded", { amount_ngn: 1435000, rate: 1435, corridor: "NGN-USD", route: "A" });
@@ -188,7 +192,7 @@ check("21010, 13013 and 10310 clear in USD when the daily rate moves between C2,
   const js = chain([
     ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }, 1450], // T−1
     ["otc.client_deposit", { amount_ngn: 20010000, corridor: "NGN-USD" }, 1441], // today's new inflow, stays open
-    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }, 1440],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }, 1440],
     ["otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, corridor: "NGN-USD", route: "A" }, 1440],
     ["otc.desk_purchase", { amount_ngn: 9896549.25, asset: "USDT", amount_received: 6891.75, rate: 1436, corridor: "NGN-USD", route: "A" }, 1440],
     ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }, 1442],
@@ -208,8 +212,8 @@ check("21010, 13013 and 10310 clear in USD when the daily rate moves between C2,
       ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }, 1450],
       ["otc.client_deposit", { amount_ngn: 20010000, corridor: "NGN-USD" }, 1441],
     ],
-    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }, 1440],
-    ["otc.conversion_executed", { principal_ngn: 20000000, fee_ngn: 10000, client_rate: 1452, quoted_rate: 1433, actual_rate: 1436, route: "B-DIRECT", rail: "LP02", corridor: "NGN-USD" }, 1447],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }, 1440],
+    ["otc.conversion_executed", { principal_ngn: 20000000, fee_ngn: 10000, client_sell_rate: 1452, quoted_buy_rate: 1433, actual_buy_rate: 1436, route: "B-DIRECT", rail: "LP02", corridor: "NGN-USD" }, 1447],
   ]);
   assert.deepEqual(netOf(later, SP, "21010"), [0, 0], "21010 clears in NGN and USD");
 });
@@ -219,7 +223,7 @@ check("pre-funded trade (P1, P2, C3 prefunded, P3, P4, C4, P5, P6, P7): 11010 cl
   const js = chain([
     ["otc.facility_drawdown", { amount_ngn: 9896549.25 }, 1450],
     ["otc.prefunded_funding", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", usd_due: 6896.55, corridor: "NGN-USD" }, 1450],
-    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", prefunded: true }, 1450],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", prefunded: true }, 1450],
     ["otc.lp_confirmed", { usd_amount: 6896.55, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, 1450],
     ["otc.prefunded_client_paid", { amount_ngn: 10005000, corridor: "NGN-USD" }, 1462], // client pays days later
     ["otc.prefunded_released", { amount_ngn: 10005000 }, 1462],
@@ -327,13 +331,13 @@ check("C1 records the locked quote with no G/L entry", () => {
   assert.deepEqual(j.errors, []);
   assert.equal(j.documents.length, 0);
   assert.equal(j.memoOnly, true);
-  const late = build("otc.rate_agreed", { trade_id: "TRD-1", principal_ngn: 1e6, client_rate: 1450, expected_settlement_date: "2026-12-20" }, "2026-12-10");
+  const late = build("otc.rate_agreed", { trade_id: "TRD-1", principal_ngn: 1e6, client_sell_rate: 1450, expected_settlement_date: "2026-12-20" }, "2026-12-10");
   assert.ok(late.memo.rows.some(([k, v]) => k.startsWith("Regular-way") && String(v).startsWith("No")));
 });
 
 check("C1 from a destination amount: principal = destination × client rate, rounded up to the kobo, and the amount owed gives it back", () => {
   const row = (j, k) => j.memo.rows.find(([name]) => name.startsWith(k))?.[1];
-  const j = build("otc.rate_agreed", { corridor: "NGN-USD", destination_amount: 10000, client_rate: 1448 }, "2026-12-10");
+  const j = build("otc.rate_agreed", { corridor: "NGN-USD", destination_amount: 10000, client_sell_rate: 1448 }, "2026-12-10");
   assert.deepEqual(j.errors, []);
   assert.equal(row(j, "Principal"), 14480000);
   assert.equal(row(j, "Destination amount (USD)"), 10000);
@@ -342,15 +346,29 @@ check("C1 from a destination amount: principal = destination × client rate, rou
   assert.equal(principalFor(100.01, 1448.37), 144851.49);
   // Round trips, including quotients that sit on a floating-point edge
   for (const [d, r] of [[6896.55, 1435], [100.01, 1448.37], [10359.11, 1448], [0.01, 1500.5], [947668.65, 1515], [152718.39, 1631.47]])
-    assert.equal(lockUsdOwed({ principal_ngn: principalFor(d, r), client_rate: r }), d, `${d} @ ${r}`);
+    assert.equal(lockUsdOwed({ principal_ngn: principalFor(d, r), client_sell_rate: r }), d, `${d} @ ${r}`);
   // GBP corridor labels the currency
-  const gbp = build("otc.rate_agreed", { corridor: "NGN-GBP", destination_amount: 145000, client_rate: 1940 }, "2026-12-10");
+  const gbp = build("otc.rate_agreed", { corridor: "NGN-GBP", destination_amount: 145000, client_sell_rate: 1940 }, "2026-12-10");
   assert.equal(row(gbp, "GBP owed"), 145000);
   // USD-NGN pays out naira: the typed principal, not the destination amount
-  const usdNgn = build("otc.rate_agreed", { corridor: "USD-NGN", destination_amount: 5, principal_ngn: 1e6, client_rate: 1450 }, "2026-12-10");
+  const usdNgn = build("otc.rate_agreed", { corridor: "USD-NGN", destination_amount: 5, principal_ngn: 1e6, client_sell_rate: 1450 }, "2026-12-10");
   assert.equal(row(usdNgn, "Principal"), 1e6);
-  const none = build("otc.rate_agreed", { corridor: "NGN-USD", client_rate: 1448 }, "2026-12-10");
+  const none = build("otc.rate_agreed", { corridor: "NGN-USD", client_sell_rate: 1448 }, "2026-12-10");
   assert.ok(none.errors.some((e) => e.includes("principal_ngn or destination_amount is required")));
+});
+
+check("Rates: client_sell_rate, quoted_buy_rate, actual_buy_rate; a journal stored with client_rate / quoted_rate / actual_rate reads the same; C1 shows its quoted buy rate", () => {
+  const base = { principal_ngn: 14500000, fee_ngn: 5000, client_sell_rate: 1450, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" };
+  assert.deepEqual(c3Economics({ ...base, quoted_buy_rate: 1430, actual_buy_rate: 1433 }), c3Economics({ ...base, quoted_rate: 1430, actual_rate: 1433 }));
+  // client_rate (stored before the rename) reads as client_sell_rate
+  const { client_sell_rate, ...noSell } = base;
+  assert.deepEqual(c3Economics({ ...noSell, client_rate: client_sell_rate, quoted_rate: 1430, actual_rate: 1433 }), c3Economics({ ...base, quoted_buy_rate: 1430, actual_buy_rate: 1433 }));
+  assert.equal(lockUsdOwed({ principal_ngn: 14500000, client_rate: 1450 }), 10000);
+  const e = c3Economics({ ...base, quoted_buy_rate: 1430, actual_buy_rate: 1433 });
+  assert.deepEqual([e.usdOwed, e.ngnPaid, e.spread, e.variance], [10000, 14330000, 200000, 30000]);
+  const lock = build("otc.rate_agreed", { corridor: "NGN-USD", destination_amount: 10000, client_sell_rate: 1450, quoted_buy_rate: 1430 }, "2026-12-10");
+  assert.equal(lock.memo.rows.find(([k]) => k.startsWith("Quoted buy rate"))?.[1], 1430);
+  assert.equal(lock.memo.rows.find(([k]) => k.startsWith("Expected spread"))?.[1], 200000);
 });
 
 check("FX forward: a C3 on a lock settling later than T+2 moves the market move since the lock out of 40110 into 79050; month-end MTM to 11910 / 79050", () => {
@@ -378,7 +396,7 @@ check("FX forward: a C3 on a lock settling later than T+2 moves the market move 
 check("narrations show their formula: C3 fee, spread and variance; realised FX against the book rate; all within BC's 100 characters", () => {
   const [dep, c3] = chain([
     ["otc.client_deposit", { trade_id: "TRD-261209-0064", client_id: "CL-1", amount_ngn: 14007000, corridor: "NGN-USD" }, 1369],
-    ["otc.conversion_executed", { trade_id: "TRD-261209-0064", client_id: "CL-1", principal_ngn: 14000000, fee_ngn: 7000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-INC", rail: "LP03", corridor: "NGN-USD" }, 1369],
+    ["otc.conversion_executed", { trade_id: "TRD-261209-0064", client_id: "CL-1", principal_ngn: 14000000, fee_ngn: 7000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-INC", rail: "LP03", corridor: "NGN-USD" }, 1369],
   ]);
   const d = c3.documents[0];
   assert.equal(line(d, "40120").description, "Customer fee: NGN 7,000 @ 1435");
@@ -386,11 +404,11 @@ check("narrations show their formula: C3 fee, spread and variance; realised FX a
   assert.equal(line(d, "40190").description, "Execution variance: USD 9,655.17 × (1435 − 1430) @ 1435");
   assert.match(line(d, "79010").description, /^Realised FX on 21010: NGN 14,007,000 @ 1435 \(deal\) vs @ 1369 \(book\)$/);
   for (const j of [dep, c3]) for (const doc of j.documents) for (const l of doc.lines) assert.ok(l.description.length <= 100, l.description);
-  const flat = build("otc.conversion_executed", { trade_id: "T", principal_ngn: 1e6, fee_ngn: 0, client_rate: 1450, quoted_rate: 1430, actual_rate: 1430, route: "B-VIA", corridor: "NGN-USD" }).documents[0];
+  const flat = build("otc.conversion_executed", { trade_id: "T", principal_ngn: 1e6, fee_ngn: 0, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1430, route: "B-VIA", corridor: "NGN-USD" }).documents[0];
   assert.ok(!line(flat, "40120") && !line(flat, "40190"), "no fee and no variance: no lines");
 });
 
-check("per-transaction OTC steps post under trade ID + step code; A3a and A3b stay distinct; ≤ 20 characters", () => {
+check("per-transaction OTC steps post under the trade's stamp + fill + step code; A3a and A3b stay distinct; ≤ 20 characters", () => {
   const T = "TRD-20261210-0071";
   const c = { corridor: "NGN-USD", route: "A", trade_id: T };
   const docNo = (type, p) => {
@@ -398,19 +416,65 @@ check("per-transaction OTC steps post under trade ID + step code; A3a and A3b st
     assert.deepEqual(j.errors, [], type);
     return j.documentNo;
   };
-  assert.equal(docNo("otc.client_deposit", { amount_ngn: 10005000 }), "TRD-261210-0071-C2");
-  assert.equal(docNo("otc.conversion_executed", { principal_ngn: 1e7, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, rail: "STABYLPRO" }), "TRD-261210-0071-C3");
+  assert.equal(docNo("otc.client_deposit", { amount_ngn: 10005000 }), `STB-${STAMP}-1C2`);
+  assert.equal(docNo("otc.conversion_executed", { principal_ngn: 1e7, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, rail: "STABYLPRO" }), `STB-${STAMP}-1C3`);
   const a3a = docNo("otc.stablecoin_conversion", { from_asset: "USDT", to_asset: "USDC", amount_sent: 100, amount_received: 100, rail: "CODEX" });
   const a3b = docNo("otc.stablecoin_conversion", { from_asset: "USDC", to_asset: "OUSD", amount_sent: 100, amount_received: 100, rail: "OPENFX" });
-  assert.deepEqual([a3a, a3b], ["TRD-261210-0071-A3A", "TRD-261210-0071-A3B"]);
-  assert.equal(docNo("otc.bridge_payout", { usd_amount: 100 }), "TRD-261210-0071-A4A5");
-  // Every per-trade rule: a distinct code, and the longest fits BC's Code[20]
+  assert.deepEqual([a3a, a3b], [`STB-${STAMP}-1A3A`, `STB-${STAMP}-1A3B`]);
+  assert.equal(docNo("otc.bridge_payout", { usd_amount: 100 }), `STB-${STAMP}-1A4A5`);
+  // Every per-trade rule: a distinct code, and the longest (fill 9) fits BC's Code[20]
   const codes = RULES.filter((r) => r.tradeStep).flatMap((r) => (typeof r.tradeStep === "function" ? [...new Set([r.tradeStep({ to_asset: "OUSD" }), r.tradeStep({ to_asset: "USDC" }), r.tradeStep({ deposit_seq: 26 }), r.tradeStep({ payment_seq: 26 })])] : [r.tradeStep]));
   assert.equal(new Set(codes).size, codes.length, `duplicate step codes: ${codes}`);
-  for (const code of codes) assert.ok(`TRD-261210-0071-${code}`.length <= 20, code);
-  // No trade_id (batch mode, facility-level steps): the generic number
+  for (const code of codes) assert.match(stbDocumentNo(STAMP, code, 9), /^STB-\d{10}-[1-9][A-Z0-9]{2,5}$/, code);
+  for (const code of codes) assert.ok(stbDocumentNo(STAMP, code, 9).length <= 20, code);
+  // No trade_id (batch mode, facility-level steps): a number of its own
   assert.equal(build("otc.client_deposit", { amount_ngn: 1, corridor: "NGN-USD" }).documentNo, "TEST");
   assert.equal(build("otc.facility_drawdown", { amount_ngn: 1, trade_id: T }).documentNo, "TEST");
+});
+
+check("Document No. STB-<stamp>-<fill><step>: every rule's stage fits; a trade keeps its first step's stamp; stamps never repeat; old trades and corrections keep theirs", () => {
+  for (const r of RULES) {
+    const stage = stageCode(r, r.sample || {});
+    assert.match(stage, /^[A-Z0-9]{2,4}$/, `${r.code}: stage "${stage}"`);
+    assert.ok(stbDocumentNo(STAMP, stage, 9).length <= 20, r.code);
+  }
+  const seq = {};
+  const journals = [];
+  let clock = 1765843200;
+  const stage = (tradeId, st, fill = 1, keep = null) => {
+    const docNo = makeDocNoFactory({ journals, seq, keep, nowSec: () => clock })({ tradeId, stage: st, fill });
+    journals.push({ document_no: docNo, payload: { trade_id: tradeId } });
+    return docNo;
+  };
+  // One trade: C1 stamps it; every later step and fill reuses the stamp, even staged later
+  const T = "TRD-261216-0009";
+  const c1 = stage(T, "C1");
+  clock += 3600;
+  const rest = [["C2"], ["C3"], ["C3", 2], ["A1"], ["B1", 2], ["C4"]].map(([st, f]) => stage(T, st, f));
+  assert.deepEqual([c1, ...rest], ["1C1", "1C2", "1C3", "2C3", "1A1", "2B1", "1C4"].map((x) => `STB-1765843200-${x}`));
+  // Two trades and a non-trade document in the same second: three stamps
+  clock = 1765900000;
+  const a = stage("TRD-261216-0010", "C2");
+  const b = stage("TRD-261216-0011", "C2");
+  const g = stage(null, "T2");
+  assert.deepEqual([a, b, g], ["STB-1765900000-1C2", "STB-1765900001-1C2", "STB-1765900002-1T2"]);
+  // A preview shows the next stamp without taking it
+  const peek = makeDocNoFactory({ journals, seq, dryRun: true, nowSec: () => clock })({ tradeId: null, stage: "W1" });
+  assert.equal(peek, "STB-1765900003-1W1");
+  assert.equal(seq.stamp, 1765900002);
+  // A trade begun under TRD- numbers keeps them
+  journals.push({ document_no: "TRD-261209-0001-C3", payload: { trade_id: "TRD-261209-0001" } });
+  assert.equal(stage("TRD-261209-0001", "C4"), "TRD-261209-0001-C4");
+  assert.equal(stage("TRD-261209-0001", "B1", 2), "TRD-261209-00012B1");
+  // A new trade's ID is a stamp (STB-<stamp>): its steps post under it, and the next stamp skips it
+  const id = `STB-${nextStamp({ journals, seq, nowSec: () => clock })}`;
+  assert.equal(id, "STB-1765900003");
+  assert.deepEqual([stage(id, "C1"), stage(id, "C2"), stage(id, "C3", 2)], ["STB-1765900003-1C1", "STB-1765900003-1C2", "STB-1765900003-2C3"]);
+  assert.equal(nextStamp({ journals, seq, nowSec: () => clock }), 1765900004);
+  // A correction keeps its own stamp
+  assert.equal(stage(null, "MJ", 1, "STB-1765000000-1MJ"), "STB-1765000000-1MJ");
+  assert.equal(stage(null, "MJ", 1, "MJ-261209-0004"), "STB-1765900004-1MJ", "an old-format number is replaced");
+  for (const j of journals) assert.ok(j.document_no.length <= 20, j.document_no);
 });
 
 check("Route A variant BANK: USDC → Augustus 10450 → payout; 10310, 10322, 10450 and 21020 clear", () => {
@@ -418,7 +482,7 @@ check("Route A variant BANK: USDC → Augustus 10450 → payout; 10310, 10322, 1
   const a = { route: "A", variant: "BANK", corridor: "NGN-USD" };
   const js = chain([
     ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }],
-    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, rail: "AUGUSTUS", ...a }],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, rail: "AUGUSTUS", ...a }],
     ["otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, ...a }],
     ["otc.desk_purchase", { amount_ngn: 9896549.25, asset: "USDC", amount_received: 6896.55, rate: 1435, ...a }],
     ["otc.bank_offramp", { usdc_sent: 6896.55, usd_received: 6896.55, gas_usd: 0.4, ...a }],
@@ -442,7 +506,7 @@ check("Route A variant LP: USDT → external LP (11510) → LP confirms payout; 
   const a = { route: "A", variant: "LP", corridor: "NGN-USD" };
   const js = chain([
     ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }],
-    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, rail: "LP01", ...a }],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, rail: "LP01", ...a }],
     ["otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, ...a }],
     ["otc.desk_purchase", { amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, rate: 1435, ...a }],
     ["otc.lp_stablecoin_sent", { usdt_sent: 6896.55, lp_code: "LP01", gas_usd: 1.1, ...a }],
@@ -456,7 +520,7 @@ check("Route A variant LP: USDT → external LP (11510) → LP confirms payout; 
 });
 
 check("Route A variants: C3 checks variant against route and rail; R1 / R2 use the variant's account", () => {
-  const c3 = (extra) => build("otc.conversion_executed", { principal_ngn: 1e7, fee_ngn: 0, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, corridor: "NGN-USD", ...extra });
+  const c3 = (extra) => build("otc.conversion_executed", { principal_ngn: 1e7, fee_ngn: 0, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, corridor: "NGN-USD", ...extra });
   assert.deepEqual(c3({ route: "A", variant: "LP", rail: "LP01" }).errors, []);
   assert.ok(c3({ route: "A", variant: "LP", rail: "STABYLPRO" }).errors.some((e) => e.includes("LP needs rail")));
   assert.ok(c3({ route: "A", variant: "BANK", rail: "BRIDGE" }).errors.some((e) => e.includes("AUGUSTUS")));
@@ -478,8 +542,9 @@ check("Route A variants: C3 checks variant against route and rail; R1 / R2 use t
 });
 
 check("document numbers longer than BC's 20 characters are rejected at staging", () => {
-  const p = { ...RULES.find((r) => r.code === "otc.conversion_executed").sample, trade_id: "TRD-20261207-000000042" };
-  assert.ok(build("otc.conversion_executed", p).errors.some((e) => e.includes("Business Central allows 20")));
+  const p = RULES.find((r) => r.code === "otc.conversion_executed").sample;
+  const j = buildJournal({ event_type: "otc.conversion_executed", external_id: "T", value_date: "2026-12-09", payload: p }, { ...ctx, docNoFactory: () => "STB-17658432000-1C3XY" });
+  assert.ok(j.errors.some((e) => e.includes("Business Central allows 20")), JSON.stringify(j.errors));
 });
 
 check("COMPANY (Global Dimension 1) is on every line, set from the posting company, and sent to BC", () => {
@@ -496,7 +561,7 @@ check("COMPANY (Global Dimension 1) is on every line, set from the posting compa
 });
 
 check("missing ROUTE on an OTC revenue line is rejected", () => {
-  const j = build("otc.conversion_executed", { principal_ngn: 1e7, fee_ngn: 0, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, rail: "LP01", corridor: "NGN-USD" });
+  const j = build("otc.conversion_executed", { principal_ngn: 1e7, fee_ngn: 0, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, rail: "LP01", corridor: "NGN-USD" });
   assert.ok(j.errors.some((e) => e.includes("ROUTE is mandatory")));
 });
 
@@ -744,7 +809,7 @@ check("BR3 switches 10325 from USDB to OUSD at carrying value; a value differenc
     ["treasury.bridge_usdb_to_ousd", { usdb_amount: 1000, ousd_amount: 1000, ousd_price: 0.999 }],
   ];
   const done = [];
-  for (const [event_type, payload] of steps) done.push(buildJournal({ event_type, external_id: "T", value_date: "2026-10-31", payload }, { rates: DEFAULT_RATES, docNoFactory: () => "TEST", book: ledgerFrom(done) }));
+  for (const [event_type, payload] of steps) done.push(buildJournal({ event_type, external_id: "T", value_date: "2026-10-31", payload }, { rates: DEFAULT_RATES, docNoFactory: DOCNO, book: ledgerFrom(done) }));
   const usdb = netOf(done, "STABYL-PAY", "10325");
   assert.equal(lcyOn(done[1].documents[0], "10325", (l) => l.currency === "USDB"), -1000);
   assert.equal(lcyOn(done[1].documents[0], "10325", (l) => l.currency === "OUSD"), 999);
@@ -759,7 +824,7 @@ const lotChain = (steps) => {
   for (const [id, event_type, payload, ngn, sources] of steps) {
     const rates = { ...DEFAULT_RATES, NGN: ngn, CNGN: ngn };
     const book = sources ? lotFrom(done, sources) : ledgerFrom(done);
-    const j = buildJournal({ event_type, external_id: id, value_date: "2026-12-09", payload }, { rates, docNoFactory: () => "TEST", book });
+    const j = buildJournal({ event_type, external_id: id, value_date: "2026-12-09", payload }, { rates, docNoFactory: DOCNO, book });
     assert.deepEqual(j.errors, [], `${id} ${event_type}`);
     done.push({ ...j, id, funding: sources ? { sources } : null });
   }
@@ -772,7 +837,7 @@ const lotNet = (journals, sources, acct) => {
 };
 const lcyOf = (j, acct) => c2r(j.documents.flatMap((d) => d.lines).filter((l) => l.account_no === acct).reduce((s, l) => s + l.debit - l.credit, 0));
 const dep = (amount_ngn) => ["otc.client_deposit", { amount_ngn, corridor: "NGN-USD" }];
-const conv = (principal_ngn, fee_ngn, extra = {}) => ["otc.conversion_executed", { principal_ngn, fee_ngn, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD", ...extra }];
+const conv = (principal_ngn, fee_ngn, extra = {}) => ["otc.conversion_executed", { principal_ngn, fee_ngn, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD", ...extra }];
 
 check("a C3 linked to its C2 relieves 21010 at that C2's rate, not the pool's", () => {
   const js = lotChain([
@@ -791,7 +856,7 @@ check("a short deposit and its top-up (C2, C2B) feed one C3 at their blended rat
     ["S2", "otc.client_deposit", { amount_ngn: 5007500, corridor: "NGN-USD", trade_id: "TRD-20261211-0001", deposit_seq: 2 }, 1380, null],
     ["S3", ...conv(15000000, 7500), 1367, ["S1", "S2"]],
   ]);
-  assert.ok(js[1].documentNo.endsWith("-C2B"), `top-up posts as -C2B (got ${js[1].documentNo})`);
+  assert.ok(js[1].documentNo.endsWith("-1C2B"), `top-up posts as -1C2B (got ${js[1].documentNo})`);
   assert.equal(lcyOf(js[2], "21010"), c2r(-(lcyOf(js[0], "21010") + lcyOf(js[1], "21010"))), "C3 debits 21010 at both deposits' USD");
   assert.deepEqual(lotNet(js, ["S1", "S2"], "21010"), [0, 0], "the trade's lot clears");
 });
@@ -800,9 +865,9 @@ check("batch C3 split per client: each client's 21010 clears by CUSTOMER; revenu
   const rates = (ngn) => ({ ...DEFAULT_RATES, NGN: ngn, CNGN: ngn });
   const mk = (id, cl, amt, ngn) => ({ ...buildJournal({ event_type: "otc.client_deposit", external_id: id, value_date: "2026-12-12", payload: { amount_ngn: amt, client_id: cl, corridor: "NGN-USD" } }, { rates: rates(ngn), docNoFactory: () => id, book: () => null }), id, funding: null });
   const deps = [mk("D1", "CL-1", 10005000, 1360), mk("D2", "CL-2", 15007500, 1366), mk("D3", "CL-3", 20010000, 1372)];
-  const legs = [["D1", "CL-1", 10000000, 5000], ["D2", "CL-2", 15000000, 7500], ["D3", "CL-3", 20000000, 10000]].map(([key, client_id, principal_ngn, fee_ngn]) => ({ key, trade_id: key, client_id, sources: [key], principal_ngn, fee_ngn, client_rate: 1450, usd_owed: Math.floor((principal_ngn / 1450) * 100) / 100, amount_ngn: principal_ngn + fee_ngn }));
+  const legs = [["D1", "CL-1", 10000000, 5000], ["D2", "CL-2", 15000000, 7500], ["D3", "CL-3", 20000000, 10000]].map(([key, client_id, principal_ngn, fee_ngn]) => ({ key, trade_id: key, client_id, sources: [key], principal_ngn, fee_ngn, client_sell_rate: 1450, usd_owed: Math.floor((principal_ngn / 1450) * 100) / 100, amount_ngn: principal_ngn + fee_ngn }));
   const usd = c2r(legs.reduce((t, l) => t + l.usd_owed, 0));
-  const p = { principal_ngn: 45000000, fee_ngn: 22500, usd_owed: usd, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD", legs };
+  const p = { principal_ngn: 45000000, fee_ngn: 22500, usd_owed: usd, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD", legs };
   const lotBooks = Object.fromEntries(legs.map((l) => [l.key, lotFrom(deps, [l.key])]));
   const c3 = buildJournal({ event_type: "otc.conversion_executed", external_id: "B", value_date: "2026-12-12", payload: p }, { rates: rates(1367), docNoFactory: () => "B", book: lotFrom(deps, ["D1", "D2", "D3"]), lotBooks });
   assert.deepEqual(c3.errors, []);
@@ -858,10 +923,10 @@ check("pre-funded: P2 → C3 → P3 → C4 clears 11010 and 13013 in the trade's
 });
 
 check("C3 economics: NGN paid + margin = principal + fee; a batch's usd_owed is used as sent", () => {
-  const one = c3Economics({ principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435 });
+  const one = c3Economics({ principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435 });
   assert.equal(one.usdOwed, 6896.55);
   assert.equal(c2r(one.ngnPaid + one.margin), 10005000);
-  assert.equal(c3Economics({ principal_ngn: 30000000, fee_ngn: 0, client_rate: 1450, actual_rate: 1435, usd_owed: 20689.64 }).usdOwed, 20689.64);
+  assert.equal(c3Economics({ principal_ngn: 30000000, fee_ngn: 0, client_sell_rate: 1450, actual_buy_rate: 1435, usd_owed: 20689.64 }).usdOwed, 20689.64);
 });
 
 check("A1 and C4 at the C3's NGN paid and margin clear the trade's 21010 and 13013", () => {
@@ -870,7 +935,7 @@ check("A1 and C4 at the C3's NGN paid and margin clear the trade's 21010 and 130
   const js = lotChain([
     ["C2", ...dep(10005000), 1364.82, null],
     ["C3", "otc.conversion_executed", c3p, 1367, ["C2"]],
-    ["A1", "otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: e.ngnPaid, rate: c3p.actual_rate, route: "A", corridor: "NGN-USD" }, 1367, ["C2"]],
+    ["A1", "otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: e.ngnPaid, rate: c3p.actual_buy_rate, route: "A", corridor: "NGN-USD" }, 1367, ["C2"]],
     ["C4", "otc.margin_remitted", { amount_ngn: e.margin, corridor: "NGN-USD" }, 1370, ["C2"]],
   ]);
   assert.deepEqual(lotNet(js, ["C2"], "21010"), [0, 0], "21010 in the lot");
@@ -885,7 +950,7 @@ check("pre-funded client paying in two parts (P3, P3B) clears 11010", () => {
     ["P3", "otc.prefunded_client_paid", { amount_ngn: 6000000, corridor: "NGN-USD", trade_id: "TRD-20261212-0001" }, 1367, S],
     ["P3B", "otc.prefunded_client_paid", { amount_ngn: 4005000, corridor: "NGN-USD", trade_id: "TRD-20261212-0001", payment_seq: 2 }, 1372, S],
   ]);
-  assert.ok(js[3].documentNo.endsWith("-P3B"), `top-up posts as -P3B (got ${js[3].documentNo})`);
+  assert.ok(js[3].documentNo.endsWith("-1P3B"), `top-up posts as -1P3B (got ${js[3].documentNo})`);
   assert.deepEqual(lotNet(js, S, "11010"), [0, 0], "11010 in the lot");
 });
 
@@ -907,7 +972,7 @@ check("a C2 or P2 starts its own lot: at its own rate, no 79010, whatever else i
   const p2 = ["otc.prefunded_funding", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", corridor: "NGN-USD" }];
   // Other trades' deposits are open in 13013 at 1367
   const open = lotChain([["OPEN", ...dep(20010000), 1367, null]]);
-  const at = (ev, book, ngn) => buildJournal({ event_type: ev[0], external_id: "X", value_date: "2026-12-09", payload: ev[1] }, { rates: { ...DEFAULT_RATES, NGN: ngn, CNGN: ngn }, docNoFactory: () => "TEST", book });
+  const at = (ev, book, ngn) => buildJournal({ event_type: ev[0], external_id: "X", value_date: "2026-12-09", payload: ev[1] }, { rates: { ...DEFAULT_RATES, NGN: ngn, CNGN: ngn }, docNoFactory: DOCNO, book });
   const has79010 = (j) => j.documents.some((d) => d.lines.some((l) => l.account_no === "79010"));
   assert.ok(has79010(at(p2, ledgerFrom(open), 1367)), "regression: the pooled book would relieve other trades' 13013");
   const own = at(p2, () => null, 1367);
@@ -956,7 +1021,7 @@ check("client cancels before execution (C2 → C2R with a fee): 21010, 13013 and
 check("partial fill: C3 on the executed part, B1 and C4, then the unfilled rest refunded (C2R) clears the lot in NGN and USD", () => {
   const js = chain([
     ["otc.client_deposit", { amount_ngn: 20010000, corridor: "NGN-USD" }, 1450],
-    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" }, 1440],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" }, 1440],
     ["otc.lp_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, 1440],
     ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }, 1440],
     ["otc.client_refund", { kongapay_fee_ngn: 0, reason: "UNFILLED", amount_ngn: 10005000, corridor: "NGN-USD" }, 1462],
@@ -969,7 +1034,7 @@ check("partial fill: C3 on the executed part, B1 and C4, then the unfilled rest 
 });
 
 check("partial fill completed later: a second C3 on the same trade ID (fill 2) converts the rest; B1 and C4 per fill clear the lot", () => {
-  const p = { client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" };
+  const p = { client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" };
   const js = chain([
     ["otc.client_deposit", { amount_ngn: 20010000, corridor: "NGN-USD" }, 1450],
     ["otc.conversion_executed", { trade_id: "TRD-261209-0001", principal_ngn: 10000000, fee_ngn: 5000, ...p }, 1440],
@@ -982,10 +1047,10 @@ check("partial fill completed later: a second C3 on the same trade ID (fill 2) c
   assert.deepEqual(netOf(js, "STABYL-PAY", "21010"), [0, 0]);
   assert.deepEqual(netOf(js, "STABYL-PAY", "13013"), [0, 0]);
   const fill2 = js[4];
-  assert.equal(js[1].documentNo, "TRD-261209-0001-C3");
-  assert.equal(fill2.documentNo, "TRD-261209-00012C3");
-  assert.equal(js[5].documentNo, "TRD-261209-00012B1");
-  assert.equal(js[6].documentNo, "TRD-261209-00012C4");
+  assert.equal(js[1].documentNo, `STB-${STAMP}-1C3`);
+  assert.equal(fill2.documentNo, `STB-${STAMP}-2C3`);
+  assert.equal(js[5].documentNo, `STB-${STAMP}-2B1`);
+  assert.equal(js[6].documentNo, `STB-${STAMP}-2C4`);
   for (const acct of ["21010", "21020", "40110", "40120"]) assert.ok(line(fill2.documents[0], acct).description.includes("fill 2"), `${acct}: ${line(fill2.documents[0], acct).description}`);
   assert.ok(fill2.memo.rows.some((r) => r[0].includes("fill 2 of trade TRD-261209-0001")));
 });
@@ -1064,7 +1129,7 @@ const runCtl = (state, id, asOf = "2026-12-09") => ctl.runOne(state, id, { asOf 
 const T = "TRD-20261207-0042";
 const tradeB = {
   deposit: ["otc.client_deposit", { trade_id: T, client_id: "CL-1042", amount_ngn: 10005000, corridor: "NGN-USD" }, "2026-12-07"],
-  c3: ["otc.conversion_executed", { trade_id: T, client_id: "CL-1042", principal_ngn: 10000000, fee_ngn: 5000, client_rate: 1450, quoted_rate: 1430, actual_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" }, "2026-12-07"],
+  c3: ["otc.conversion_executed", { trade_id: T, client_id: "CL-1042", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" }, "2026-12-07"],
   b1: ["otc.lp_funded", { kongapay_fee_ngn: 0, trade_id: T, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, "2026-12-07"],
   b2: ["otc.lp_confirmed", { trade_id: T, usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, "2026-12-08"],
   c4: ["otc.margin_remitted", { trade_id: T, amount_ngn: 108450.75, corridor: "NGN-USD" }, "2026-12-08"],

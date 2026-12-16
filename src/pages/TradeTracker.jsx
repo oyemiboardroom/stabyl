@@ -28,6 +28,8 @@ const CHIP = {
 const CHIP_TITLE = { posted: "Posted to BC", queued: "Approved · queued", draft: "Staged", recorded: "Memo · no entry", failed: "Failed", missing: "Not staged yet" };
 
 const ngn = (n) => formatMoney(n, "NGN");
+// A rate as NGN per unit, to 2 decimals; "—" when the fill has none
+const rate = (n) => (n ? Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "—");
 
 export default function TradeTracker() {
   const [state, setState] = useState("open");
@@ -64,7 +66,7 @@ export default function TradeTracker() {
       <PageHeader
         eyebrow="OTC trades"
         title="Trade tracker"
-        description="Every OTC trade from rate lock to payout. A trade filled in parts shows each fill with the steps its route still needs. Fill 1 posts as TRD-…-C3, later fills as TRD-…2C3, TRD-…3C3. Unfilled naira is what's still open on 21010: convert it with another C3, or refund it (C2R UNFILLED)."
+        description="Every OTC trade from rate lock to payout. A trade filled in parts shows each fill with the steps its route still needs. Every step posts under the trade's stamp: fill 1 as STB-<stamp>-1C3, later fills as STB-<stamp>-2C3, -3C3. Unfilled naira is what's still open on 21010: convert it with another C3, or refund it (C2R UNFILLED)."
         actions={
           <button type="button" className="btn btn-ghost" onClick={load}>
             <RefreshCw className="h-3.5 w-3.5" /> Refresh
@@ -141,13 +143,18 @@ function TradeCard({ t, expanded, onToggle }) {
         <div className="border-t border-border">
           <Figures t={t} />
           <TradeSteps steps={t.trade_steps} />
+          {/* Wider than the card on narrow screens: it scrolls sideways rather than clipping Steps and Next */}
           {t.fills.length > 0 && (
-            <table className="w-full text-[12.5px]">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[1180px] text-[12px]">
               <thead className="border-y border-border bg-secondary/30">
                 <tr>
                   <th className="th text-left">Fill</th>
                   <th className="th text-left">C3 document</th>
                   <th className="th text-left">Route</th>
+                  <th className="th text-right" title="Client rate: what the client buys USD at">Sell rate</th>
+                  <th className="th text-right" title="Quoted rate: the desk / LP quote (a later fill keeps fill 1's)">Buy rate</th>
+                  <th className="th text-right" title="What the fill executed at">Actual rate</th>
                   <th className="th text-right">Naira converted</th>
                   <th className="th text-right">USD owed</th>
                   <th className="th text-right">Expected spread</th>
@@ -159,8 +166,8 @@ function TradeCard({ t, expanded, onToggle }) {
               <tbody>
                 {t.fills.map((f) => (
                   <tr key={f.fill} className="border-b border-border/60 last:border-0 align-top">
-                    <td className="px-4 py-3 font-mono">{f.fill}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3 font-mono">{f.fill}</td>
+                    <td className="px-3 py-3">
                       <Link to="/transactions/$transactionId" params={{ transactionId: f.c3.id }} className="font-mono text-[12px] text-primary hover:underline">
                         {f.c3.document_no}
                       </Link>
@@ -168,18 +175,23 @@ function TradeCard({ t, expanded, onToggle }) {
                         <StatusPill status={f.c3.status} />
                       </div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="whitespace-nowrap px-3 py-3">
                       {f.route}
                       {f.rail ? <span className="text-muted-foreground"> · {f.rail}</span> : null}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono">{ngn(f.ngn)}</td>
-                    <td className="px-4 py-3 text-right font-mono">{formatMoney(f.usd_owed, "USD")}</td>
-                    <td className="px-4 py-3 text-right font-mono">{ngn(f.expected_spread)}</td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-3 py-3 text-right font-mono">{rate(f.client_sell_rate)}</td>
+                    <td className="px-3 py-3 text-right font-mono">{rate(f.quoted_buy_rate)}</td>
+                    <td className={cn("px-3 py-3 text-right font-mono", f.actual_buy_rate && f.quoted_buy_rate && f.actual_buy_rate > f.quoted_buy_rate && "text-[hsl(32_60%_30%)]")} title={f.actual_buy_rate && f.quoted_buy_rate ? `${f.actual_buy_rate > f.quoted_buy_rate ? "Worse" : f.actual_buy_rate < f.quoted_buy_rate ? "Better" : "Same"} than the quote by ${Math.abs(f.actual_buy_rate - f.quoted_buy_rate).toFixed(2)}` : undefined}>
+                      {rate(f.actual_buy_rate)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono">{ngn(f.ngn)}</td>
+                    <td className="px-3 py-3 text-right font-mono">{formatMoney(f.usd_owed, "USD")}</td>
+                    <td className="px-3 py-3 text-right font-mono">{ngn(f.expected_spread)}</td>
+                    <td className="px-3 py-3 text-right">
                       <Margin m={f} />
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1">
+                    <td className="px-3 py-3">
+                      <div className="flex min-w-[150px] flex-wrap gap-1">
                         {f.path.map((s) => (
                           <StepChip key={s.code} s={s} />
                         ))}
@@ -188,11 +200,12 @@ function TradeCard({ t, expanded, onToggle }) {
                         ))}
                       </div>
                     </td>
-                    <td className="px-4 py-3 font-mono text-[11.5px]">{f.complete ? <span className="text-[hsl(158_52%_21%)]">Done</span> : f.next || "—"}</td>
+                    <td className="whitespace-nowrap px-3 py-3 font-mono text-[11.5px]">{f.complete ? <span className="text-[hsl(158_52%_21%)]">Done</span> : f.next || "—"}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
           )}
           {t.issues.length > 0 && (
             <div className="border-t border-border px-5 py-3">
@@ -290,6 +303,9 @@ function Margin({ m }) {
   );
 }
 
+// The step code in a Document No.: STB-<stamp>-1C2B → C2B (fill 1 is left out), or the older TRD-…-C2B
+const stepCodeOf = (docNo) => String(docNo || "").split("-").pop().replace(/^1(?=[A-Z])/, "");
+
 // Once-per-trade steps: C1, C2 (and top-ups), P2–P4, C2R
 function TradeSteps({ steps }) {
   if (!steps.length) return null;
@@ -297,7 +313,7 @@ function TradeSteps({ steps }) {
     <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-5 py-3">
       <span className="eyebrow mr-2">Trade steps</span>
       {steps.map((s) => (
-        <StepChip key={s.id} s={{ ...s, code: s.document_no?.split("-").pop() || s.step }} />
+        <StepChip key={s.id} s={{ ...s, code: stepCodeOf(s.document_no) || s.step }} />
       ))}
     </div>
   );

@@ -84,7 +84,9 @@ Both go through maker-checker. Lots don't include them, so trades keep their boo
 
 ### Rate lock amounts (C1)
 
-A C1 is entered as on the Blotter: `corridor`, then `destination_amount` in the corridor's destination currency (USD, GBP or EUR), then `client_rate`. The server derives `principal_ngn` = `destination_amount` × `client_rate`, rounded up to the kobo, so the amount owed at the locked rate (rounded down) gives the destination amount back. A `principal_ngn` sent with it that differs is replaced, with a warning. A USD-NGN lock pays out naira, so it takes `principal_ngn` and ignores `destination_amount`. A C1 sent with only `principal_ngn` works as before.
+A C1 is entered as on the Blotter: `corridor`, then `destination_amount` in the corridor's destination currency (USD, GBP or EUR), then `client_sell_rate`. The server derives `principal_ngn` = `destination_amount` × `client_sell_rate`, rounded up to the kobo, so the amount owed at the locked rate (rounded down) gives the destination amount back. A `principal_ngn` sent with it that differs is replaced, with a warning. A USD-NGN lock pays out naira, so it takes `principal_ngn` and ignores `destination_amount`. A C1 sent with only `principal_ngn` works as before.
+
+A C1 can carry `quoted_buy_rate`, the desk / LP quote the lock was priced against (the preview shows the expected spread it gives). On a rate-locked trade the C3 can't change the lock's rates: `client_sell_rate` and `quoted_buy_rate` are taken from the C1 when left out, a different value is refused, and a later fill keeps fill 1's quote. The C3's execution rate is `actual_buy_rate`. A trade with no rate lock (a deposit alone), or a lock without a quote, has its C3 send the quote itself. The three were called `client_rate`, `quoted_rate` and `actual_rate`: events sent with the old names are renamed on arrival, and journals stored before read the same.
 
 ### Rate locks settling later than T+2 (FX forwards)
 
@@ -110,17 +112,22 @@ The trade tracker expects A1, A2, A3D, A4B, C4 (BANK) or A1, A2, A3L, B2D, C4 (L
 
 ## Document numbers
 
-A per-transaction OTC step sent with a `trade_id` posts under **Document No. = trade ID + step code**, with the year shortened to fit BC's 20 characters: `TRD-261210-0071-C2`, `-C3`, `-A1`, `-A2`, `-A2B`, `-A3A`, `-A3B`, `-A3C`, `-A4A5`, `-A3D`, `-A4B`, `-A3L`, `-B1`, `-B2D`, `-B2VR`, `-B2VP`, `-B2IR`, `-B2IP`, `-P2`, `-P3`, `-P4`, `-C4`. Filter BC's General Ledger Entries on `TRD-261210-0071*` to see the whole trade. A3a and A3b are told apart by the asset converted into (OUSD = A3B). The same step twice for one trade is refused at staging. Steps without a trade_id (batch mode, C5, P1, P5–P7) keep `OTC-YYMMDD-nnnn`.
+Every document posts under **Document No. = `STB-<Unix timestamp>-<fill><step code>`**, at most BC's 20 characters (e.g. `STB-1765843200-1C3`). The stamp is the 10-digit Unix time, in seconds, at which the document was staged; the stage is the fill number (1 unless the trade is filled in parts) followed by the step code.
 
-**Trade IDs are `TRD-<value date YYMMDD>-<serial>` (e.g. `TRD-261212-0006`), and nobody types them in the console.** Trades staged before this format keep their `TRD-YYYYMMDD-NNNN` IDs. Their serials still count toward the same date's next serial, and their Document Nos. were already in the short form.
+- **Trade steps share one stamp: the trade ID.** A trade's first step (the C1, or the C2 or P2 when there is no rate lock) gets a new trade ID, `STB-<stamp>`; every later step and fill posts under it: `STB-1765843200-1C1`, `-1C2`, `-1C3`, `-2C3`, `-1A1`, `-1A3A`, `-1A4A5`, `-2B1`, `-1C4`… Filter BC's General Ledger Entries on `STB-1765843200*` to see the whole trade. Step codes: C1, C2 (top-ups C2B, C2C…), C3, C4, A1, A2, A2B, A3A, A3B, A3C, A4A5, A3D, A4B, A3L, B1, B2D, B2VR, B2VP, B2IR, B2IP, P2, P3, P4, C2R, R1, R2. A3a and A3b are told apart by the asset converted into (OUSD = A3B). The same step twice for one fill of a trade is refused at staging.
+- **Every other document** (batch mode, C5, P1, P5–P7, treasury, rebalancing, manual journals) gets a stamp of its own, with its rule's step as the stage (`STB-1765843260-1T2`, `-1MJ`). A manual journal sent with its own `document_no`, and withdrawals posted under their withdrawal reference, keep that number.
+- **Stamps never repeat.** A new stamp is the current second, or one past the last stamp handed out, so two documents staged in the same second differ and one trade's filter never shows another's documents. A preview shows the next stamp without taking it. A correction keeps its document's stamp.
+- **Older numbers stay.** Documents already in BC keep their `TRD-…-C3` / `OTC-YYMMDD-nnnn` numbers, and a trade begun under `TRD-` numbers keeps posting under them until it is done, so its filter still works.
 
-- **A step that starts a trade (C1 rate lock, C2 deposit, P2 pre-funding)** sent with no `trade_id`, or with `"new"`, gets the next free serial for its value date (`GET /api/v1/trades` returns `next_trade_id`; the preview shows the ID as `assigned_trade_id`). Serials of journals that were rejected or refused before reaching BC can be reused. A `trade_id` sent by the platform is kept as sent.
+**Trade IDs are `STB-<Unix timestamp>` (e.g. `STB-1797462229`), the trade's stamp, so its Document Nos. are the trade ID plus the stage (`STB-1797462229-1C1`, `-1C2`, `-1C3`…). Nobody types them in the console.** A new trade ID is the next free stamp, like any document's. Trades staged before keep their `TRD-YYMMDD-NNNN` (or `TRD-YYYYMMDD-NNNN`) IDs: one whose first step already posted under an `STB-` number carries on under that stamp; older ones keep their `TRD-` Document Nos.
+
+- **A step that starts a trade (C1 rate lock, C2 deposit, P2 pre-funding)** sent with no `trade_id`, or with `"new"`, gets the next free stamp (`GET /api/v1/trades` returns `next_trade_id`; the preview shows the ID as `assigned_trade_id`). The stamp is taken when the journal is staged: a preview, or a journal refused at validation, doesn't use it. A `trade_id` sent by the platform is kept as sent.
 - **In the console:** C1 always gets a new ID. C2 and P2 either carry on an open rate lock (a C1 with no C2, P2 or C3 yet), which brings its trade ID and client, or start a new trade.
 - **Linked steps (C3, A1, B1, C4, P3)** take the trade ID from their funding link. A batch C3 converting deposits from several trades gets a new ID, and the A1 / B1 / C4 linked to it inherit that ID.
 - **Other per-trade steps (A2–A5, B2, P4)** are picked from a list of live trades that don't have that step yet.
 - Matching by `trade_id` (an API step sent without a funding link) only happens when exactly one live C2, P2 or C3 carries that ID. Otherwise the journal fails and asks for the link.
 
-The platform's own ID for the event (KongaPay, Bridge, Codex reference…) stays the idempotency key. The journal keeps it as `reference`, and it goes to BC as **External Document No.**, so statements still auto-match. The journal's `external_id` is the trade-based Document No.
+The platform's own ID for the event (KongaPay, Bridge, Codex reference…) stays the idempotency key. The journal keeps it as `reference`, and it goes to BC as **External Document No.**, so statements still auto-match. The journal's `external_id` is the trade step's Document No.
 
 ## Clients
 

@@ -7,13 +7,21 @@ const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const rate8 = (n) => Number(Number(n).toFixed(8));
 const ROUNDING_TOLERANCE = 0.05; // LCY; above this the document is rejected (OTC guide §12.3)
 
-// Per-transaction OTC steps post under Document No. = trade ID + step code (OTC guide §3), so one
-// filter on the trade shows every step in BC. Trade IDs are TRD-YYMMDD-NNNN; an older or platform
-// ID with a 4-digit year is shortened (TRD-20261210-0071 → TRD-261210-0071) so a 4-character step
-// code fits BC's 20 characters.
+// Document No. = STB-<10-digit Unix timestamp>-<fill><step code> (e.g. STB-1765843200-1C3), at most
+// 20 characters (BC's Code[20]). Every step of a trade reuses the stamp its first step (C1, or C2 /
+// P2 without a lock) was given, so one filter on STB-1765843200-* shows the trade in BC. A later
+// fill puts its number first (2C3, 2B1). See docno.js for how stamps are handed out.
+export const stbDocumentNo = (stamp, step, fill = 1) => `STB-${stamp}-${Number(fill) || 1}${step}`;
+// The step code a rule's document carries: a trade step's code (C1, C2B, A3A, A4A5…), else the rule's
+// docStage, else its step with anything but letters and digits removed (T2, W1, PR1, MJ…)
+export const stageCode = (rule, p = {}) =>
+  String((typeof rule.tradeStep === "function" ? rule.tradeStep(p) : rule.tradeStep) || rule.docStage || String(rule.step || "").replace(/[^A-Za-z0-9]/g, "")).toUpperCase();
+
+// Before STB- numbers, trade steps posted as trade ID + step code (OTC guide §3). A trade begun under
+// that format keeps it until it is done, so its BC filter still works. Trade IDs are TRD-YYMMDD-NNNN;
+// an older or platform ID with a 4-digit year is shortened (TRD-20261210-0071 → TRD-261210-0071).
 export const compactTradeId = (id) => String(id).trim().replace(/(^|\D)20(\d{6})(?=\D|$)/, "$1$2");
-// A partial fill completed later keeps the trade ID: fill 2…9 replaces the "-" before the step
-// code with its number (TRD-261214-0001-C3, then TRD-261214-00012C3), so it still fits 20 characters
+// A later fill replaced the "-" before the step code with its number (TRD-261214-00012C3)
 export const tradeDocumentNo = (tradeId, step, fill = 1) => `${compactTradeId(tradeId)}${Number(fill) > 1 ? Number(fill) : "-"}${step}`;
 
 export function requiredDims(acct, product) {
@@ -114,9 +122,12 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
   const route = common.ROUTE;
   const corridor = common.CORRIDOR;
   const trade = out.trade?.id ? out.trade : null; // { id: trade_id, step: code } from per-transaction OTC rules
-  const documentNo = trade ? tradeDocumentNo(trade.id, trade.step, trade.fill) : out.documentNo || docNoFactory({ product, corridor, route, valueDate: event.value_date, eventType: event.event_type });
+  const stage = trade ? trade.step : stageCode(rule, p);
+  const fill = trade ? trade.fill : 1;
+  // A number the rule chose (a manual journal's document_no, a withdrawal reference) is kept
+  const documentNo = !trade && out.documentNo ? out.documentNo : docNoFactory({ product, corridor, route, valueDate: event.value_date, eventType: event.event_type, tradeId: trade?.id || null, stage, fill });
   if (String(documentNo).length > BC_DOC_NO_MAX)
-    errors.push(`Document No. "${documentNo}" is ${String(documentNo).length} characters; Business Central allows ${BC_DOC_NO_MAX}${trade ? ` (trade_id "${trade.id}" plus step code ${trade.step})` : ""}`);
+    errors.push(`Document No. "${documentNo}" is ${String(documentNo).length} characters; Business Central allows ${BC_DOC_NO_MAX}${trade ? ` (step code ${trade.step}, fill ${fill})` : ""}`);
 
   const documents = out.documents.map((doc) => {
     const company = companyById(doc.company);
@@ -242,5 +253,5 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
 
   if (!documents.length && !rule.memoOnly) errors.push(`Rule ${rule.code} produced no documents`);
 
-  return { rule, product, documents, errors, warnings, memo: out.memo || null, headline: out.headline || null, route, corridor, documentNo, memoOnly: !!rule.memoOnly, tradeDocument: !!trade, chosenDocumentNo: !trade && !!out.documentNo };
+  return { rule, product, documents, errors, warnings, memo: out.memo || null, headline: out.headline || null, route, corridor, documentNo, memoOnly: !!rule.memoOnly, tradeDocument: !!trade, chosenDocumentNo: !trade && !!out.documentNo, stage, fill };
 }

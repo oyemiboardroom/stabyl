@@ -17,7 +17,7 @@ const FILE = path.join(DIR, "db.json");
 export function emptyState() {
   return {
     version: 1,
-    seq: { journal: 0, doc: 0, bc: 0, client: 0, gl: { "STABYL-PAY": 1000, SETTYL: 1000, "STABYL-INC": 1000 } },
+    seq: { journal: 0, stamp: 0, bc: 0, client: 0, gl: { "STABYL-PAY": 1000, SETTYL: 1000, "STABYL-INC": 1000 } },
     journals: [],
     clients: [],
     bcLog: [],

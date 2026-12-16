@@ -8,6 +8,14 @@ import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, WALLET_BY_ASSET } from "
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
 const hasRate = (p) => p.rate !== undefined && p.rate !== null && p.rate !== "";
+// The desk / LP quote and the rate a fill executed at. Renamed from quoted_rate / actual_rate:
+// new events are renamed on arrival (service.js normaliseEvent); journals stored before keep the
+// old names, so reads take either.
+const pick = (p, k, old) => (p?.[k] !== undefined && p?.[k] !== null && p?.[k] !== "" ? p[k] : p?.[old]);
+export const quotedBuy = (p) => pick(p, "quoted_buy_rate", "quoted_rate");
+export const actualBuy = (p) => pick(p, "actual_buy_rate", "actual_rate");
+// The client's rate (what the client buys USD at), renamed from client_rate the same way
+export const clientSell = (p) => pick(p, "client_sell_rate", "client_rate");
 
 // Line helper
 const L = (account, side, currency, amount, dims = {}, description = "", opts = {}) => ({
@@ -142,17 +150,17 @@ const deskFundedSP = (ctx, p) => [
 export function c3Economics(p) {
   const principal = num(p.principal_ngn);
   const fee = num(p.fee_ngn);
-  const usdOwed = p.usd_owed != null && p.usd_owed !== "" ? r2(p.usd_owed) : floorCents(principal / num(p.client_rate));
-  const ngnPaid = r2(usdOwed * num(p.actual_rate));
-  const spread = r2(principal - usdOwed * num(p.quoted_rate));
-  const variance = r2(usdOwed * (num(p.actual_rate) - num(p.quoted_rate)));
+  const usdOwed = p.usd_owed != null && p.usd_owed !== "" ? r2(p.usd_owed) : floorCents(principal / num(clientSell(p)));
+  const ngnPaid = r2(usdOwed * num(actualBuy(p)));
+  const spread = r2(principal - usdOwed * num(quotedBuy(p)));
+  const variance = r2(usdOwed * (num(actualBuy(p)) - num(quotedBuy(p))));
   return { principal, fee, usdOwed, ngnPaid, spread, variance, margin: r2(principal + fee - ngnPaid) };
 }
 // USD the beneficiary is owed at a rate lock (C1): the same floor as C1's memo and C3
 // Round down to the cent; the epsilon keeps an exact quotient (9896549.25 ÷ 1435 = 6896.55) from
 // flooring a cent short on floating-point noise
 const floorCents = (n) => Math.floor(n * 100 + 1e-6) / 100;
-export const lockUsdOwed = (lock) => floorCents(num(lock.principal_ngn) / num(lock.client_rate));
+export const lockUsdOwed = (lock) => floorCents(num(lock.principal_ngn) / num(clientSell(lock)));
 // C1: the naira principal for a destination amount at the client rate, rounded UP to the kobo so
 // the USD owed (principal ÷ rate, rounded down) gives the destination amount back
 export const principalFor = (dest, rate) => Math.ceil(num(dest) * num(rate) * 100 - 1e-6) / 100;
@@ -349,24 +357,24 @@ export const RULES = [
   // ───────────────────────────── OTC ─────────────────────────────
   {
     code: "otc.rate_agreed",
-    tradeStep: "C1", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "C1", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "C1",
     product: "OTC",
     memoOnly: true,
     title: "Rate agreed (Blotter confirmation, memo only)",
-    description: "The rate is locked and the Blotter confirmation and invoice are issued. No G/L entry in either company: a locked rate is a commitment. It is recorded so open locked quotes can be reported at month-end (D3); a lock that settles later than T+2 is not regular-way and may be an FX forward. The lock fixes the principal, customer fee and client rate: what the client deposits (C2). As on the Blotter, the amount is entered in the corridor's destination currency (destination_amount): principal_ngn = destination_amount × client_rate, rounded up to the kobo (a USD-NGN lock, which pays out naira, takes principal_ngn). No route or quoted rate here: a trade can be filled in parts, on different routes, so each fill's C3 carries the route it takes and the quote it got. A refund (C2R) with no route takes the last fill's.",
+    description: "The rate is locked and the Blotter confirmation and invoice are issued. No G/L entry in either company: a locked rate is a commitment. It is recorded so open locked quotes can be reported at month-end (D3); a lock that settles later than T+2 is not regular-way and may be an FX forward. The lock fixes the principal, customer fee and client sell rate (client_sell_rate): what the client deposits (C2). As on the Blotter, the amount is entered in the corridor's destination currency (destination_amount): principal_ngn = destination_amount × client_sell_rate, rounded up to the kobo (a USD-NGN lock, which pays out naira, takes principal_ngn). quoted_buy_rate is the desk / LP quote the lock was priced against: every fill's C3 takes it, and a different one is refused. No route here: a trade can be filled in parts, on different routes, so each fill's C3 carries the route it takes. A refund (C2R) with no route takes the last fill's.",
     entities: [],
     // principal_ngn or destination_amount: the server derives the principal from the destination
     // amount (service.js resolveLock), as the Blotter does
-    required: ["client_rate"],
+    required: ["client_sell_rate"],
     // Key order is the form's field order: corridor first, then the amount in its currency
-    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", destination_amount: 10000, client_rate: 1448, principal_ngn: 14480000, fee_ngn: 7500, expected_settlement_date: "2026-12-11" },
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", destination_amount: 10000, client_sell_rate: 1448, quoted_buy_rate: 1430, principal_ngn: 14480000, fee_ngn: 7500, expected_settlement_date: "2026-12-11" },
     build(p, ctx) {
       const dest = destCurrency(p.corridor);
       const hasDest = dest && p.destination_amount !== undefined && p.destination_amount !== null && p.destination_amount !== "";
       if (!hasDest && (p.principal_ngn === undefined || p.principal_ngn === null || p.principal_ngn === "")) throw new Error(dest ? "principal_ngn or destination_amount is required" : "principal_ngn is required");
-      const principal = hasDest ? principalFor(p.destination_amount, p.client_rate) : num(p.principal_ngn);
-      const usdOwed = lockUsdOwed({ principal_ngn: principal, client_rate: p.client_rate });
+      const principal = hasDest ? principalFor(p.destination_amount, clientSell(p)) : num(p.principal_ngn);
+      const usdOwed = lockUsdOwed({ principal_ngn: principal, client_sell_rate: clientSell(p) });
       const settle = p.expected_settlement_date || ctx.valueDate;
       const days = Math.round((Date.parse(settle) - Date.parse(ctx.valueDate)) / 86400000);
       if (!Number.isFinite(days) || days < 0) throw new Error("expected_settlement_date must be on or after value_date");
@@ -377,7 +385,7 @@ export const RULES = [
         ["Settles in (days)", days, ""],
         ["Regular-way (≤ T+2)", days <= 2 ? "Yes" : "No: report at month-end as a possible FX forward (D3)", ""],
       ];
-      if (p.quoted_rate) rows.push(["Expected spread, NOT booked", r2(principal - usdOwed * num(p.quoted_rate)), "NGN"]);
+      if (quotedBuy(p)) rows.push([`Quoted buy rate (the C3 takes it)`, num(quotedBuy(p)), ""], ["Expected spread, NOT booked", r2(principal - usdOwed * num(quotedBuy(p))), "NGN"]);
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, CUSTOMER: p.client_id },
         documents: [],
@@ -389,7 +397,7 @@ export const RULES = [
   },
   {
     code: "otc.client_deposit",
-    // Document No. = trade ID + step code when trade_id is sent. Top-ups on a rate-locked trade
+    // Document No. stage: STB-<trade stamp>-<fill><code>. Top-ups on a rate-locked trade
     // (deposit_seq, set by the server) are C2B, C2C…
     tradeStep: (p) => `C2${seqLetter(p.deposit_seq)}`,
     step: "C2",
@@ -429,13 +437,15 @@ export const RULES = [
   },
   {
     code: "otc.conversion_executed",
-    tradeStep: "C3", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "C3", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "C3",
     product: "OTC",
     title: "Conversion executed (revenue)",
-    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. A trade whose rate lock (C1) settles later than T+2 is an FX forward: the market move between the closing rate on the lock day and on the C3 day (principal / rate today − principal / rate then, in USD) is moved out of the expected spread (40110) to 79050 FX Forward Gain or Loss; month-end revaluation marks the locks still open (11910 / 79050, reversed on the 1st). Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010. A partial fill completed later: send another C3 on the same trade; it converts naira still open on 21010 under the same trade ID as fill 2, 3… (fill_seq, set by the server). The fill number replaces the hyphen in its Document No. and in those of its later steps (C4, A1–A4A5, B1–B2IP, R1, R2): TRD-261214-0001-C3, then TRD-261214-00012C3.",
+    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. A trade whose rate lock (C1) settles later than T+2 is an FX forward: the market move between the closing rate on the lock day and on the C3 day (principal / rate today − principal / rate then, in USD) is moved out of the expected spread (40110) to 79050 FX Forward Gain or Loss; month-end revaluation marks the locks still open (11910 / 79050, reversed on the 1st). Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010. A partial fill completed later: send another C3 on the same trade; it converts naira still open on 21010 under the same trade ID as fill 2, 3… (fill_seq, set by the server). Every step of the trade posts under the stamp of its first step; the fill number leads the step code in its Document No. and in those of its later steps (C4, A1–A4A5, B1–B2IP, R1, R2): STB-1765843200-1C3, then STB-1765843200-2C3.",
     entities: ["STABYL-PAY"],
-    required: ["principal_ngn", "client_rate", "quoted_rate", "actual_rate"],
+    // client_sell_rate and quoted_buy_rate: on a rate-locked trade both are the lock's (C1), and a later
+    // fill keeps fill 1's quote; left out, they are taken, and a different value is refused (service.js)
+    required: ["principal_ngn", "client_sell_rate", "quoted_buy_rate", "actual_buy_rate"],
     sample: {
       trade_id: "TRD-20261207-0042",
       funding_journal_ids: [],
@@ -443,9 +453,9 @@ export const RULES = [
       client_name: "Adeyemi Imports Ltd",
       principal_ngn: 10000000,
       fee_ngn: 5000,
-      client_rate: 1450,
-      quoted_rate: 1430,
-      actual_rate: 1435,
+      client_sell_rate: 1450,
+      quoted_buy_rate: 1430,
+      actual_buy_rate: 1435,
       route: "B-DIRECT",
       variant: "",
       rail: "LP01",
@@ -455,11 +465,11 @@ export const RULES = [
       // Batch mode: the platform sends Σ USD owed (each client rounded down individually, guide §9)
       const { principal, fee, usdOwed, ngnPaid, spread, variance, margin } = c3Economics(p);
       const variant = checkVariant(p);
-      const fx = { NGN: num(p.actual_rate) };
+      const fx = { NGN: num(actualBuy(p)) };
       const prefunded = p.prefunded === true || p.prefunded === "true";
       // Revenue and USD owed for one trade (or the whole C3), with its dimensions and narration suffix
       // Each revenue line shows its formula (NGN figures are converted at the deal rate, @ actual)
-      const ar = fmtRate(p.actual_rate), qr = fmtRate(p.quoted_rate);
+      const ar = fmtRate(actualBuy(p)), qr = fmtRate(quotedBuy(p));
       const revenue = (e, dims = {}, tag = "") => [
         e.variance >= 0
           ? L("40190", "D", "NGN", e.variance, dims, `Execution variance${tag}: USD ${fmtAmt(e.usdOwed)} × (${ar} − ${qr}) @ ${ar}`, { fx })
@@ -474,7 +484,7 @@ export const RULES = [
       const clientFunds = (amount, c, dims = {}, tag = "") =>
         prefunded
           ? [L("11010", "D", "NGN", amount, dims, `Pre-funded: client receivable${tag}`, { fx })]
-          : relieve(c, "21010", "D", amount, num(p.actual_rate), dims, `Customer funds converted${tag}`);
+          : relieve(c, "21010", "D", amount, num(actualBuy(p)), dims, `Customer funds converted${tag}`);
       // A batch C3 (legs set by the server): one set of lines per client trade, with its CUSTOMER
       // and trade ID, so client money and revenue reconcile per client. Legs without a rate lock
       // split only the client funds; their revenue stays at batch level.
@@ -484,7 +494,7 @@ export const RULES = [
       const fillTag = fill ? ` – fill ${fill.n}` : "";
       const fullLegs = legs && legs.every((l) => l.principal_ngn != null && l.principal_ngn !== "");
       const legTag = (l) => ` – ${l.trade_id || l.key}${p.trade_id ? ` (batch ${p.trade_id})` : ""}`;
-      const legEcon = (l) => c3Economics({ principal_ngn: l.principal_ngn, fee_ngn: l.fee_ngn, client_rate: l.client_rate, usd_owed: l.usd_owed, quoted_rate: p.quoted_rate, actual_rate: p.actual_rate });
+      const legEcon = (l) => c3Economics({ principal_ngn: l.principal_ngn, fee_ngn: l.fee_ngn, client_sell_rate: clientSell(l), usd_owed: l.usd_owed, quoted_buy_rate: quotedBuy(p), actual_buy_rate: actualBuy(p) });
       const lines = legs
         ? [
             ...legs.flatMap((l) =>
@@ -524,7 +534,7 @@ export const RULES = [
             ["Customer fee (40120)", fee, "NGN"],
             ["Execution variance (40190)", -variance, "NGN"],
             ["Margin before rail costs", margin, "NGN"],
-            ["Margin before rail costs (USD)", r2(r2(spread / num(p.actual_rate)) + r2(fee / num(p.actual_rate)) - r2(variance / num(p.actual_rate))), "USD"],
+            ["Margin before rail costs (USD)", r2(r2(spread / num(actualBuy(p))) + r2(fee / num(actualBuy(p))) - r2(variance / num(actualBuy(p)))), "USD"],
             ...forwards.flatMap((f) => [
               [`Not regular-way: ${f.trade_id} locked ${f.locked_on}, settling ${f.expected_settlement_date} (T+${f.days})`, "FX forward", ""],
               [`FX forward ${num(f.usd) < 0 ? "loss" : "gain"} since the lock (79050, out of 40110): NGN rate ${f.lock_rate} → ${f.rate}`, r2(num(f.usd)), "USD"],
@@ -548,7 +558,7 @@ export const RULES = [
   },
   {
     code: "otc.margin_remitted",
-    tradeStep: "C4", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "C4", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "C4",
     product: "OTC",
     title: "Settyl remits Stabyl's margin",
@@ -621,7 +631,7 @@ export const RULES = [
   },
   {
     code: "otc.desk_funded",
-    tradeStep: "A1", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A1", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A1",
     product: "OTC",
     title: "Route A: Settyl funds the desk wallet",
@@ -652,7 +662,7 @@ export const RULES = [
   },
   {
     code: "otc.desk_purchase",
-    tradeStep: "A2", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A2", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A2",
     product: "OTC",
     title: "Route A: desk buys stablecoin on the order book",
@@ -687,7 +697,7 @@ export const RULES = [
   },
   {
     code: "otc.desk_maker_fee",
-    tradeStep: "A2B", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A2B", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A2b",
     product: "PRO",
     title: "Route A: exchange fee from a third-party maker",
@@ -714,7 +724,7 @@ export const RULES = [
   },
   {
     code: "otc.stablecoin_conversion",
-    tradeStep: (p) => (p.to_asset === "OUSD" ? "A3B" : "A3A"), // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: (p) => (p.to_asset === "OUSD" ? "A3B" : "A3A"), // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A3a/A3b",
     product: "OTC",
     title: "Route A: stablecoin swap (USDT→USDC→OUSD)",
@@ -742,7 +752,7 @@ export const RULES = [
   },
   {
     code: "otc.bridge_offramp",
-    tradeStep: "A3C", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A3C", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A3c",
     product: "OTC",
     title: "Route A: OUSD off-ramped to USD at Bridge",
@@ -767,7 +777,7 @@ export const RULES = [
   },
   {
     code: "otc.bridge_payout",
-    tradeStep: "A4A5", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A4A5", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A4–A5",
     product: "OTC",
     title: "Route A: Bridge pays the beneficiary",
@@ -800,7 +810,7 @@ export const RULES = [
   },
   {
     code: "otc.bank_offramp",
-    tradeStep: "A3D", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A3D", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A3d",
     product: "OTC",
     title: "Route A (bank): USDC off-ramped to USD at Augustus",
@@ -830,7 +840,7 @@ export const RULES = [
   },
   {
     code: "otc.bank_payout",
-    tradeStep: "A4B", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A4B", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A4b",
     product: "OTC",
     title: "Route A (bank): Augustus pays the beneficiary",
@@ -853,7 +863,7 @@ export const RULES = [
   },
   {
     code: "otc.lp_stablecoin_sent",
-    tradeStep: "A3L", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "A3L", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A3l",
     product: "OTC",
     title: "Route A (LP): USDT sent to an external LP",
@@ -886,7 +896,7 @@ export const RULES = [
   },
   {
     code: "otc.lp_funded",
-    tradeStep: "B1", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "B1", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "B1",
     product: "OTC",
     title: "Route B: Settyl pays the fiat LP in naira",
@@ -917,7 +927,7 @@ export const RULES = [
   },
   {
     code: "otc.lp_confirmed",
-    tradeStep: "B2D", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "B2D", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "B2-direct",
     product: "OTC",
     title: "Route B: LP confirms USD paid to payee",
@@ -943,7 +953,7 @@ export const RULES = [
   },
   {
     code: "otc.ifx_received",
-    tradeStep: "B2VR", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "B2VR", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "B2-via (receipt)",
     product: "OTC",
     title: "Route B-via: LP pays USD into IFX",
@@ -967,7 +977,7 @@ export const RULES = [
   },
   {
     code: "otc.ifx_payout",
-    tradeStep: "B2VP", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "B2VP", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "B2-via (payout)",
     product: "OTC",
     title: "Route B-via: Stabyl Payments pays out from IFX",
@@ -997,7 +1007,7 @@ export const RULES = [
   },
   {
     code: "otc.mercury_received",
-    tradeStep: "B2IR", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "B2IR", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "B2-Inc (receipt)",
     product: "OTC",
     title: "Route B-Inc: LP pays USD into Mercury (Stabyl, Inc.)",
@@ -1031,7 +1041,7 @@ export const RULES = [
   },
   {
     code: "otc.mercury_payout",
-    tradeStep: "B2IP", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "B2IP", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "B2-Inc (payout)",
     product: "OTC",
     title: "Route B-Inc: Stabyl, Inc. pays the beneficiary from Mercury",
@@ -1090,7 +1100,7 @@ export const RULES = [
   },
   {
     code: "otc.prefunded_funding",
-    tradeStep: "P2", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "P2", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "P2",
     product: "OTC",
     title: "Pre-funded: Settyl funds A1 or B1 before the client pays",
@@ -1124,7 +1134,7 @@ export const RULES = [
   },
   {
     code: "otc.prefunded_client_paid",
-    // Document No. = trade ID + step code when trade_id is sent; top-up payments (payment_seq, set
+    // Document No. stage: STB-<trade stamp>-<fill><code>; top-up payments (payment_seq, set
     // by the server) are P3B, P3C…
     tradeStep: (p) => `P3${seqLetter(p.payment_seq)}`,
     step: "P3",
@@ -1162,7 +1172,7 @@ export const RULES = [
   },
   {
     code: "otc.prefunded_released",
-    tradeStep: "P4", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "P4", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "P4",
     product: "OTC",
     title: "Pre-funded: settled naira leaves client money",
@@ -1275,7 +1285,7 @@ export const RULES = [
   // ─────────────────────── OTC exceptions (guide §10) ───────────────────────
   {
     code: "otc.client_refund",
-    // Document No. = trade ID + step code when trade_id is sent; a further refund on the same
+    // Document No. stage: STB-<trade stamp>-<fill><code>; a further refund on the same
     // deposits (refund_seq, set by the server) is C2RB, C2RC…
     tradeStep: (p) => `C2R${seqLetter(p.refund_seq)}`,
     step: "C2R",
@@ -1340,7 +1350,7 @@ export const RULES = [
   },
   {
     code: "otc.payout_returned",
-    tradeStep: "R1", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "R1", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "R1",
     product: "OTC",
     title: "Payout failed or returned",
@@ -1361,7 +1371,7 @@ export const RULES = [
   },
   {
     code: "otc.payout_resent",
-    tradeStep: "R2", // Document No. = trade ID + step code when trade_id is sent
+    tradeStep: "R2", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "R2",
     product: "OTC",
     title: "Returned payout paid out again (beneficiary or client refund)",
@@ -1833,6 +1843,7 @@ export const RULES = [
   {
     code: "treasury.os_fee_received",
     step: "OS3–OS4",
+    docStage: "OS34", // Document No. stage (STB-<stamp>-1OS34)
     product: "TREASURY",
     title: "Open Standard fee received in OUSD",
     description:
@@ -2144,6 +2155,7 @@ export const RULES = [
   {
     code: "cngn.client_deposit",
     step: "CD1–CD2",
+    docStage: "CD12", // Document No. stage (STB-<stamp>-1CD12)
     product: "CNGN",
     title: "Client cNGN deposit + 2 bps fee",
     description:
@@ -2483,7 +2495,7 @@ export const RULES = [
     step: "MJ",
     product: null,
     title: "Manual journal",
-    description: "A finance-keyed journal (accruals, allocations, corrections). Same validation as platform events and always needs a checker's approval. document_no (optional, up to 20 characters) posts it under a chosen Document No., such as a correction filed with its trade (TRD-261210-0002-FWD); it must not be in use.",
+    description: "A finance-keyed journal (accruals, allocations, corrections). Same validation as platform events and always needs a checker's approval. document_no (optional, up to 20 characters) posts it under a chosen Document No., such as a correction filed with its trade (STB-1765843200-FWD); it must not be in use.",
     entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
     required: ["company", "lines"],
     sample: {
@@ -2511,7 +2523,7 @@ export const RULES = [
         common: p.product ? { PRODUCT: p.product } : {},
         documents: [{ company: p.company, lines }],
         product: p.product || "OTC",
-        // Optional: post under a chosen Document No. (e.g. a correction filed with its trade, TRD-…-FWD)
+        // Optional: post under a chosen Document No. (e.g. a correction filed with its trade, STB-<stamp>-FWD)
         ...(p.document_no ? { documentNo: String(p.document_no).trim() } : {}),
         headline: {
           amount: lines.filter((l) => l.side === "D").reduce((s, l) => s + l.amount, 0),
@@ -2523,8 +2535,8 @@ export const RULES = [
   },
 ];
 
-// Per-transaction OTC rules: with a trade_id, the engine posts under Document No. = trade ID + step
-// code (e.g. TRD-261210-0071-A3A), so every step of a trade can be found in BC with one filter.
+// Per-transaction OTC rules: with a trade_id, every step posts under its trade's stamp + fill + step
+// code (e.g. STB-1765843200-1A3A), so every step of a trade can be found in BC with one filter.
 for (const r of RULES) {
   if (!r.tradeStep) continue;
   const build = r.build;

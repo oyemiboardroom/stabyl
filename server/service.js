@@ -1,10 +1,11 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
 import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, CREDIT_TERMS_DAYS, IC, OS_PAYMENT_DAYS, OUSD_WALLETS } from "./domain.js";
-import { buildJournal, compactTradeId, ledgerFrom, lotFrom, tradeDocumentNo } from "./engine.js";
+import { buildJournal, ledgerFrom, lotFrom, stageCode } from "./engine.js";
+import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
 import { buildBcRequest, livePost, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
 import { bcConfig, isLive } from "./bcConfig.js";
-import { RULES, ruleByCode, c3Economics, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, variantOf } from "./rules.js";
+import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, quotedBuy, variantOf } from "./rules.js";
 import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
@@ -22,25 +23,35 @@ export class ApiError extends Error {
 
 const S = () => store.get();
 
-// BC's Document No. is Code[20], so numbers stay short: e.g. OTC-261210-0031, REB-261210-0032.
-// Corridor and route are not repeated here: every line carries them as dimensions.
-const DOC_PREFIX = { OTC: "OTC", PRO: "PRO", TREASURY: "TRS", CNGN: "CNGN", REBALANCING: "REB" };
-
-function docNoFactory(state, dryRun) {
-  return ({ product, valueDate, eventType }) => {
-    const seq = dryRun ? state.seq.doc + 1 : ++state.seq.doc;
-    const d = String(valueDate || "").replaceAll("-", "").slice(2); // YYMMDD
-    const n = String(seq).padStart(4, "0");
-    const prefix = eventType === "manual.journal" ? "MJ" : DOC_PREFIX[product] || "GL";
-    return `${prefix}-${d}-${n}`;
-  };
+// Document No. = STB-<Unix timestamp>-<fill><step> (docno.js). The journals that hold a number:
+// any not rejected or refused at validation, a memo-only C1 included (it stamps its trade).
+const numberedJournals = (excludeId) =>
+  S().journals.filter((j) => j.id !== excludeId && j.status !== "rejected" && !(j.status === "failed" && j.failure_stage === "validation") && inThisLedger(j));
+// keep: the Document No. of a journal being corrected, whose stamp it keeps
+function docNoFactory(state, dryRun, excludeId, keep) {
+  return (args) => makeDocNoFactory({ journals: numberedJournals(excludeId), seq: state.seq, dryRun, keep })(args);
 }
 
 function normaliseEvent(body) {
   if (!body || typeof body !== "object") throw new ApiError(400, "Request body must be a JSON object");
   const { event_type, external_id, value_date, payload } = body;
   if (!event_type) throw new ApiError(400, "event_type is required");
-  return { event_type, external_id: external_id ? String(external_id) : null, value_date, payload: payload || {} };
+  return { event_type, external_id: external_id ? String(external_id) : null, value_date, payload: renameRates(payload || {}) };
+}
+// quoted_rate / actual_rate / client_rate were renamed quoted_buy_rate / actual_buy_rate /
+// client_sell_rate: an event (or a correction of an older journal) sent with the old names is
+// stored with the new ones. Batch legs carry a client rate too.
+const RENAMED = { quoted_rate: "quoted_buy_rate", actual_rate: "actual_buy_rate", client_rate: "client_sell_rate" };
+function renameRates(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const p = { ...payload };
+  for (const [old, now] of Object.entries(RENAMED)) {
+    if (!(old in p)) continue;
+    if (p[now] === undefined || p[now] === null || p[now] === "") p[now] = p[old];
+    delete p[old];
+  }
+  if (Array.isArray(p.legs)) p.legs = p.legs.map(renameRates);
+  return p;
 }
 
 // Statuses whose lines are (or will be) in the ledger. Their balances give the carrying rate at
@@ -74,8 +85,8 @@ export const LINKS = {
 const isTrue = (v) => v === true || v === "true";
 // What A1 / B1 / C4 take from the C3 they settle (rules.js c3Economics)
 const FROM_C3 = {
-  "otc.desk_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(c.actual_rate), route: c.route, corridor: c.corridor }),
-  "otc.lp_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(c.actual_rate), route: c.route, corridor: c.corridor, ...(/^LP\d+$/.test(c.rail || "") ? { lp_code: c.rail } : {}) }),
+  "otc.desk_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(actualBuy(c)), route: c.route, corridor: c.corridor }),
+  "otc.lp_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(actualBuy(c)), route: c.route, corridor: c.corridor, ...(/^LP\d+$/.test(c.rail || "") ? { lp_code: c.rail } : {}) }),
   "otc.margin_remitted": (c, e) => ({ amount_ngn: e.margin, corridor: c.corridor }),
 };
 const fmtNum = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -236,10 +247,10 @@ function resolveLock(event) {
   if (!dest) {
     warnings.push(`destination_amount is ignored on a ${p.corridor} lock (it pays out naira): principal_ngn is the amount`);
     delete p.destination_amount;
-  } else if (hasValue(p.client_rate) && Number(p.client_rate) > 0) {
-    const principal = principalFor(p.destination_amount, p.client_rate);
+  } else if (hasValue(p.client_sell_rate) && Number(p.client_sell_rate) > 0) {
+    const principal = principalFor(p.destination_amount, p.client_sell_rate);
     if (hasValue(p.principal_ngn) && Math.abs(ngn(p.principal_ngn) - principal) > 0.005)
-      warnings.push(`principal_ngn ${fmtNum(ngn(p.principal_ngn))} replaced by ${fmtNum(principal)}: ${dest} ${fmtNum(Number(p.destination_amount))} × ${p.client_rate}, rounded up to the kobo`);
+      warnings.push(`principal_ngn ${fmtNum(ngn(p.principal_ngn))} replaced by ${fmtNum(principal)}: ${dest} ${fmtNum(Number(p.destination_amount))} × ${p.client_sell_rate}, rounded up to the kobo`);
     p.principal_ngn = principal;
   }
   event.payload = p;
@@ -352,10 +363,10 @@ function resolveFill(event, excludeId) {
   const sent = Number(p.fill_seq) || 0;
   if (new Set(c3s.map(fillOf)).size < 2) delete p.fill_seq;
   else if (!sent || !fills.includes(sent)) {
-    const rule = ruleByCode(event.event_type);
-    const step = typeof rule.tradeStep === "function" ? rule.tradeStep(p) : rule.tradeStep;
+    const step = stageCode(ruleByCode(event.event_type), p);
+    const numbered = numberedJournals(excludeId);
     const used = new Set(liveJournals(excludeId).map((j) => j.document_no));
-    const free = fills.find((f) => !used.has(tradeDocumentNo(p.trade_id, step, f)));
+    const free = fills.find((f) => !used.has(tradeDocNo(numbered, p.trade_id, step, f)));
     const fill = free ?? fills[fills.length - 1];
     if (fill > 1) p.fill_seq = fill;
     else delete p.fill_seq;
@@ -447,7 +458,7 @@ function resolvePrefunding(event) {
     const usd = r2(ngn(p.amount_ngn) / Number(p.rate));
     const diff = r2(usd - owed);
     if (Math.abs(diff) > 0.01)
-      warnings.push(`Pre-funds USD ${fmtNum(usd)}; the lock owes the beneficiary USD ${fmtNum(owed)} (NGN ${fmtNum(ngn(lock.principal_ngn))} ÷ ${lock.client_rate}): USD ${fmtNum(Math.abs(diff))} ${diff < 0 ? "short" : "over"}`);
+      warnings.push(`Pre-funds USD ${fmtNum(usd)}; the lock owes the beneficiary USD ${fmtNum(owed)} (NGN ${fmtNum(ngn(lock.principal_ngn))} ÷ ${clientSell(lock)}): USD ${fmtNum(Math.abs(diff))} ${diff < 0 ? "short" : "over"}`);
     if (lock.route && p.route && lock.route !== p.route) warnings.push(`Route ${p.route} differs from the lock's (${lock.route})`);
   }
   return { errors: [], warnings };
@@ -461,41 +472,34 @@ function syncClient(built, event, actor, source) {
 }
 
 // ── Trade IDs ────────────────────────────────────────────────────────────────────────────────
-// TRD-<value date YYMMDD>-<serial>, e.g. TRD-261212-0006. The serial counts up per value date
-// (IDs in the older TRD-YYYYMMDD-NNNN form count toward the same date's serial). A step that starts a
+// STB-<10-digit Unix timestamp>, e.g. STB-1797462229: the trade's stamp, so its steps post as
+// STB-1797462229-1C1, -1C2, -1C3… (docno.js) and one BC filter shows the trade. A step that starts a
 // trade (C1 rate lock, C2 deposit, P2 pre-funding) sent with no trade_id, or "new", gets the next
-// free one; the platform's own IDs are kept as sent. Linked steps inherit theirs from the link.
-const TRADE_ID = /^TRD-(?:20)?(\d{6})-(\d{4,})$/; // TRD-YYMMDD-NNNN, or the older TRD-YYYYMMDD-NNNN
-const TRADE_DOC = /^TRD-(\d{6})-(\d{4})[-1-9]/; // Document No.: TRD-YYMMDD-NNNN-STEP, or TRD-YYMMDD-NNNN<fill>STEP
+// free stamp; the platform's own IDs are kept as sent. Linked steps inherit theirs from the link.
+// Trades begun before keep their TRD-YYMMDD-NNNN IDs (and, unless their first step has an STB-
+// number, their TRD- document numbers).
+const TRADE_ID = /^TRD-(?:20)?(\d{6})-(\d{4,})$/; // the older TRD-YYMMDD-NNNN / TRD-YYYYMMDD-NNNN
 export const STARTS_TRADE = new Set(["otc.rate_agreed", EV.C2, EV.P2]);
 const isNewTradeId = (v) => v === undefined || v === null || ["", "new"].includes(String(v).trim().toLowerCase());
-export function nextTradeId(valueDate) {
-  const day = String(valueDate || now().slice(0, 10)).replace(/-/g, "").slice(2, 8); // YYMMDD
-  // A journal rejected or refused before it reached BC never used its ID in the ledger
-  const unused = (j) => !j.bc && (j.status === "rejected" || (j.status === "failed" && j.failure_stage === "validation"));
-  // Serials already handed out survive a clear (seq.trade), so a trade ID BC has seen isn't reused
-  let max = Number(S().seq?.trade?.[day] || 0);
-  for (const j of S().journals) {
-    if (unused(j)) continue;
-    const a = TRADE_ID.exec(String(j.payload?.trade_id || "").trim());
-    if (a && a[1] === day) max = Math.max(max, Number(a[2]));
-    const b = TRADE_DOC.exec(String(j.document_no || ""));
-    if (b && b[1] === day) max = Math.max(max, Number(b[2]));
-  }
-  return `TRD-${day}-${String(max + 1).padStart(4, "0")}`;
+// The ID the next new trade gets. It doesn't take the stamp: staging does (noteTradeId), and a
+// preview or a journal refused at validation leaves it free.
+export function nextTradeId() {
+  return `STB-${nextStamp({ journals: numberedJournals(), seq: S().seq })}`;
 }
-// Remember the highest serial handed out per day (kept through a clear)
+// Remember the highest stamp / TRD- serial handed out (kept through a clear)
 function noteTradeId(id) {
+  const s = S();
+  const stamp = Number(tradeStampOf(id));
+  if (stamp) s.seq.stamp = Math.max(Number(s.seq.stamp || 0), stamp);
   const m = TRADE_ID.exec(String(id || ""));
   if (!m) return;
-  const s = S();
   s.seq.trade = s.seq.trade || {};
   s.seq.trade[m[1]] = Math.max(Number(s.seq.trade[m[1]] || 0), Number(m[2]));
 }
 // Fill in a starting step's trade_id. Returns the ID assigned, or null when one was sent.
 function assignTradeId(event) {
   if (!STARTS_TRADE.has(event.event_type) || !isNewTradeId(event.payload.trade_id)) return null;
-  event.payload = { ...event.payload, trade_id: nextTradeId(event.value_date) };
+  event.payload = { ...event.payload, trade_id: nextTradeId() };
   return event.payload.trade_id;
 }
 
@@ -541,7 +545,7 @@ export function trades(eventType, valueDate) {
     t.client_name ||= p.client_name || null;
     t.route ||= p.route || null;
     t.corridor ||= p.corridor || null;
-    if (j.event_type === "otc.rate_agreed") t.lock = { id: j.id, principal_ngn: p.principal_ngn, fee_ngn: p.fee_ngn, client_rate: p.client_rate, quoted_rate: p.quoted_rate };
+    if (j.event_type === "otc.rate_agreed") t.lock = { id: j.id, principal_ngn: p.principal_ngn, fee_ngn: p.fee_ngn, client_sell_rate: Number(clientSell(p)) || null, quoted_buy_rate: Number(quotedBuy(p)) || null };
     byTrade.set(id, t);
   }
   const has = (t, ...types) => t.steps.some((s) => types.includes(s.event_type));
@@ -574,7 +578,7 @@ export function trades(eventType, valueDate) {
           fill_ngn: r2(ngn(cp.principal_ngn) + ngn(cp.fee_ngn)),
           usd_owed: e.usdOwed,
           ngn_paid: e.ngnPaid,
-          actual_rate: Number(cp.actual_rate) || null,
+          actual_buy_rate: Number(actualBuy(cp)) || null,
         };
       });
   };
@@ -600,7 +604,7 @@ export function trades(eventType, valueDate) {
       if (d) Object.assign(t, { due: d.due, paid: d.paid, remaining: d.remaining, deposits: d.deposits.length });
     }
   if (eventType === EV.C3) for (const t of rows) if (has(t, EV.C3)) t.unfilled_ngn = unfilledNgn(t);
-  return { next_trade_id: nextTradeId(valueDate), rows: rows.reverse() };
+  return { next_trade_id: nextTradeId(), rows: rows.reverse() };
 }
 
 // ── Trade tracker ────────────────────────────────────────────────────────────────────────────
@@ -658,7 +662,7 @@ export function tradeTracker(query = {}) {
         // move since the lock is restated out of it into 79050), net of the execution variance
         // (40190) and the FX forward gain or loss (79050). The forward is in USD, valued in NGN at
         // the fill's actual rate, as the C3 posts it.
-        const ar = Number(cp.actual_rate) || 0;
+        const ar = Number(actualBuy(cp)) || 0;
         const fwdUsd = r2((Array.isArray(cp.forward) ? cp.forward : []).reduce((t, f) => t + (Number(f.usd) || 0), 0));
         const fwdNgn = r2(fwdUsd * ar);
         const expectedSpread = r2(e.spread - fwdNgn);
@@ -670,7 +674,9 @@ export function tradeTracker(query = {}) {
           rail: cp.rail || null,
           ngn: r2(ngn(cp.principal_ngn) + ngn(cp.fee_ngn)),
           usd_owed: e.usdOwed,
-          actual_rate: Number(cp.actual_rate) || null,
+          client_sell_rate: Number(clientSell(cp)) || null, // the client's rate (the lock's)
+          quoted_buy_rate: Number(quotedBuy(cp)) || null, // the desk / LP quote (fill 1's on every fill)
+          actual_buy_rate: Number(actualBuy(cp)) || null, // what the fill executed at
           expected_spread: expectedSpread,
           execution_variance: e.variance, // positive = executed worse than quoted (a cost)
           fx_forward_ngn: fwdNgn, // positive = gain
@@ -810,17 +816,17 @@ function resolveFunding(event, excludeId) {
   if (!p.trade_id && tradeIds.length === 1) p.trade_id = tradeIds[0];
   // A batch C3 converts several trades' deposits as one trade: it gets a trade ID of its own,
   // which the A1 / B1 / C4 linked to it inherit
-  else if (!p.trade_id && tradeIds.length > 1) p.trade_id = assigned = nextTradeId(event.value_date);
+  else if (!p.trade_id && tradeIds.length > 1) p.trade_id = assigned = nextTradeId();
   else if (p.trade_id && targets.length === 1 && tradeIds[0] && tradeIds[0] !== p.trade_id && !(event.event_type === EV.C3 && p.parent_trade_id === tradeIds[0]))
     errors.push(`trade_id ${p.trade_id} doesn't match ${targets[0].id} (${tradeIds[0]})`);
 
   // A C3 on one rate-locked trade converts at the lock's client rate (every fill): left out, it is
   // taken from the C1; a different rate is refused
   if (event.event_type === EV.C3 && !errors.length && tradeIds.length === 1) {
-    const lockRate = Number(tradeDeposits(tradeIds[0], excludeId)?.lock?.payload?.client_rate) || 0;
+    const lockRate = Number(clientSell(tradeDeposits(tradeIds[0], excludeId)?.lock?.payload)) || 0;
     if (lockRate) {
-      if (!hasValue(p.client_rate)) p.client_rate = lockRate;
-      else if (Math.abs(Number(p.client_rate) - lockRate) > 1e-9) errors.push(`client_rate ${p.client_rate} doesn't match the rate lock (C1) for ${tradeIds[0]}: ${lockRate}. Leave it out to take the lock's`);
+      if (!hasValue(p.client_sell_rate)) p.client_sell_rate = lockRate;
+      else if (Math.abs(Number(p.client_sell_rate) - lockRate) > 1e-9) errors.push(`client_sell_rate ${p.client_sell_rate} doesn't match the rate lock (C1) for ${tradeIds[0]}: ${lockRate}. Leave it out to take the lock's`);
     }
   }
 
@@ -845,14 +851,24 @@ function resolveFunding(event, excludeId) {
       if (first.payload?.trade_id) p.trade_id = first.payload.trade_id;
       p.fill_seq = Math.max(...earlier.map(fillOf)) + 1;
       // Every fill keeps fill 1's quoted rate: left out, it is taken from fill 1; a different one is refused
-      const quoted = Number(earlier.find((j) => fillOf(j) === 1)?.payload?.quoted_rate || first.payload?.quoted_rate) || 0;
+      const quoted = Number(quotedBuy(earlier.find((j) => fillOf(j) === 1)?.payload) || quotedBuy(first.payload)) || 0;
       if (quoted) {
-        if (!hasValue(p.quoted_rate)) p.quoted_rate = quoted;
-        else if (Math.abs(Number(p.quoted_rate) - quoted) > 1e-9) errors.push(`quoted_rate ${p.quoted_rate} doesn't match fill 1 of ${p.trade_id} (${quoted}): a later fill keeps fill 1's quoted rate. Leave it out to take it`);
+        if (!hasValue(p.quoted_buy_rate)) p.quoted_buy_rate = quoted;
+        else if (Math.abs(Number(p.quoted_buy_rate) - quoted) > 1e-9) errors.push(`quoted_buy_rate ${p.quoted_buy_rate} doesn't match fill 1 of ${p.trade_id} (${quoted}): a later fill keeps fill 1's quoted buy rate. Leave it out to take it`);
       }
       if (p.fill_seq > 9) errors.push(`Trade ${p.trade_id} has 9 fills already: refund the rest (C2R) or start a new trade`);
-      else warnings.push(`Fill ${p.fill_seq} of trade ${p.trade_id}: posts as ${compactTradeId(p.trade_id)}${p.fill_seq}C3, and its later steps carry fill ${p.fill_seq} too`);
-    } else delete p.fill_seq;
+      else warnings.push(`Fill ${p.fill_seq} of trade ${p.trade_id}: its C3 posts as step ${p.fill_seq}C3, and its later steps carry fill ${p.fill_seq} too`);
+    } else {
+      delete p.fill_seq;
+      // Fill 1 on a rate-locked trade: the quoted buy rate the lock (C1) was priced against. Left
+      // out, it is taken; a different one is refused, as the client sell rate is. (A lock without a
+      // quote, or a trade with no lock, takes the C3's own.)
+      const lockQuote = tradeIds.length === 1 ? Number(quotedBuy(tradeDeposits(tradeIds[0], excludeId)?.lock?.payload)) || 0 : 0;
+      if (lockQuote) {
+        if (!hasValue(p.quoted_buy_rate)) p.quoted_buy_rate = lockQuote;
+        else if (Math.abs(Number(p.quoted_buy_rate) - lockQuote) > 1e-9) errors.push(`quoted_buy_rate ${p.quoted_buy_rate} doesn't match the rate lock (C1) for ${tradeIds[0]}: ${lockQuote}. Leave it out to take the lock's`);
+      }
+    }
   }
 
   // prefunded follows the source (C3, C4); A1 / B1 don't exist on a pre-funded trade (P2 did that)
@@ -945,7 +961,7 @@ function resolveFunding(event, excludeId) {
           client_id: lock?.client_id || cp.client_id || null,
           client_name: lock?.client_name || cp.client_name || null,
           sources: ids,
-          ...(lock ? { principal_ngn: ngn(lock.principal_ngn), fee_ngn: ngn(lock.fee_ngn), fee_locked: hasValue(lock.fee_ngn), client_rate: Number(lock.client_rate), usd_owed: lockUsdOwed(lock) } : {}),
+          ...(lock ? { principal_ngn: ngn(lock.principal_ngn), fee_ngn: ngn(lock.fee_ngn), fee_locked: hasValue(lock.fee_ngn), client_sell_rate: Number(clientSell(lock)), usd_owed: lockUsdOwed(lock) } : {}),
           amount_ngn: prefundedLot ? null : openIn(lotBook, "21010", true),
           lotBook,
         };
@@ -1076,7 +1092,7 @@ export function fundingSources(eventType) {
       prefunded,
       sources,
       open,
-      lock: lock ? { principal_ngn: lock.principal_ngn, fee_ngn: lock.fee_ngn, client_rate: lock.client_rate, quoted_rate: lock.quoted_rate } : null,
+      lock: lock ? { principal_ngn: lock.principal_ngn, fee_ngn: lock.fee_ngn, client_sell_rate: Number(clientSell(lock)) || null, quoted_buy_rate: Number(quotedBuy(lock)) || null } : null,
       linked,
       // A deposit or pre-funding: what its fills (C3s) have converted so far, so the next fill can
       // start from what's left of the lock
@@ -1085,7 +1101,7 @@ export function fundingSources(eventType) {
             const c3s = live.filter((j) => j.event_type === EV.C3 && (j.funding?.sources || []).includes(t.id));
             const sum = (k) => r2(c3s.reduce((a, j) => a + ngn(j.payload?.[k]), 0));
             const fill1 = c3s.find((j) => fillOf(j) === 1) || c3s[c3s.length - 1];
-            return { converted: { fills: c3s.length, principal_ngn: sum("principal_ngn"), fee_ngn: sum("fee_ngn"), quoted_rate: Number(fill1?.payload?.quoted_rate) || null } };
+            return { converted: { fills: c3s.length, principal_ngn: sum("principal_ngn"), fee_ngn: sum("fee_ngn"), quoted_buy_rate: Number(quotedBuy(fill1?.payload)) || null } };
           })()
         : {}),
       // A C3 (one fill): its fill number and what this step takes from it (A1 / B1 NGN paid, C4 margin)
@@ -1177,13 +1193,13 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   built.derived = link.derived || null;
   return built;
 }
-const assignedNote = (built) => built.assignedTradeId && { action: "trade_id", by: "engine", note: `Trade ID ${built.assignedTradeId} assigned (next serial for ${built.assignedTradeId.slice(4, 10)})` };
+const assignedNote = (built) => built.assignedTradeId && { action: "trade_id", by: "engine", note: `Trade ID ${built.assignedTradeId} assigned (its steps post as ${built.assignedTradeId}-<fill><step>)` };
 const fundingNote = (f) => f && `Linked to ${f.links.join(", ")}${f.auto ? " (matched by trade_id)" : ""}; lot ${f.sources.join(", ")}`;
 
 // The platform's own ID for an event (its idempotency key, and BC's External Document No.)
 const refOf = (j) => j.reference ?? j.external_id;
 
-// Per-transaction OTC steps post under trade ID + step code. The same step twice for one trade
+// Every step of a trade posts under its trade's stamp + fill + step code. The same step twice for one trade
 // would reuse a Document No., and posting checks BC by Document No. before sending, so the second
 // would be taken as already posted. Refuse it at staging instead.
 function checkTradeDocument(built, selfId) {
@@ -1193,7 +1209,7 @@ function checkTradeDocument(built, selfId) {
   if (other && chosen) built.errors.push(`Document No. ${built.documentNo} is already used by ${other.id} (${other.step}, ${refOf(other)}): choose another document_no`);
   else if (other)
     built.errors.push(
-      `Document No. ${built.documentNo} is already used by ${other.id} (${other.step}, ${refOf(other)}): this trade already has step ${built.documentNo.split("-").pop()}. Correct or reject that journal, or check the trade_id.`,
+      `Document No. ${built.documentNo} is already used by ${other.id} (${other.step}, ${refOf(other)}): this trade already has step ${built.stage}${built.fill > 1 ? ` (fill ${built.fill})` : ""}. Correct or reject that journal, or check the trade_id.`,
     );
 }
 
@@ -1323,7 +1339,7 @@ export function resubmit(id, body, actor) {
   requireNoDependents(j, "corrected");
   const event = normaliseEvent({ event_type: j.event_type, external_id: refOf(j), value_date: body.value_date || j.value_date, payload: body.payload || j.payload });
   const source = actor === "stabyl-platform" ? "api" : "console";
-  const built = buildLinked(event, state, docNoFactory(state, false), j.id, source);
+  const built = buildLinked(event, state, docNoFactory(state, false, j.id, j.document_no), j.id, source);
   checkTradeDocument(built, j.id);
   if (!built.errors.length) syncClient(built, event, actor, source);
   const at = now();
@@ -2255,8 +2271,8 @@ export function lockedQuotes(asOf = now().slice(0, 10)) {
         locked_on: j.value_date,
         expected_settlement_date: settle,
         principal_ngn: num(p.principal_ngn),
-        client_rate: num(p.client_rate),
-        usd_owed: Math.floor((num(p.principal_ngn) / num(p.client_rate)) * 100) / 100,
+        client_sell_rate: num(clientSell(p)),
+        usd_owed: lockUsdOwed(p),
         days_open: Math.max(0, Math.round((Date.parse(asOf) - Date.parse(j.value_date)) / 86400000)),
         regular_way: lockDays <= 2,
         // An FX forward's mark-to-market since the lock day (USD; booked at month-end to 11910 / 79050)

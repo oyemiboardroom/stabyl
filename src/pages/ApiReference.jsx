@@ -62,7 +62,7 @@ const EXAMPLE = {
   event_type: "otc.conversion_executed",
   external_id: "TRD-20261209-0101",
   value_date: "2026-12-09",
-  payload: { trade_id: "TRD-20261209-0101", client_id: "CL-1042", principal_ngn: 15000000, fee_ngn: 7500, client_rate: 1451, quoted_rate: 1431, actual_rate: 1434, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" },
+  payload: { trade_id: "TRD-20261209-0101", client_id: "CL-1042", principal_ngn: 15000000, fee_ngn: 7500, client_sell_rate: 1451, quoted_buy_rate: 1431, actual_buy_rate: 1434, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" },
 };
 
 export default function ApiReference() {
@@ -109,7 +109,7 @@ export default function ApiReference() {
                 <span className="font-mono">stabyl-platform</span> and is used for maker-checker.
               </p>
               <p>
-                <b>external_id</b> is the platform's transaction or batch ID. It is the idempotency key and becomes BC's External Document No., so bank, Bridge and wallet reconciliations can auto-match. The journal keeps it as <b>reference</b>. For per-transaction OTC steps sent with a <b>trade_id</b>, the journal's <b>external_id</b> and BC's Document No. become the trade ID plus a step code (e.g. TRD-261210-0071-A3A), so one filter in BC shows the whole trade. <b>value_date</b> becomes the BC posting date.
+                <b>external_id</b> is the platform's transaction or batch ID. It is the idempotency key and becomes BC's External Document No., so bank, Bridge and wallet reconciliations can auto-match. The journal keeps it as <b>reference</b>. For per-transaction OTC steps sent with a <b>trade_id</b>, the journal's <b>external_id</b> and BC's Document No. become STB-&lt;stamp&gt;-&lt;fill&gt;&lt;step&gt; (e.g. STB-1765843200-1A3A), where the stamp is the trade ID: a new trade's first step (C1, or C2 / P2 without a lock) sent without a trade_id gets trade ID STB-&lt;Unix timestamp&gt; (e.g. STB-1765843200), and every step posts under it, so one filter in BC (STB-1765843200-*) shows the whole trade. Every other document gets a stamp of its own. <b>value_date</b> becomes the BC posting date.
               </p>
               <p>Lifecycle: <span className="font-mono">draft (staged) → queued (approved) → posted</span>, or <span className="font-mono">failed</span> (validation or BC) and <span className="font-mono">rejected</span>.</p>
               <JsonBlock title="POST /api/v1/events" value={EXAMPLE} />

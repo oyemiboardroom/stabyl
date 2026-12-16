@@ -57,6 +57,18 @@ const destCurrency = (corridor) => {
 };
 const principalFor = (dest, rate) => Math.ceil(Number(dest) * Number(rate) * 100 - 1e-6) / 100;
 const hasValue = (v) => v !== undefined && v !== null && v !== "";
+// quoted_rate / actual_rate / client_rate are now quoted_buy_rate / actual_buy_rate /
+// client_sell_rate: a journal stored before is
+// corrected under the new names (the server renames them too: service.js renameRates)
+const renameRates = (payload) => {
+  const p = { ...(payload || {}) };
+  for (const [old, now] of [["quoted_rate", "quoted_buy_rate"], ["actual_rate", "actual_buy_rate"], ["client_rate", "client_sell_rate"]]) {
+    if (!(old in p)) continue;
+    if (!hasValue(p[now])) p[now] = p[old];
+    delete p[old];
+  }
+  return p;
+};
 // A trade picker row's key: the trade, or trade#fill for a step that repeats per fill
 // Numeric payload fields that aren't amounts: no thousands separators
 const NOT_AMOUNT = /rate|days|seq|pct|payments|bps/;
@@ -112,8 +124,9 @@ export default function NewEntry() {
         setMode("event");
         setCode(j.event_type);
         setProduct(j.product);
-        setPayload(j.payload);
-        setJsonText(JSON.stringify(j.payload, null, 2));
+        const p = renameRates(j.payload);
+        setPayload(p);
+        setJsonText(JSON.stringify(p, null, 2));
       }
     });
   }, [search.from]);
@@ -190,7 +203,7 @@ export default function NewEntry() {
     // C1: the principal follows the destination amount; a naira payout (USD-NGN) has none
     if (code === "otc.rate_agreed") {
       if (!destCurrency(next.corridor)) delete next.destination_amount;
-      else if (hasValue(next.destination_amount) && Number(next.client_rate) > 0) next.principal_ngn = principalFor(next.destination_amount, next.client_rate);
+      else if (hasValue(next.destination_amount) && Number(next.client_sell_rate) > 0) next.principal_ngn = principalFor(next.destination_amount, next.client_sell_rate);
     }
     setPayload(next);
     setJsonText(JSON.stringify(next, null, 2));
@@ -205,12 +218,14 @@ export default function NewEntry() {
     api(`/funding-sources?event_type=${code}`).then(setSources).catch(() => setSources([]));
   }, [code, !!link]);
   const picked = linkedIds(payload);
-  // A C3 on one rate-locked trade converts at the lock's client rate: shown, not typed
+  // A C3 on one rate-locked trade converts at the lock's client sell rate and quoted buy rate:
+  // shown, not typed (the server refuses others)
   const pickedRows = picked.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
-  const lockRate =
-    code === "otc.conversion_executed" && pickedRows.length && pickedRows.every((r) => r.trade_id && r.trade_id === pickedRows[0].trade_id) ? pickedRows[0].lock?.client_rate ?? null : null;
-  // A later fill keeps fill 1's quoted rate: shown, not typed
-  const fill1Quote = code === "otc.conversion_executed" && pickedRows.length && pickedRows[0].converted?.fills ? pickedRows[0].converted.quoted_rate : null;
+  const oneLock = code === "otc.conversion_executed" && pickedRows.length && pickedRows.every((r) => r.trade_id && r.trade_id === pickedRows[0].trade_id) ? pickedRows[0].lock : null;
+  const lockRate = oneLock?.client_sell_rate ?? null;
+  const lockQuote = oneLock?.quoted_buy_rate ?? null;
+  // A later fill keeps fill 1's quoted buy rate: shown, not typed
+  const fill1Quote = code === "otc.conversion_executed" && pickedRows.length && pickedRows[0].converted?.fills ? pickedRows[0].converted.quoted_buy_rate : null;
 
   function pickSources(ids) {
     const rows = ids.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
@@ -237,13 +252,13 @@ export default function NewEntry() {
       // What's left to convert: the lock less earlier fills, capped at the naira still open (C2)
       const open = r2(rows.reduce((t, r) => t + (r.open["21010"]?.ngn || 0), 0));
       const done = rows[0].converted || { principal_ngn: 0, fee_ngn: 0 }; // a deposit and its top-ups share their fills
-      if (done.fills && done.quoted_rate) patch.quoted_rate = done.quoted_rate; // a later fill keeps fill 1's quote
+      if (done.fills && done.quoted_buy_rate) patch.quoted_buy_rate = done.quoted_buy_rate; // a later fill keeps fill 1's quote
       if (lock) {
         const feeLeft = Math.max(0, r2((Number(lock.fee_ngn) || 0) - done.fee_ngn));
         const principalLeft = Math.max(0, r2(Number(lock.principal_ngn) - done.principal_ngn));
         const fee = patch.prefunded ? feeLeft : Math.min(feeLeft, open);
         const principal = patch.prefunded ? principalLeft : Math.max(0, Math.min(principalLeft, r2(open - fee)));
-        Object.assign(patch, { principal_ngn: principal, fee_ngn: fee, client_rate: lock.client_rate, usd_owed: undefined, ...(lock.quoted_rate && !done.fills ? { quoted_rate: lock.quoted_rate } : {}) });
+        Object.assign(patch, { principal_ngn: principal, fee_ngn: fee, client_sell_rate: lock.client_sell_rate, usd_owed: undefined, ...(lock.quoted_buy_rate && !done.fills ? { quoted_buy_rate: lock.quoted_buy_rate } : {}) });
       } else if (oneTrade && !batchLocks) {
         // No rate lock: the deposit's open naira (pre-funding: its amount), no fee
         Object.assign(patch, { principal_ngn: patch.prefunded ? r2(rows.reduce((t, r) => t + (Number(r.amount_ngn) || 0), 0)) : open, fee_ngn: 0, usd_owed: undefined });
@@ -251,9 +266,9 @@ export default function NewEntry() {
         Object.assign(patch, {
           principal_ngn: sum("principal_ngn"),
           ...(batchLocks.every((l) => l.fee_ngn !== undefined && l.fee_ngn !== null && l.fee_ngn !== "") ? { fee_ngn: sum("fee_ngn") } : {}),
-          usd_owed: Math.round(batchLocks.reduce((t, l) => t + Math.floor((Number(l.principal_ngn) / Number(l.client_rate)) * 100) / 100, 0) * 100) / 100,
-          client_rate: batchLocks[0].client_rate,
-          ...(batchLocks[0].quoted_rate ? { quoted_rate: batchLocks[0].quoted_rate } : {}),
+          usd_owed: Math.round(batchLocks.reduce((t, l) => t + Math.floor((Number(l.principal_ngn) / Number(l.client_sell_rate)) * 100) / 100, 0) * 100) / 100,
+          client_sell_rate: batchLocks[0].client_sell_rate,
+          ...(batchLocks[0].quoted_buy_rate ? { quoted_buy_rate: batchLocks[0].quoted_buy_rate } : {}),
         });
     }
     for (const k of link.fromC3 || []) patch[k] = undefined; // the server takes them from the C3
@@ -494,13 +509,17 @@ export default function NewEntry() {
                         <Field key={key} label="corridor (from the deposit)">
                           <p className="field flex w-full items-center bg-secondary/40 font-mono">{payload.corridor}</p>
                         </Field>
-                      ) : key === "client_rate" && lockRate ? (
-                        <Field key={key} label="client_rate (from the rate lock, C1)">
+                      ) : key === "client_sell_rate" && lockRate ? (
+                        <Field key={key} label="client_sell_rate (from the rate lock, C1)">
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockRate}</p>
                         </Field>
-                      ) : key === "quoted_rate" && fill1Quote ? (
-                        <Field key={key} label={`quoted_rate (from fill 1, fill ${(pickedRows[0].converted.fills || 0) + 1} keeps it)`}>
+                      ) : key === "quoted_buy_rate" && fill1Quote ? (
+                        <Field key={key} label={`quoted_buy_rate (from fill 1, fill ${(pickedRows[0].converted.fills || 0) + 1} keeps it)`}>
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{fill1Quote}</p>
+                        </Field>
+                      ) : key === "quoted_buy_rate" && lockQuote ? (
+                        <Field key={key} label="quoted_buy_rate (from the rate lock, C1)">
+                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockQuote}</p>
                         </Field>
                       ) : (
                         <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest)} onChange={(v) => setField(key, v)} />
@@ -753,7 +772,7 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
   );
 }
 
-// Trade ID: never typed. New trades get TRD-<value date>-<next serial> when staged; C2 / P2 can
+// Trade ID: never typed. New trades get STB-<Unix timestamp> when staged (its steps post as STB-<stamp>-1C1, -1C2…); C2 / P2 can
 // carry on an open rate lock (C1); linked steps inherit the link's; other steps pick a trade.
 function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, picked }) {
   const assigned = preview?.assigned_trade_id;
@@ -787,7 +806,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
         <Field label="Trade ID">
           <p className="font-mono text-[12px]">{assigned || shown || "assigned on staging"}</p>
         </Field>
-        {note("Assigned when staged: TRD-<value date YYMMDD>-<next serial for that date>. The preview shows the ID it will get.")}
+        {note("Assigned when staged: STB-<Unix timestamp>, which every step of the trade posts under (STB-<stamp>-1C1, -1C2…). The preview shows the ID it will get.")}
       </>,
     );
   if (!trades) return <Loading label="Loading trades" />;
@@ -810,7 +829,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
       : [
       t.trade_id,
       t.client_name || t.client_id,
-      t.lock?.principal_ngn ? `${formatMoney(Number(t.lock.principal_ngn) + (Number(t.lock.fee_ngn) || 0), "NGN")} @ ${t.lock.client_rate}` : null,
+      t.lock?.principal_ngn ? `${formatMoney(Number(t.lock.principal_ngn) + (Number(t.lock.fee_ngn) || 0), "NGN")} @ ${t.lock.client_sell_rate}` : null,
       t.deposits ? `short ${formatMoney(t.remaining, "NGN")}` : null,
       t.steps.map((s) => s.step).join(" "),
     ]
@@ -834,7 +853,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
         </select>
       </Field>
       {mode === "lock"
-        ? note(value ? lockNote(trades.rows.find((t) => t.trade_id === value)) : <>A new trade gets <Id id={assigned || trades.next_trade_id} /> (the next serial for the value date). Or pick an open rate lock (C1) to carry on its trade.</>)
+        ? note(value ? lockNote(trades.rows.find((t) => t.trade_id === value)) : <>A new trade gets <Id id={assigned || trades.next_trade_id} /> (its steps post as that ID + step, e.g. -1C2). Or pick an open rate lock (C1) to carry on its trade.</>)
         : note(perFill ? "Each fill that still needs this step and whose route it fits: a trade split across routes lists only the fills on this step's route. Picking one fills in that fill's amounts." : "Trades with no such step yet. Steps of one trade share its ID, so BC can show the whole trade with one filter.")}
     </>,
   );
