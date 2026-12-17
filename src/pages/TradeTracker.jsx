@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatDate, formatMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -68,9 +68,14 @@ export default function TradeTracker() {
         title="Trade tracker"
         description="Every OTC trade from rate lock to payout. A trade filled in parts shows each fill with the steps its route still needs. Every step posts under the trade's stamp: fill 1 as STB-<stamp>-1C3, later fills as STB-<stamp>-2C3, -3C3. Unfilled naira is what's still open on 21010: convert it with another C3, or refund it (C2R UNFILLED)."
         actions={
-          <button type="button" className="btn btn-ghost" onClick={load}>
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
-          </button>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn btn-ghost" onClick={load}>
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            </button>
+            <Link to="/new" className="btn btn-primary">
+              <Plus className="h-3.5 w-3.5" /> New entry
+            </Link>
+          </div>
         }
       />
 
@@ -142,7 +147,7 @@ function TradeCard({ t, expanded, onToggle }) {
       {expanded && (
         <div className="border-t border-border">
           <Figures t={t} />
-          <TradeSteps steps={t.trade_steps} />
+          <TradeSteps t={t} />
           {/* Wider than the card on narrow screens: it scrolls sideways rather than clipping Steps and Next */}
           {t.fills.length > 0 && (
             <div className="overflow-x-auto">
@@ -200,7 +205,17 @@ function TradeCard({ t, expanded, onToggle }) {
                         ))}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-3 font-mono text-[11.5px]">{f.complete ? <span className="text-[hsl(158_52%_21%)]">Done</span> : f.next || "—"}</td>
+                    <td className="whitespace-nowrap px-3 py-3 font-mono text-[11.5px]">
+                      {f.complete ? (
+                        <span className="text-[hsl(158_52%_21%)]">Done</span>
+                      ) : f.next_event ? (
+                        <StepButton step={{ event_type: f.next_event, trade: t.trade_id, fill: f.fill, sources: [f.c3.id] }} title={`Enter ${f.next} for fill ${f.fill}`}>
+                          {f.next}
+                        </StepButton>
+                      ) : (
+                        <span title="Every step is entered: waiting for a checker">—</span>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -306,14 +321,35 @@ function Margin({ m }) {
 // The step code in a Document No.: STB-<stamp>-1C2B → C2B (fill 1 is left out), or the older TRD-…-C2B
 const stepCodeOf = (docNo) => String(docNo || "").split("-").pop().replace(/^1(?=[A-Z])/, "");
 
-// Once-per-trade steps: C1, C2 (and top-ups), P2–P4, C2R
-function TradeSteps({ steps }) {
-  if (!steps.length) return null;
+// Opens New entry on one step only, with the trade (and its fill or funding link) picked
+function StepButton({ step, title, children, primary }) {
+  const search = { rule: step.event_type, trade: step.trade };
+  if (step.fill) search.fill = step.fill;
+  if (step.sources?.length) search.sources = step.sources.join(",");
+  return (
+    <Link to="/new" search={search} title={title} className={cn("btn !px-2 !py-[3px] !text-[11px]", primary ? "btn-primary" : "btn-ghost")}>
+      <Plus className="h-3 w-3" /> {children}
+    </Link>
+  );
+}
+
+// Once-per-trade steps: C1, C2 (and top-ups), P2–P4, C2R; then what the trade needs next (its
+// deposit or conversion, a top-up, another fill)
+function TradeSteps({ t }) {
+  const steps = t.trade_steps;
+  const actions = t.actions || [];
+  if (!steps.length && !actions.length) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-5 py-3">
       <span className="eyebrow mr-2">Trade steps</span>
       {steps.map((s) => (
         <StepChip key={s.id} s={{ ...s, code: stepCodeOf(s.document_no) || s.step }} />
+      ))}
+      {actions.length > 0 && <span className="mx-2 h-4 w-px bg-border" />}
+      {actions.map((a) => (
+        <StepButton key={a.kind} step={{ ...a, trade: t.trade_id }} primary={a.kind === "next"} title={`${a.label}: enter ${a.code} for ${t.trade_id}`}>
+          {a.label} ({a.code})
+        </StepButton>
       ))}
     </div>
   );

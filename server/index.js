@@ -149,7 +149,18 @@ route("GET", "/api/v1/journals/:id/bc-request", ({ params }) => svc.bcRequestFor
 route("GET", "/api/v1/journals/:id/funding", ({ params }) => svc.journalFunding(params.id));
 route("POST", "/api/v1/journals/:id/approve", ({ params, actor }) => svc.approve(params.id, actor));
 route("POST", "/api/v1/journals/:id/reject", ({ params, actor, body }) => svc.reject(params.id, actor, body?.reason));
-route("POST", "/api/v1/journals/:id/post", ({ params, actor }) => svc.post(params.id, actor));
+route("POST", "/api/v1/journals/:id/post", async ({ params, actor }) => {
+  const j = await svc.post(params.id, actor);
+  // A posted pre-funding (P2) enrols its trade in the daily facility interest: the first P6 posts now
+  if (j?.event_type === "otc.prefunded_funding" && j.status === "posted" && j.payload?.trade_id) {
+    const interest = await svc.accrueFacilityInterest({ tradeId: j.payload.trade_id }).catch((e) => ({ problems: [e.message] }));
+    return { ...j, interest_schedule: interest };
+  }
+  return j;
+});
+// Run the daily facility interest (P6) now for the trades enrolled; with trade_id, enrol that
+// pre-funded trade (its P2 posted) and accrue it from its P2 day
+route("POST", "/api/v1/jobs/facility-interest", ({ body }) => svc.accrueFacilityInterest({ tradeId: body?.trade_id || null }));
 route("POST", "/api/v1/journals/:id/resubmit", ({ params, actor, body }) => svc.resubmit(params.id, body || {}, actor));
 
 // ── ledger views ──
@@ -267,6 +278,29 @@ async function ratesIfDue() {
   }
 }
 
+// ── daily facility interest (P6) ──
+// Each pre-funded trade enrolled (its P2 posted) accrues one P6 per day until its facility is
+// repaid (service.js accrueFacilityInterest). Locally an hourly check posts each new day's
+// accruals; on Vercel the first API request of each hour does (the daily /api/health cron makes
+// sure one happens every day).
+const interest = () =>
+  ready()
+    .then(() => svc.accrueFacilityInterest())
+    .then((r) => r.posted.length + r.problems.length && console.log(`Facility interest: ${r.posted.length} posted${r.problems.length ? `; ${r.problems.join(" | ")}` : ""}`))
+    .catch((e) => console.error(e));
+if (!process.env.VERCEL) {
+  interest();
+  setInterval(interest, 60 * 60 * 1000).unref();
+}
+async function interestIfDue() {
+  if (!process.env.VERCEL) return;
+  const s = store.get();
+  if (s.interestRunAt && Date.now() - Date.parse(s.interestRunAt) < 60 * 60 * 1000) return;
+  s.interestRunAt = new Date().toISOString();
+  store.save();
+  await interest();
+}
+
 // ── server ──
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
 
@@ -306,6 +340,7 @@ export default async function handler(req, res) {
       await ready();
       await store.load({ fresh: true });
       await ratesIfDue();
+      await interestIfDue();
     } catch (e) {
       console.error(e);
       return send(res, 503, { error: { code: "store_unavailable", message: `Could not load data: ${e.message}` } });

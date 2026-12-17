@@ -46,6 +46,16 @@ export const OTC_CHARGE_DEFAULTS = {
   kongapayFeeMarkupPct: 0, // Settyl's markup when it recharges the fee to Stabyl Payments (A1, B1, P2, C2R)
   costOfFundsMarkupPct: 5, // P7: transfer-pricing markup on facility interest (D10)
   serviceFeeMonthlyNgn: 1250000, // C5: Settyl's monthly settlement service fee
+  facilityRatePct: 27, // P6: KongaPay facility interest, % a year, actual/365
+  // Bridge order form (A4–A5 and Pro USD withdrawals; the Bridge-fee control checks against it):
+  // basis points per ramp, plus on SWIFT more basis points and a flat USD amount per payment
+  bridgeFee: { rampBps: 5, swiftBps: 5, swiftFlatUsd: 20 },
+  // Stabyl Pro and cNGN (Accounts → Rates & BC → Pro and cNGN charges)
+  multigate: { GHS: { payinPct: 0.3, payoutFee: 10 }, XOF: { payinPct: 0.25, payoutFee: 1100 } }, // pay-in % of the gross; flat payout fee in the asset
+  cngnDepositFeeBps: 2, // CD1–CD2: client cNGN deposit fee
+  cngnWithdrawalFeeBps: 0, // CD3: none until open decision C4 confirms one
+  vantageRatePct: 9, // V2: Vantage incentive, % a year on the end-of-day cNGN balance, actual/365
+  polytopeRebateBps: 2, // PR1: Polytope rebate on qualifying volume
 };
 const chargesOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS, ...(ctx?.charges || {}) });
 // KongaPay NGN payout fee on a date: the latest schedule entry starting on or before it
@@ -53,6 +63,8 @@ export const kongapayPayoutFee = (date, schedule = OTC_CHARGE_DEFAULTS.kongapayF
   const due = [...schedule].filter((e) => String(e.from) <= String(date)).sort((a, b) => String(b.from).localeCompare(String(a.from)))[0];
   return due ? num(due.amount_ngn) : 0;
 };
+const facilityRateOf = (p, ctx) => num(p.rate_pa, num(chargesOf(ctx).facilityRatePct) / 100);
+const bridgeFeeOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS.bridgeFee, ...(ctx?.charges?.bridgeFee || {}) });
 const kongapayFeeOn = (ctx) => kongapayPayoutFee(ctx.valueDate, chargesOf(ctx).kongapayFeeSchedule);
 
 // Post an NGN line in Stabyl Payments (USD LCY) on an account that carries an NGN balance
@@ -320,13 +332,17 @@ const openReceivable = (ctx, account, currency) => {
   return bal && bal.fcy > 0.005 ? r2(bal.fcy) : 0;
 };
 // ── Stabyl Pro rails (Pro guide §4, §6) ──
-// Multigate (in development): pay-in fee on the gross collection, flat payout fee
-const MULTIGATE_PAYIN_FEE = { GHS: 0.003, XOF: 0.0025 };
-const MULTIGATE_PAYOUT_FEE = { GHS: 10, XOF: 1100 };
-// Bridge on a USD withdrawal: 0.05%, plus 0.05% and $20 on SWIFT
-const bridgeWithdrawalFee = (usd, swift) => r2(usd * 0.0005 + (swift ? usd * 0.0005 + 20 : 0));
+// Multigate (in development): pay-in fee on the gross collection, flat payout fee (the console's
+// Pro and cNGN charges; defaults GHS 0.3% and 10, XOF 0.25% and 1,100)
+const multigateFee = (asset, ctx) => ({ ...OTC_CHARGE_DEFAULTS.multigate[asset], ...(ctx?.charges?.multigate?.[asset] || {}) });
+// Bridge's fee on a USD payout, from the console's OTC charges (default 0.05%, plus 0.05% and $20
+// per payment on SWIFT)
+const bridgeWithdrawalFee = (usd, swift, ctx, payments = 1) => {
+  const f = bridgeFeeOf(ctx);
+  return r2((usd * num(f.rampBps)) / 10000 + (swift ? (usd * num(f.swiftBps)) / 10000 + num(f.swiftFlatUsd) * payments : 0));
+};
 const multigateAsset = (asset) => {
-  if (!MULTIGATE_PAYIN_FEE[asset]) throw new Error(`asset must be GHS or XOF (Multigate), not ${asset}`);
+  if (!OTC_CHARGE_DEFAULTS.multigate[asset]) throw new Error(`asset must be GHS or XOF (Multigate), not ${asset}`);
   return asset;
 };
 // The client-money account an asset is held in (Pro guide §3); `override` picks another of the
@@ -781,15 +797,15 @@ export const RULES = [
     step: "A4–A5",
     product: "OTC",
     title: "Route A: Bridge pays the beneficiary",
-    description: "Bridge pays the payee and charges 0.05% per ramp; SWIFT adds 0.05% and USD 20 per payment (fees computed from the Bridge order form).",
+    description: "Bridge pays the payee and charges its fee per ramp; SWIFT adds a further percentage and a flat USD amount per payment. The fees come from the console's OTC charges (Bridge order form; default 0.05%, SWIFT 0.05% + USD 20).",
     entities: ["STABYL-PAY"],
     required: ["usd_amount"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, swift: false, payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A", corridor: "NGN-USD" },
-    build(p) {
+    build(p, ctx) {
       const usd = num(p.usd_amount);
       const swift = p.swift === true || p.swift === "true";
       const payments = num(p.payments, 1);
-      const fee = r2(usd * 0.0005 + (swift ? usd * 0.0005 + 20 * payments : 0));
+      const fee = bridgeWithdrawalFee(usd, swift, ctx, payments);
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "BRIDGE" },
         documents: [
@@ -1075,13 +1091,14 @@ export const RULES = [
   },
   {
     code: "otc.facility_drawdown",
+    tradeStep: "P1", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "P1",
     product: "OTC",
-    title: "KongaPay facility drawdown (pre-funding)",
-    description: "Settyl draws on the NGN 2B KongaPay facility (27% p.a.). Borrowed money goes to the own-funds account and never mixes with client naira.",
+    title: "KongaPay facility applied to a trade (pre-funding)",
+    description: "Settyl's NGN 2B KongaPay facility (27% p.a.) is already disbursed to it; P1 applies a portion of it to one rate-locked trade, before the client pays. Borrowed money goes to the own-funds account (10131, HOLDER = OWN) and never mixes with client naira. The amount is what P2 then pays the desk or LP: the lock's USD owed × the rate paid (the quoted buy rate to start with). Then P2 pays it out.",
     entities: ["SETTYL"],
     required: ["amount_ngn"],
-    sample: { amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" },
+    sample: { trade_id: "", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" },
     build(p) {
       return {
         common: {},
@@ -1199,13 +1216,14 @@ export const RULES = [
   },
   {
     code: "otc.facility_repaid",
+    tradeStep: "P5", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "P5",
     product: "OTC",
     title: "KongaPay facility repaid",
     description: "Settyl repays the drawdown from own funds: Dr 25010 / Cr 10131 (HOLDER = OWN). Interest paid with it, if any, clears 25020.",
     entities: ["SETTYL"],
     required: ["amount_ngn"],
-    sample: { amount_ngn: 9896549.25, interest_ngn: 7320.74, facility_ref: "KPAY/ICL/2026/001" },
+    sample: { trade_id: "", amount_ngn: 9896549.25, interest_ngn: 7320.74, facility_ref: "KPAY/ICL/2026/001" },
     build(p) {
       const amt = num(p.amount_ngn);
       const interest = num(p.interest_ngn);
@@ -1228,15 +1246,19 @@ export const RULES = [
   },
   {
     code: "otc.facility_interest",
+    // Document No. stage: STB-<trade stamp>-<fill><code>; one accrual per day, so later ones on the
+    // trade (accrual_seq, set by the server) are numbered in base 36: P602, P603 … P6ZZ (1,295 days)
+    tradeStep: (p) => `P6${Number(p.accrual_seq) > 1 ? Number(p.accrual_seq).toString(36).toUpperCase().padStart(2, "0") : ""}`,
     step: "P6",
     product: "OTC",
     title: "Daily facility interest accrual",
-    description: "Interest on the KongaPay facility at 27% p.a., actual/365, accrued daily in Settyl.",
+    description: "Interest on the KongaPay facility at the console's facility rate (OTC charges; rate_pa overrides it, as a fraction: 0.27), actual/365, accrued daily in Settyl. The rate used is saved on each accrual. On a pre-funded trade it is posted automatically: the first accrual as soon as the payout (P2) is posted, then one per day, each on its own value date, until the facility is repaid (P5; its day isn't accrued). The schedule stages, approves and posts them itself (no checker: each is a formula on the posted P2); a day already accrued is refused.",
     entities: ["SETTYL"],
     required: ["principal_ngn"],
-    sample: { principal_ngn: 9896549.25, rate_pa: 0.27, days: 1, corridor: "NGN-USD" },
-    build(p) {
-      const interest = r2((num(p.principal_ngn) * num(p.rate_pa, 0.27) * num(p.days, 1)) / 365);
+    sample: { trade_id: "", principal_ngn: 9896549.25, days: 1, corridor: "NGN-USD" },
+    build(p, ctx) {
+      const rate = facilityRateOf(p, ctx);
+      const interest = r2((num(p.principal_ngn) * rate * num(p.days, 1)) / 365);
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor },
         documents: [
@@ -1246,6 +1268,7 @@ export const RULES = [
           },
         ],
         headline: { amount: interest, currency: "NGN", counterparty: "KongaPay (related party)" },
+        memo: { title: "Facility interest (actual/365)", rows: [["Facility applied", r2(num(p.principal_ngn)), "NGN"], ["Rate a year", `${r2(rate * 100)}%`, ""], ["Days", num(p.days, 1), ""], ["Interest", interest, "NGN"]] },
       };
     },
   },
@@ -1481,14 +1504,14 @@ export const RULES = [
     step: "D5",
     product: "PRO",
     title: "Client GHS / XOF deposit (Multigate, in development)",
-    description: "Collection into Stabyl Payments' Multigate virtual account, credited to the client gross: Dr 10440 / Cr 21110. Multigate's pay-in fee (GHS 0.3%, XOF 0.25% of the gross, unless payin_fee is sent) is Stabyl's cost: Dr 50170 / Cr 10440, out of Stabyl's own money in the account (HOLDER = OWN). An optional client deposit_fee: Dr 21110 / Cr 40220; it stays in client money until the fee sweep (T3).",
+    description: "Collection into Stabyl Payments' Multigate virtual account, credited to the client gross: Dr 10440 / Cr 21110. Multigate's pay-in fee (the console's Multigate pay-in %, default GHS 0.3% and XOF 0.25% of the gross, unless payin_fee is sent) is Stabyl's cost: Dr 50170 / Cr 10440, out of Stabyl's own money in the account (HOLDER = OWN). An optional client deposit_fee: Dr 21110 / Cr 40220; it stays in client money until the fee sweep (T3).",
     entities: ["STABYL-PAY"],
     required: ["asset", "amount"],
     sample: { client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 150000, deposit_fee: 450 },
-    build(p) {
+    build(p, ctx) {
       const asset = multigateAsset(p.asset);
       const gross = num(p.amount);
-      const payin = num(p.payin_fee, r2(gross * MULTIGATE_PAYIN_FEE[asset]));
+      const payin = num(p.payin_fee, r2((gross * num(multigateFee(asset, ctx).payinPct)) / 100));
       const depFee = num(p.deposit_fee);
       return {
         common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
@@ -1708,14 +1731,14 @@ export const RULES = [
     step: "W2",
     product: "PRO",
     title: "Client USD withdrawal (Bridge)",
-    description: "Paid out through Bridge: Dr 21110 (USD) / Cr 10330. Bridge's charges (0.05%; SWIFT another 0.05% and $20, unless bridge_fee_usd is sent): Dr 50130 / Cr 10330. Whether clients pay them is open (P7): client_charge_usd posts Dr 21110 / Cr 40240 and that much of the fee comes out of client money; the rest is Stabyl's cost, paid from its own USD at Bridge (HOLDER = OWN).",
+    description: "Paid out through Bridge: Dr 21110 (USD) / Cr 10330. Bridge's charges (the console's Bridge fee: default 0.05%, SWIFT another 0.05% and $20; or bridge_fee_usd): Dr 50130 / Cr 10330. Whether clients pay them is open (P7): client_charge_usd posts Dr 21110 / Cr 40240 and that much of the fee comes out of client money; the rest is Stabyl's cost, paid from its own USD at Bridge (HOLDER = OWN).",
     entities: ["STABYL-PAY"],
     required: ["amount_usd"],
     sample: { withdrawal_ref: "WD-USD-40118", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, swift: false, client_charge_usd: 0 },
-    build(p) {
+    build(p, ctx) {
       const amt = num(p.amount_usd);
       const swift = p.swift === true || String(p.swift).toLowerCase() === "true";
-      const fee = num(p.bridge_fee_usd, bridgeWithdrawalFee(amt, swift));
+      const fee = num(p.bridge_fee_usd, bridgeWithdrawalFee(amt, swift, ctx));
       const charge = num(p.client_charge_usd);
       const paidByClient = Math.min(charge, fee);
       return {
@@ -1776,14 +1799,14 @@ export const RULES = [
     step: "W4",
     product: "PRO",
     title: "Client GHS / XOF payout (Multigate, in development)",
-    description: "Paid out from the Multigate virtual account: Dr 21110 / Cr 10440. Multigate's payout fee (GHS 10, XOF 1,100, unless payout_fee is sent) is Stabyl's cost: Dr 50110 / Cr 10440 from Stabyl's own money in the account (HOLDER = OWN).",
+    description: "Paid out from the Multigate virtual account: Dr 21110 / Cr 10440. Multigate's payout fee (the console's, default GHS 10 and XOF 1,100, unless payout_fee is sent) is Stabyl's cost: Dr 50110 / Cr 10440 from Stabyl's own money in the account (HOLDER = OWN).",
     entities: ["STABYL-PAY"],
     required: ["asset", "amount"],
     sample: { withdrawal_ref: "WD-GHS-1002", client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 60000 },
-    build(p) {
+    build(p, ctx) {
       const asset = multigateAsset(p.asset);
       const amt = num(p.amount);
-      const fee = num(p.payout_fee, MULTIGATE_PAYOUT_FEE[asset]);
+      const fee = num(p.payout_fee, num(multigateFee(asset, ctx).payoutFee));
       return {
         common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
         documents: [
@@ -2157,15 +2180,15 @@ export const RULES = [
     step: "CD1–CD2",
     docStage: "CD12", // Document No. stage (STB-<stamp>-1CD12)
     product: "CNGN",
-    title: "Client cNGN deposit + 2 bps fee",
+    title: "Client cNGN deposit + deposit fee",
     description:
-      "Client cNGN lands in the designated wallet against a client liability: Dr 10324 (CLIENT) / Cr 21110. The 2 bps deposit fee is Dr 21110 / Cr 40430 and moves from CLIENT to OWN in the wallet. Sweep gas: Dr 50140 / Cr 10340.",
+      "Client cNGN lands in the designated wallet against a client liability: Dr 10324 (CLIENT) / Cr 21110. The deposit fee (the console's, default 2 bps; fee_bps overrides it) is Dr 21110 / Cr 40430 and moves from CLIENT to OWN in the wallet. Sweep gas: Dr 50140 / Cr 10340.",
     entities: ["STABYL-PAY"],
     required: ["amount_cngn"],
     sample: { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 50000000, sweep_gas_usd: 0.05 },
-    build(p) {
+    build(p, ctx) {
       const amt = num(p.amount_cngn);
-      const fee = r2((amt * num(p.fee_bps, 2)) / 10000);
+      const fee = r2((amt * num(p.fee_bps, chargesOf(ctx).cngnDepositFeeBps)) / 10000);
       return {
         common: { PRODUCT: "CNGN", CUSTOMER: p.client_id },
         documents: [
@@ -2189,14 +2212,14 @@ export const RULES = [
     product: "CNGN",
     title: "Client cNGN withdrawal",
     description:
-      "Client withdraws cNGN to a whitelisted wallet: Dr 21110 / Cr 10324 (CLIENT). Gas paid: Dr 50140 / Cr 10340. Gas recovered from the client: Dr 21110 / Cr 40240. A withdrawal fee (fee_bps, to 40430) only once C4 confirms one. amount_cngn is what reaches the client's wallet; recoveries and fees come off the balance on top.",
+      "Client withdraws cNGN to a whitelisted wallet: Dr 21110 / Cr 10324 (CLIENT). Gas paid: Dr 50140 / Cr 10340. Gas recovered from the client: Dr 21110 / Cr 40240. A withdrawal fee (the console's cNGN withdrawal fee, default 0, or fee_bps; to 40430) only once C4 confirms one. amount_cngn is what reaches the client's wallet; recoveries and fees come off the balance on top.",
     entities: ["STABYL-PAY"],
     required: ["amount_cngn"],
-    sample: { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 20000000, gas_usd: 0.04, gas_recovered_cngn: 60, fee_bps: 0 },
-    build(p) {
+    sample: { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 20000000, gas_usd: 0.04, gas_recovered_cngn: 60 },
+    build(p, ctx) {
       const amt = num(p.amount_cngn);
       const recovered = r2(num(p.gas_recovered_cngn));
-      const fee = r2((amt * num(p.fee_bps, 0)) / 10000);
+      const fee = r2((amt * num(p.fee_bps, chargesOf(ctx).cngnWithdrawalFeeBps)) / 10000);
       const warnings = fee > 0 ? ["cNGN withdrawal fee charged: open decision C4 (does the 2 bps fee apply to withdrawals?) must be confirmed"] : [];
       return {
         common: { PRODUCT: "CNGN", CUSTOMER: p.client_id },
@@ -2223,13 +2246,13 @@ export const RULES = [
     product: "CNGN",
     title: "Vantage incentive – daily accrual",
     description:
-      "9% a year (the rate in force that week) on the day's end-of-day cNGN balance in the designated wallets, actual/365: Dr 11620 / Cr 40410. Paid every Friday in cNGN. Pass client_balance_cngn to record the CLIENT / OWN split for C1.",
+      "The Vantage rate (the console's, default 9% a year; rate_pa, a fraction, overrides it) on the day's end-of-day cNGN balance in the designated wallets, actual/365: Dr 11620 / Cr 40410. Paid every Friday in cNGN. Pass client_balance_cngn to record the CLIENT / OWN split for C1.",
     entities: ["STABYL-PAY"],
     required: ["eod_balance_cngn"],
-    sample: { eod_balance_cngn: 150000000, client_balance_cngn: 50000000, rate_pa: 0.09, days: 1 },
-    build(p) {
+    sample: { eod_balance_cngn: 150000000, client_balance_cngn: 50000000, days: 1 },
+    build(p, ctx) {
       const bal = num(p.eod_balance_cngn);
-      const acc = r2((bal * num(p.rate_pa, 0.09) * num(p.days, 1)) / 365);
+      const acc = r2((bal * num(p.rate_pa, num(chargesOf(ctx).vantageRatePct) / 100) * num(p.days, 1)) / 365);
       const split = p.client_balance_cngn != null && p.client_balance_cngn !== "";
       const memo = split
         ? { title: "Designated-wallet balance split for C1 (no G/L effect)", rows: [["CLIENT", r2(num(p.client_balance_cngn)), "CNGN"], ["OWN", r2(bal - num(p.client_balance_cngn)), "CNGN"]] }
@@ -2276,12 +2299,12 @@ export const RULES = [
     step: "PR1",
     product: "CNGN",
     title: "Polytope rebate – daily accrual",
-    description: "2 bps on qualifying cNGN deposit and withdrawal volume from Polytope's daily report: Dr 11630 / Cr 40420. Paid T+1 to T+5.",
+    description: "The Polytope rebate (the console's, default 2 bps; bps overrides it) on qualifying cNGN deposit and withdrawal volume from Polytope's daily report: Dr 11630 / Cr 40420. Paid T+1 to T+5.",
     entities: ["STABYL-PAY"],
     required: ["qualifying_volume_ngn"],
-    sample: { report_date: "2026-12-08", qualifying_volume_ngn: 500000000, bps: 2 },
-    build(p) {
-      const rebate = r2((num(p.qualifying_volume_ngn) * num(p.bps, 2)) / 10000);
+    sample: { report_date: "2026-12-08", qualifying_volume_ngn: 500000000 },
+    build(p, ctx) {
+      const rebate = r2((num(p.qualifying_volume_ngn) * num(p.bps, chargesOf(ctx).polytopeRebateBps)) / 10000);
       return {
         common: { PRODUCT: "CNGN", RAIL: "POLYTOPE" },
         documents: [

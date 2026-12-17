@@ -92,6 +92,18 @@ const FROM_C3 = {
 const fmtNum = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const liveJournals = (excludeId) => S().journals.filter((j) => j.id !== excludeId && LEDGER_STATUSES.includes(j.status) && inThisLedger(j));
 const lotBookFor = (sources, excludeId) => lotFrom(liveJournals(excludeId), sources);
+// A trade's deposits are one pot: a deposit and its top-ups are drawn on together by each fill, so
+// what's open on 21010 is the trade's, not each deposit's. Returns the ids given plus their trades'
+// other deposits (anything else unchanged). A batch C3's trades stay separate pots.
+function depositPot(ids, excludeId) {
+  const deps = liveJournals(excludeId).filter((j) => j.event_type === EV.C2);
+  const set = new Set(ids);
+  for (const id of ids) {
+    const d = deps.find((j) => j.id === id);
+    if (d?.payload?.trade_id) for (const j of deps) if (j.payload?.trade_id === d.payload.trade_id) set.add(j.id);
+  }
+  return [...set];
+}
 // Open NGN on an account in a lot: debit balance for 13013 / 11010, credit balance for 21010
 const openIn = (book, account, credit = false) => r2((credit ? -1 : 1) * (book("STABYL-PAY", account, "NGN")?.fcy || 0));
 
@@ -301,10 +313,23 @@ function forwardMove(tradeId, principal, onDate, warnings, clientId) {
   return f && { ...f, ...(clientId ? { client_id: clientId } : {}) };
 }
 const fmtNgn = (n) => `NGN ${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// A trade's corridor is fixed by its first step: a C2 / P2 on a trade takes the rate lock's
+// corridor (or, without a lock, its first deposit's). Left out, it is taken; a different one is refused.
+function tradeCorridor(p, errors, excludeId) {
+  if (!p.trade_id) return;
+  const lock = S().journals.find((j) => j.event_type === "otc.rate_agreed" && j.status === "recorded" && j.payload?.trade_id === p.trade_id);
+  const first = lock || liveJournals(excludeId).filter((j) => [EV.C2, EV.P2].includes(j.event_type) && j.payload?.trade_id === p.trade_id).sort((a, b) => jrnNo(a.id) - jrnNo(b.id))[0];
+  const fixed = first?.payload?.corridor;
+  if (!fixed) return;
+  if (!hasValue(p.corridor)) p.corridor = fixed;
+  else if (p.corridor !== fixed) errors.push(`corridor ${p.corridor} doesn't match ${lock ? "the rate lock (C1)" : `the trade's first deposit (${first.id})`} for ${p.trade_id}: ${fixed}. Leave it out to take it`);
+}
+
 function resolveDeposit(event, excludeId) {
   const p = { ...event.payload };
   const errors = [], warnings = [];
   delete p.deposit_seq;
+  tradeCorridor(p, errors, excludeId);
   const t = tradeDeposits(p.trade_id, excludeId);
   if (t) {
     const before = excludeId ? t.deposits.filter((j) => jrnNo(j.id) < jrnNo(excludeId)) : t.deposits;
@@ -325,6 +350,15 @@ function resolveDeposit(event, excludeId) {
         );
       else if (t.due - total > 0.005) warnings.push(`${fmtNgn(t.due - total)} short of ${what} (${fmtNgn(t.due)})${prior}: stage a top-up deposit (C2) on this trade before the C3`);
     }
+  } else if (p.trade_id) {
+    // A trade begun by a deposit, without a rate lock: nothing is due, so any further C2 before
+    // the conversion is a top-up (C2B, C2C…)
+    const live = liveJournals(excludeId).filter((j) => j.payload?.trade_id === p.trade_id);
+    const deposits = live.filter((j) => j.event_type === EV.C2);
+    const before = excludeId ? deposits.filter((j) => jrnNo(j.id) < jrnNo(excludeId)) : deposits;
+    if (deposits.length) p.deposit_seq = before.length + 1;
+    if (p.deposit_seq > 26) errors.push(`Trade ${p.trade_id} has 26 deposits already: start a new trade`);
+    if (live.some((j) => j.event_type === EV.C3)) errors.push(`Trade ${p.trade_id} is already converted (C3): start a new trade for a further deposit`);
   }
   return { payload: p, errors, warnings };
 }
@@ -447,10 +481,142 @@ function resolveVariant(event, excludeId) {
   return errors;
 }
 
+// P1 applies part of the KongaPay facility to a trade; P2 pays it out to the desk or LP
+const P1 = "otc.facility_drawdown";
+const facilityApplied = (tradeId, excludeId) => {
+  const p1s = liveJournals(excludeId).filter((j) => j.event_type === P1 && j.payload?.trade_id === tradeId);
+  return p1s.length ? r2(p1s.reduce((t, j) => t + ngn(j.payload?.amount_ngn), 0)) : null;
+};
+const P3 = "otc.prefunded_client_paid", P4 = "otc.prefunded_released", P5 = "otc.facility_repaid", P6 = "otc.facility_interest";
+// The facility rate (a fraction a year): the accrual's own rate_pa, else the console's (OTC charges)
+const facilityRate = (p) => (p?.rate_pa != null && p.rate_pa !== "" && Number.isFinite(Number(p.rate_pa)) ? Number(p.rate_pa) : Number(otcCharges().facilityRatePct) / 100);
+const facilityInterest = (p) => r2((ngn(p?.principal_ngn) * facilityRate(p) * (Number(p?.days) || 1)) / 365);
+// Where a pre-funded trade stands after its payout (order: P1, P2, C3, payout, P6, P3, P4, C4, P5):
+// the facility applied (P1), interest accrued (P6) and from when the next accrual runs, what the
+// client paid (P3) and what of it moved to own funds (P4), and whether the facility is repaid (P5)
+function prefundState(js, valueDate) {
+  const of = (type) => js.filter((j) => j.event_type === type);
+  const sum = (list, k) => r2(list.reduce((t, j) => t + ngn(j.payload?.[k]), 0));
+  const p2 = of(EV.P2)[0] || null;
+  const p6s = of(P6);
+  const lastAccrual = p6s.reduce((d, j) => (addDays(j.value_date, (Number(j.payload?.days) || 1) - 1) > d ? addDays(j.value_date, (Number(j.payload?.days) || 1) - 1) : d), "");
+  const from = lastAccrual ? addDays(lastAccrual, 1) : p2?.value_date || null;
+  const to = valueDate || now().slice(0, 10);
+  const applied = of(P1).length ? sum(of(P1), "amount_ngn") : p2 ? ngn(p2.payload?.amount_ngn) : 0;
+  const paid = sum(of(P3), "amount_ngn");
+  const released = sum(of(P4), "amount_ngn");
+  // Owed if repaid on `to`: the accruals so far, then a day each from the next one to the day
+  // before `to` (the payout's own day always accrues), at the console's rate, rounded as P6 does
+  const interest = r2(p6s.reduce((t, j) => t + facilityInterest(j.payload), 0));
+  const until = p2 ? (addDays(to, -1) > p2.value_date ? addDays(to, -1) : p2.value_date) : null;
+  const pendingDays = from && until && from <= until ? Math.round((Date.parse(until) - Date.parse(from)) / 86400000) + 1 : 0;
+  const pending = r2(facilityInterest({ principal_ngn: applied, days: 1 }) * pendingDays);
+  return {
+    p2,
+    applied,
+    interest,
+    accruals: p6s.length,
+    pending_days: pendingDays,
+    interest_pending: pending,
+    interest_due: r2(interest + pending),
+    accrue_from: from,
+    accrue_days: from ? Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1) : 1,
+    paid,
+    released,
+    to_release: r2(paid - released),
+    repaid: of(P5).length > 0,
+    repaid_posted: of(P5).some((j) => j.status === "posted"),
+  };
+}
+// ── Scheduled facility interest (P6) ──
+// A pre-funded trade accrues the facility applied to it (P1, or the P2's amount) one day at a time,
+// from the day its payout (P2) is posted until the facility is repaid (P5, whose day isn't
+// accrued). Posting a P2 enrols its trade (state.interestSchedule) and posts the first accrual at
+// once; the daily run then posts each new day for the trades enrolled. Each accrual is staged,
+// approved by the schedule (a formula on a posted P2, so no checker) and posted. A trade whose P2
+// was posted before the schedule existed is only accrued when it is started explicitly (tradeId).
+const INTEREST_ACTOR = "system:interest-schedule";
+const ACCRUAL_LIMIT = 1295; // P6 … P6ZZ
+const usable = (j) => j.status !== "rejected" && !(j.status === "failed" && j.failure_stage === "validation");
+export async function accrueFacilityInterest({ tradeId = null, asOf = now().slice(0, 10) } = {}) {
+  const posted = [];
+  const problems = [];
+  const state = S();
+  const enrolled = (state.interestSchedule ||= {});
+  const js = state.journals.filter((j) => j.payload?.trade_id && inThisLedger(j) && usable(j));
+  const withP2 = new Set(js.filter((j) => j.event_type === EV.P2 && j.status === "posted").map((j) => String(j.payload.trade_id)));
+  if (tradeId && withP2.has(String(tradeId)) && !enrolled[tradeId]) {
+    enrolled[tradeId] = { since: now() };
+    store.save();
+  }
+  const ids = [...withP2].filter((t) => enrolled[t] && (!tradeId || t === String(tradeId)));
+  for (const t of ids) {
+    const tj = js.filter((j) => String(j.payload.trade_id) === t);
+    const p2 = tj.find((j) => j.event_type === EV.P2 && j.status === "posted");
+    const p5 = tj.filter((j) => j.event_type === P5).sort((a, b) => a.value_date.localeCompare(b.value_date))[0];
+    const last = p5 ? (addDays(p5.value_date, -1) > p2.value_date ? addDays(p5.value_date, -1) : p2.value_date) : asOf;
+    const done = new Set(tj.filter((j) => j.event_type === P6).map((j) => j.value_date));
+    const principal = facilityApplied(t) ?? ngn(p2.payload?.amount_ngn);
+    for (let d = p2.value_date, n = 0; d <= last && n < 400; d = addDays(d, 1), n++) {
+      if (done.has(d)) continue;
+      let j;
+      try {
+        j = submit({ event_type: P6, external_id: `P6-${t}-${d}`, value_date: d, payload: { trade_id: t, principal_ngn: principal, rate_pa: facilityRate({}), days: 1 } }, INTEREST_ACTOR);
+      } catch (e) {
+        if (e.status === 409) continue; // already received (another instance staged it)
+        throw e;
+      }
+      if (j.status !== "draft") {
+        problems.push(`${t} ${d}: ${j.id} ${j.status} (${(j.errors || []).join("; ")})`);
+        break;
+      }
+      j.status = "queued";
+      j.approved_by = INTEREST_ACTOR;
+      j.approved_at = now();
+      j.history.push({ at: j.approved_at, action: "approved", by: INTEREST_ACTOR, note: "Scheduled daily interest accrual on a posted pre-funding (P2): approved by the schedule" });
+      store.save();
+      const out = await post(j.id, INTEREST_ACTOR);
+      if (out.status !== "posted") {
+        problems.push(`${t} ${d}: ${out.id} ${out.status}`);
+        break; // try again on the next run (post it again from the journal)
+      }
+      posted.push({ trade_id: t, date: d, id: out.id, document_no: out.document_no });
+    }
+  }
+  return { as_of: asOf, posted, problems };
+}
+
+// P6 on a trade: one accrual per day, numbered P6, P602, P603… (accrual_seq)
+function resolveAccrual(event, excludeId) {
+  if (event.event_type !== P6 || !event.payload?.trade_id) return [];
+  const p = { ...event.payload };
+  delete p.accrual_seq;
+  const errors = [];
+  tradeCorridor(p, errors, excludeId); // the interest lands on the trade's corridor
+  // Save the rate used on the accrual, so a later change of the console's rate doesn't restate it
+  p.rate_pa = facilityRate(p);
+  if (!(p.rate_pa >= 0 && p.rate_pa <= 1)) errors.push(`rate_pa must be a fraction a year from 0 to 1 (0.27 is 27%), not ${p.rate_pa}`);
+  const others = liveJournals(excludeId).filter((j) => j.event_type === P6 && j.payload?.trade_id === p.trade_id);
+  const before = excludeId ? others.filter((j) => jrnNo(j.id) < jrnNo(excludeId)) : others;
+  if (before.length) p.accrual_seq = before.length + 1;
+  event.payload = p;
+  const sameDay = others.find((j) => j.value_date === event.value_date);
+  if (sameDay) errors.push(`Interest on ${p.trade_id} for ${event.value_date} is already accrued (${sameDay.id}): P6 posts once a day, automatically`);
+  if (p.accrual_seq > ACCRUAL_LIMIT) errors.push(`Trade ${p.trade_id} has ${ACCRUAL_LIMIT} interest accruals already`);
+  return errors;
+}
+
 // P2 pre-funds the beneficiary's USD before the client pays: it should be what the lock owes
 function resolvePrefunding(event) {
-  const p = event.payload;
-  const warnings = [];
+  const p = { ...event.payload };
+  const errors = [], warnings = [];
+  tradeCorridor(p, errors);
+  // It pays out the facility naira P1 applied to this trade
+  if (p.trade_id) {
+    const applied = facilityApplied(p.trade_id);
+    if (applied == null) warnings.push(`No facility applied to ${p.trade_id} yet: stage P1 (the KongaPay facility applied to this trade) first`);
+    else if (Math.abs(ngn(p.amount_ngn) - applied) > 0.005) warnings.push(`Pays out ${fmtNgn(ngn(p.amount_ngn))}; P1 applied ${fmtNgn(applied)} of the facility to ${p.trade_id}`);
+  }
   const t = tradeDeposits(p.trade_id);
   if (t && Number(p.rate)) {
     const lock = t.lock.payload;
@@ -461,7 +627,7 @@ function resolvePrefunding(event) {
       warnings.push(`Pre-funds USD ${fmtNum(usd)}; the lock owes the beneficiary USD ${fmtNum(owed)} (NGN ${fmtNum(ngn(lock.principal_ngn))} ÷ ${clientSell(lock)}): USD ${fmtNum(Math.abs(diff))} ${diff < 0 ? "short" : "over"}`);
     if (lock.route && p.route && lock.route !== p.route) warnings.push(`Route ${p.route} differs from the lock's (${lock.route})`);
   }
-  return { errors: [], warnings };
+  return { payload: p, errors, warnings };
 }
 
 function syncClient(built, event, actor, source) {
@@ -586,9 +752,17 @@ export function trades(eventType, valueDate) {
     FILL_STEPS.has(eventType)
       ? perFill(t)
       : (eventType === EV.C2
-            ? t.lock && !has(t, EV.P2, EV.C3) && (tradeDeposits(t.trade_id)?.remaining ?? 0) > 0.005
+            ? !has(t, EV.P2, EV.C3) && (t.lock ? (tradeDeposits(t.trade_id)?.remaining ?? 0) > 0.005 : has(t, EV.C2)) // a lock still due, or a top-up of a lock-less deposit
             : eventType === EV.P2
               ? t.lock && !has(t, EV.C2, EV.P2, EV.C3)
+              : eventType === P1 // the facility applied to a rate lock not yet paid for
+              ? t.lock && !has(t, EV.C2, EV.P2, EV.C3, P1)
+              : eventType === P6 // interest runs from the payout (P2) until the facility is repaid
+              ? has(t, EV.P2) && !has(t, P5)
+              : eventType === P4 // what the client paid (P3) and isn't in own funds yet
+              ? prefundState(t.js, valueDate).to_release > 0.005
+              : eventType === P5 // the facility is repaid from own funds once the client's naira is in them
+              ? has(t, P4) && !has(t, P5)
               : eventType === EV.C3
                 ? !has(t, EV.C3) || unfilledNgn(t) > 0.005 // a partial fill can be completed later
                 : eventType
@@ -597,13 +771,26 @@ export function trades(eventType, valueDate) {
         ? [t]
         : [],
   );
-  for (const t of rows) delete t.c3s, delete t.js; // journals stay server-side
   if (eventType === EV.C2)
     for (const t of rows) {
       const d = tradeDeposits(t.trade_id);
       if (d) Object.assign(t, { due: d.due, paid: d.paid, remaining: d.remaining, deposits: d.deposits.length });
+      else {
+        // No rate lock: what's been deposited so far (nothing is due)
+        const deps = liveJournals().filter((j) => j.event_type === EV.C2 && j.payload?.trade_id === t.trade_id);
+        Object.assign(t, { due: null, paid: r2(deps.reduce((a, j) => a + ngn(j.payload?.amount_ngn), 0)), remaining: null, deposits: deps.length });
+      }
     }
   if (eventType === EV.C3) for (const t of rows) if (has(t, EV.C3)) t.unfilled_ngn = unfilledNgn(t);
+  // P2 pays out what P1 applied to the trade
+  if (eventType === EV.P2) for (const t of rows) t.facility_ngn = facilityApplied(t.trade_id);
+  // P4 / P5 / P6: the pre-funded trade's figures, for the form to start from
+  if ([P4, P5, P6].includes(eventType))
+    for (const t of rows) {
+      const f = prefundState(t.js, valueDate);
+      Object.assign(t, { facility_ngn: f.applied, interest_ngn: f.interest, interest_due_ngn: f.interest_due, interest_pending_days: f.pending_days, release_ngn: f.to_release, accrue_from: f.accrue_from, accrue_days: f.accrue_days });
+    }
+  for (const t of rows) delete t.c3s, delete t.js; // journals stay server-side
   return { next_trade_id: nextTradeId(), rows: rows.reverse() };
 }
 
@@ -619,6 +806,11 @@ const STEP_EVENT = {
 // What a fill needs after its C3, by route and route A variant (optional steps: A2B maker fee,
 // A3C off-ramp, an A3 swap on BANK / LP, R1 / R2)
 const FILL_PATH = { A: ["A1", "A2", "A3", "A4A5", "C4"], "A/BANK": ["A1", "A2", "A3D", "A4B", "C4"], "A/LP": ["A1", "A2", "A3L", "B2D", "C4"], "B-DIRECT": ["B1", "B2D", "C4"], "B-VIA": ["B1", "B2VR", "B2VP", "C4"], "B-INC": ["B1", "B2IR", "B2IP", "C4"] };
+// The event a tracker step code is entered as (A3: the next swap leg, A3a or A3b)
+const CODE_EVENT = { ...Object.fromEntries(Object.entries(STEP_EVENT).map(([ev, code]) => [code, ev])), C2: EV.C2, C3: EV.C3 };
+// A step counts as entered once it is staged, queued or posted: the next one can be entered while
+// it waits for a checker (a linked step links to a staged journal)
+const ENTERED = new Set(["draft", "queued", "posted", "recorded"]);
 const TRACKER_STATES = ["awaiting_deposit", "awaiting_conversion", "partially_filled", "in_progress", "complete", "refunded"];
 export function tradeTracker(query = {}) {
   const js = S().journals.filter((j) => j.payload?.trade_id && inThisLedger(j) && j.status !== "rejected" && j.product !== "PRO");
@@ -642,6 +834,7 @@ export function tradeTracker(query = {}) {
     const refunded = r2(refunds.reduce((t, j) => t + ngn(j.payload?.amount_ngn) + ngn(j.payload?.cancellation_fee_ngn), 0));
     const unfilled = deposits.length ? openIn(lotBookFor(deposits.map((j) => j.id)), "21010", true) : 0;
     const prefunded = prefunding.length > 0 || c3s.some((j) => isTrue(j.payload?.prefunded));
+    const pf = prefunding.length ? prefundState(ok, now().slice(0, 10)) : null;
     const fills = c3s
       .map((c3) => {
         const fill = fillOf(c3);
@@ -684,7 +877,12 @@ export function tradeTracker(query = {}) {
           net_margin: r2(expectedSpread - e.variance + fwdNgn),
           path,
           extras,
-          next: c3.status !== "posted" ? "C3" : path.find((x) => x.status !== "posted")?.code || null,
+          // The next step to enter: the first on the path not yet staged or posted (a staged C3
+          // waits for its checker, but its A1 / B1 can already be entered)
+          ...(() => {
+            const code = path.find((x) => !ENTERED.has(x.status) && x.status !== "failed")?.code || null;
+            return { next: code, next_event: code ? CODE_EVENT[code] : null };
+          })(),
           complete: c3.status === "posted" && need.every(done),
         };
       })
@@ -705,9 +903,44 @@ export function tradeTracker(query = {}) {
         ? refunded > 0.005 && unfilled <= 0.005 ? "refunded" : "awaiting_conversion"
         : unfilled > 0.005
           ? "partially_filled"
-          : fills.every((f) => f.complete)
+          : fills.every((f) => f.complete) && (!prefunding.length || pf?.repaid_posted) // a pre-funded trade ends when the facility is repaid (P5)
             ? "complete"
             : "in_progress";
+    // What the trade itself needs next (each fill's next step is on the fill): its deposit (C2), a
+    // top-up while the deposit is short of the lock, and a conversion (C3) of the naira still open
+    // on 21010: the first fill, or the next one after a partial fill
+    const actions = [];
+    const short = due != null && deposited < due - 0.005;
+    // A rate lock with nothing paid yet: the client deposits (C2), or Stabyl pre-funds the payout
+    // before the client pays (P2)
+    // A rate lock with nothing paid yet: the client deposits (C2), or Stabyl pre-funds it: P1
+    // applies part of the KongaPay facility to the trade, then P2 pays it out to the desk or LP
+    const applied = of(P1).length > 0;
+    if (lock && !deposits.length && !prefunding.length && !c3s.length)
+      actions.push(
+        ...(applied
+          ? [{ kind: "next", code: "P2", event_type: EV.P2, label: "Pay out" }]
+          : [{ kind: "next", code: "C2", event_type: EV.C2, label: "Deposit" }, { kind: "prefund", code: "P1", event_type: P1, label: "Pre-fund" }]),
+      );
+    // A top-up: the lock is short, or there is no lock (nothing due, so a further deposit is always a top-up)
+    else if ((short || !lock) && deposits.length && !prefunding.length && !c3s.length) actions.push({ kind: "topup", code: "C2", event_type: EV.C2, label: "Top-up" });
+    const sources = (unfilled > 0.005 ? deposits : prefunding.length && !c3s.length ? prefunding : []).map((j) => j.id);
+    // A pre-funded trade after its payout (P1, P2, C3, payout, P6, P3, P4, C4, P5): interest accrues
+    // (P6) until the facility is repaid; the client pays the receivable (P3, links to the P2) once
+    // the C3 has booked it on 11010; what they paid moves to own funds (P4); then the facility is
+    // repaid (P5). C4 stays on each fill.
+    if (pf) {
+      const receivable = openIn(lotBookFor(prefunding.map((j) => j.id)), "11010");
+      const pre = [];
+      if (receivable > 0.005) pre.push({ kind: "p3", code: "P3", event_type: P3, label: pf.paid > 0.005 ? "Client pays more" : "Client pays", sources: prefunding.map((j) => j.id) });
+      if (pf.to_release > 0.005) pre.push({ kind: "p4", code: "P4", event_type: P4, label: "Reclassify" });
+      if (pf.released > 0.005 && pf.to_release <= 0.005 && !pf.repaid) pre.push({ kind: "p5", code: "P5", event_type: P5, label: "Repay facility" });
+      // The step to take next: the first of P3, P4, P5 that's open (P6 accrues automatically)
+      const main = pre.find((a) => a.code !== "P6");
+      if (main && !actions.some((a) => a.kind === "next")) main.kind = "next";
+      actions.push(...pre);
+    }
+    if (sources.length) actions.unshift({ kind: c3s.length ? "fill_more" : "next", code: "C3", event_type: EV.C3, label: c3s.length ? "Fill more" : "Convert", fill: c3s.length ? Math.max(...c3s.map(fillOf)) + 1 : null, sources });
     rows.push({
       trade_id: tradeId,
       client_id: p.client_id || null,
@@ -733,6 +966,7 @@ export function tradeTracker(query = {}) {
       net_margin: total("net_margin"),
       fills,
       trade_steps: all.filter((j) => !STEP_EVENT[j.event_type] && j.event_type !== EV.C3).map(brief),
+      actions,
       issues,
     });
   }
@@ -1015,7 +1249,9 @@ function resolveFunding(event, excludeId) {
     }
   }
 
-  const book = lotBookFor(sources, excludeId);
+  // A C3 or a refund drawing on deposits draws on their pot (depositPot): an earlier fill may have
+  // converted part of it under another deposit's link
+  const book = lotBookFor([EV.C3, "otc.client_refund"].includes(event.event_type) ? depositPot(sources, excludeId) : sources, excludeId);
   const rel = spec.relieves(p);
   const fmt = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (rel && !errors.length) {
@@ -1042,15 +1278,34 @@ export function fundingSources(eventType) {
   if (!spec) throw new ApiError(400, `${eventType || "event_type"} doesn't take a funding link`);
   const live = liveJournals();
   const lockOf = (tradeId) => tradeId && live.concat(S().journals.filter((j) => j.status === "recorded")).find((j) => j.event_type === "otc.rate_agreed" && j.payload?.trade_id === tradeId);
+  // Deposits are read as their pot (depositPot): a deposit on its own is its own pot
+  const deps = live.filter((j) => j.event_type === EV.C2);
+  const OPEN_ACCTS = [["21010", true], ["13013", false], ["11010", false]];
   const rows = [];
   for (const t of live.filter((j) => spec.targets.includes(j.event_type))) {
     const sources = t.event_type === EV.C3 ? t.funding?.sources || [] : [t.id];
     if (!sources.length) continue;
-    const book = lotBookFor(sources);
+    const pot = t.event_type === EV.C2 ? depositPot([t.id]) : sources;
+    const book = lotBookFor(pot);
     const open = {};
-    for (const [acct, credit] of [["21010", true], ["13013", false], ["11010", false]]) {
+    const potOpen = {};
+    for (const [acct, credit] of OPEN_ACCTS) {
       const b = book("STABYL-PAY", acct, "NGN");
-      const amt = openIn(book, acct, credit);
+      let amt = openIn(book, acct, credit);
+      potOpen[acct] = amt;
+      // A pot of several deposits: what's open is held by the newest deposits first (the oldest
+      // were converted first), so picking them all adds up to the pot's open naira
+      if (pot.length > 1 && amt > 0.005) {
+        let left = amt;
+        for (const d of pot.map((id) => deps.find((j) => j.id === id)).filter(Boolean).sort((a, b2) => jrnNo(b2.id) - jrnNo(a.id))) {
+          const share = Math.min(ngn(d.payload?.amount_ngn), left);
+          left = r2(left - share);
+          if (d.id === t.id) {
+            amt = r2(share);
+            break;
+          }
+        }
+      } else if (pot.length > 1) amt = 0;
       if (Math.abs(amt) > 0.005) open[acct] = { ngn: amt, book_rate: b?.lcy ? Math.abs(b.fcy / b.lcy) : null };
     }
     const prefunded = t.event_type === EV.P2 || (t.event_type === EV.C3 && isTrue(t.payload?.prefunded));
@@ -1061,7 +1316,7 @@ export function fundingSources(eventType) {
         ? (open["21010"]?.ngn || 0) > 0.005
         : eventType === EV.C3
         ? t.event_type === EV.C2
-          ? (open["21010"]?.ngn || 0) > 0.005
+          ? (potOpen["21010"] || 0) > 0.005 // every deposit of a pot with naira open: a fill draws on them together
           : !live.some((j) => j.event_type === EV.C3 && (j.funding?.sources || []).includes(t.id))
         : eventType === "otc.prefunded_client_paid"
           ? (open["11010"]?.ngn || 0) > 0.005
@@ -1098,7 +1353,7 @@ export function fundingSources(eventType) {
       // start from what's left of the lock
       ...([EV.C2, EV.P2].includes(t.event_type)
         ? (() => {
-            const c3s = live.filter((j) => j.event_type === EV.C3 && (j.funding?.sources || []).includes(t.id));
+            const c3s = live.filter((j) => j.event_type === EV.C3 && (j.funding?.sources || []).some((id) => pot.includes(id))); // the pot's fills
             const sum = (k) => r2(c3s.reduce((a, j) => a + ngn(j.payload?.[k]), 0));
             const fill1 = c3s.find((j) => fillOf(j) === 1) || c3s[c3s.length - 1];
             return { converted: { fills: c3s.length, principal_ngn: sum("principal_ngn"), fee_ngn: sum("fee_ngn"), quoted_buy_rate: Number(quotedBuy(fill1?.payload)) || null } };
@@ -1171,6 +1426,37 @@ export function backfillFunding() {
   return { linked, unlinked };
 }
 
+// A rate or fee set on the console (OTC / Pro and cNGN charges) is saved on the journal when the
+// payload doesn't send one, so the controls check it at the rate it was posted at and a later
+// change on the console doesn't restate it
+const CHARGE_STAMPS = {
+  "cngn.client_deposit": ["fee_bps", (c) => c.cngnDepositFeeBps],
+  "cngn.client_withdrawal": ["fee_bps", (c) => c.cngnWithdrawalFeeBps],
+  "cngn.vantage_accrual": ["rate_pa", (c) => Number(c.vantageRatePct) / 100],
+  "cngn.polytope_accrual": ["bps", (c) => c.polytopeRebateBps],
+};
+function stampCharges(event) {
+  const s = CHARGE_STAMPS[event.event_type];
+  if (!s) return;
+  const p = event.payload || {};
+  if (p[s[0]] == null || p[s[0]] === "") event.payload = { ...p, [s[0]]: Number(s[1](otcCharges())) };
+}
+
+// P5 repays the facility applied to the trade and the interest owed on it: the accruals (P6) so
+// far and the days still to accrue up to the repayment (the schedule posts them; P5's own day
+// isn't accrued unless it is also the payout's)
+function resolveRepayment(event, excludeId) {
+  if (event.event_type !== P5 || !event.payload?.trade_id) return [];
+  const js = liveJournals(excludeId).filter((j) => j.payload?.trade_id === event.payload.trade_id);
+  const f = prefundState(js, event.value_date);
+  const p = event.payload, out = [];
+  if (f.applied && Math.abs(ngn(p.amount_ngn) - f.applied) > 0.005) out.push(`Repays ${fmtNgn(ngn(p.amount_ngn))}; ${fmtNgn(f.applied)} of the facility was applied to ${p.trade_id} (P1)`);
+  if (Math.abs(ngn(p.interest_ngn) - f.interest_due) > 0.005)
+    out.push(`Interest ${fmtNgn(ngn(p.interest_ngn))}; ${fmtNgn(f.interest_due)} is owed to ${event.value_date}: ${fmtNgn(f.interest)} accrued (${f.accruals} P6)${f.pending_days ? ` and ${f.pending_days} day(s) still to accrue, ${fmtNgn(f.interest_pending)}` : ""}`);
+  else if (f.pending_days) out.push(`${f.pending_days} day(s) of interest (${fmtNgn(f.interest_pending)}) aren't accrued yet: the daily schedule posts them once the P2 is posted, before 25020 is cleared`);
+  return out;
+}
+
 // Build with the funding link resolved: the link's errors fail the journal like any other
 function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const started = assignTradeId(event);
@@ -1178,7 +1464,9 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   event.payload = client.payload;
   const lockWarnings = resolveLock(event);
   resolveFill(event, excludeId);
-  const variantErrors = [...resolveFillDims(event, excludeId), ...resolveVariant(event, excludeId)];
+  stampCharges(event);
+  const variantErrors = [...resolveFillDims(event, excludeId), ...resolveVariant(event, excludeId), ...resolveAccrual(event, excludeId)];
+  const repayment = resolveRepayment(event, excludeId);
   if (PAYOUTS.has(event.event_type)) resolvePayout(event, excludeId);
   const deposit = event.event_type === EV.C2 ? resolveDeposit(event, excludeId) : event.event_type === EV.P2 ? resolvePrefunding(event) : { errors: [], warnings: [] };
   if (deposit.payload) event.payload = deposit.payload;
@@ -1186,7 +1474,7 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   event.payload = link.payload;
   const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {} });
   built.errors.unshift(...client.errors, ...variantErrors, ...deposit.errors, ...link.errors);
-  built.warnings.push(...client.warnings, ...lockWarnings, ...deposit.warnings, ...(link.warnings || []));
+  built.warnings.push(...client.warnings, ...lockWarnings, ...deposit.warnings, ...repayment, ...(link.warnings || []));
   built.clientToAdd = client.add;
   built.funding = link.funding;
   built.assignedTradeId = started || link.assigned || null;
@@ -1924,7 +2212,7 @@ export function cngn(asOf = now().slice(0, 10)) {
   for (const j of posted.filter((x) => x.event_type === "cngn.vantage_accrual")) {
     const w = wk(vantageWeekEnd(j.value_date));
     const p = j.payload || {};
-    w.expected += r2((num(p.eod_balance_cngn) * num(p.rate_pa, 0.09) * num(p.days, 1)) / 365); // per day, as V2 rounds
+    w.expected += r2((num(p.eod_balance_cngn) * num(p.rate_pa, num(otcCharges().vantageRatePct) / 100) * num(p.days, 1)) / 365); // per day, as V2 rounds
     for (const d of j.documents) for (const l of d.lines) if (l.account_no === "40410") w.accrued += -signed(l);
   }
   for (const j of posted.filter((x) => x.event_type === "cngn.vantage_payment")) {
@@ -1938,7 +2226,7 @@ export function cngn(asOf = now().slice(0, 10)) {
       const open = r2(accrued + trueUp - paid);
       const overdue = open > 0.005 && asOf > addBusinessDays(w.week_ending, 1);
       const pass = Math.abs(accrued - expected) < 0.01 && !overdue;
-      return { week_ending: w.week_ending, accrued, expected, paid, true_up: trueUp, open, pass, explain: Math.abs(accrued - expected) >= 0.01 ? "40410 differs from 9% × balance ÷ 365 at the rate in force" : overdue ? "Friday payment not received: chase Vantage" : open > 0.005 ? "Awaiting Friday payment" : "Paid" };
+      return { week_ending: w.week_ending, accrued, expected, paid, true_up: trueUp, open, pass, explain: Math.abs(accrued - expected) >= 0.01 ? "40410 differs from the Vantage rate × balance ÷ 365 at the rate in force" : overdue ? "Friday payment not received: chase Vantage" : open > 0.005 ? "Awaiting Friday payment" : "Paid" };
     })
     .sort((a, b) => b.week_ending.localeCompare(a.week_ending));
 
@@ -1953,9 +2241,9 @@ export function cngn(asOf = now().slice(0, 10)) {
   // Deposit fee: 40430 from deposits vs fee_bps (2) × cNGN deposits
   const deposits = posted.filter((j) => j.event_type === "cngn.client_deposit");
   const depositVolume = r2(deposits.reduce((s, j) => s + num(j.payload?.amount_cngn), 0));
-  const expectedFee = r2(deposits.reduce((s, j) => s + (num(j.payload?.amount_cngn) * num(j.payload?.fee_bps, 2)) / 10000, 0));
+  const expectedFee = r2(deposits.reduce((s, j) => s + (num(j.payload?.amount_cngn) * num(j.payload?.fee_bps, otcCharges().cngnDepositFeeBps)) / 10000, 0));
   const booked = r2(-linesOf((l) => l.account_no === "40430").filter((l) => posted.find((j) => j.id === l.journal_id)?.event_type === "cngn.client_deposit").reduce((s, l) => s + signed(l), 0));
-  const depositFee = { deposits: deposits.length, volume: depositVolume, expected: expectedFee, booked, pass: Math.abs(expectedFee - booked) < 0.01, explain: Math.abs(expectedFee - booked) < 0.01 ? "Agree the volume to TigerBeetle cNGN deposits" : "40430 differs from 2 bps × deposits" };
+  const depositFee = { deposits: deposits.length, volume: depositVolume, expected: expectedFee, booked, pass: Math.abs(expectedFee - booked) < 0.01, explain: Math.abs(expectedFee - booked) < 0.01 ? "Agree the volume to TigerBeetle cNGN deposits" : "40430 differs from the deposit fee (bps) × deposits" };
 
   // Gas: 50140 with PRODUCT = CNGN, to agree to on-chain gas on Base
   const gas = r2(linesOf((l) => l.account_no === "50140" && isCngn(l)).reduce((s, l) => s + l.debit - l.credit, 0));
@@ -2350,7 +2638,11 @@ export function signOffControlRun(id, actor, note) {
 }
 // OTC charges (Accounts → Rates & BC): KongaPay payout fee schedule, recharge markups and Settyl's
 // monthly service fee. Stored in settings.otcCharges; a value missing there uses the default.
-export const otcCharges = (state = S()) => ({ ...OTC_CHARGE_DEFAULTS, ...(state.settings?.otcCharges || {}) });
+export const otcCharges = (state = S()) => {
+  const c = state.settings?.otcCharges || {};
+  const multigate = Object.fromEntries(Object.entries(OTC_CHARGE_DEFAULTS.multigate).map(([a, d]) => [a, { ...d, ...(c.multigate?.[a] || {}) }]));
+  return { ...OTC_CHARGE_DEFAULTS, ...c, bridgeFee: { ...OTC_CHARGE_DEFAULTS.bridgeFee, ...(c.bridgeFee || {}) }, multigate };
+};
 export function otcChargesPut(body) {
   const s = S();
   const next = { ...otcCharges(s) };
@@ -2362,6 +2654,36 @@ export function otcChargesPut(body) {
   };
   pct("kongapayFeeMarkupPct");
   pct("costOfFundsMarkupPct");
+  pct("facilityRatePct");
+  pct("vantageRatePct");
+  for (const k of ["cngnDepositFeeBps", "cngnWithdrawalFeeBps", "polytopeRebateBps"]) {
+    if (body?.[k] === undefined) continue;
+    const v = Number(body[k]);
+    if (!Number.isFinite(v) || v < 0 || v > 10000) throw new ApiError(400, `${k} must be basis points from 0 to 10,000`);
+    next[k] = v;
+  }
+  if (body?.multigate !== undefined) {
+    const m = JSON.parse(JSON.stringify(next.multigate));
+    for (const asset of Object.keys(m)) {
+      for (const k of ["payinPct", "payoutFee"]) {
+        if (body.multigate?.[asset]?.[k] === undefined) continue;
+        const v = Number(body.multigate[asset][k]);
+        if (!Number.isFinite(v) || v < 0 || (k === "payinPct" && v > 100)) throw new ApiError(400, `Multigate ${asset} ${k === "payinPct" ? "pay-in fee must be a percentage from 0 to 100" : "payout fee must be zero or more"}`);
+        m[asset][k] = v;
+      }
+    }
+    next.multigate = m;
+  }
+  if (body?.bridgeFee !== undefined) {
+    const f = { ...next.bridgeFee };
+    for (const k of ["rampBps", "swiftBps", "swiftFlatUsd"]) {
+      if (body.bridgeFee?.[k] === undefined) continue;
+      const v = Number(body.bridgeFee[k]);
+      if (!Number.isFinite(v) || v < 0) throw new ApiError(400, `bridgeFee.${k} must be zero or more`);
+      f[k] = v;
+    }
+    next.bridgeFee = f;
+  }
   if (body?.serviceFeeMonthlyNgn !== undefined) {
     const v = Number(body.serviceFeeMonthlyNgn);
     if (!Number.isFinite(v) || v < 0) throw new ApiError(400, "serviceFeeMonthlyNgn must be a naira amount of zero or more");

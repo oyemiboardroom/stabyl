@@ -164,7 +164,7 @@ check("A1, B1 and P2 recharge KongaPay's payout fee to Stabyl Payments", () => {
 });
 
 // Console charges reach the rules through ctx.charges; a payload value still wins
-check("OTC charges from the console: KongaPay fee schedule and markup, P7 markup, C5 monthly fee", () => {
+check("OTC charges from the console: KongaPay fee schedule and markup, P7 markup, C5 monthly fee, P6 facility rate, Bridge fee, Pro and cNGN fees", () => {
   const charges = { kongapayFeeSchedule: [{ from: "2026-01-01", amount_ngn: 75 }, { from: "2026-12-10", amount_ngn: 100 }], kongapayFeeMarkupPct: 10, costOfFundsMarkupPct: 8, serviceFeeMonthlyNgn: 2000000 };
   const opts = { rates: DEFAULT_RATES, docNoFactory: DOCNO, charges };
   const run = (event_type, payload, value_date = "2026-12-09") => buildJournal({ event_type, external_id: "T", value_date, payload }, opts);
@@ -183,6 +183,29 @@ check("OTC charges from the console: KongaPay fee schedule and markup, P7 markup
   const c5 = run("otc.settlement_service_fee", { allocations: [{ route: "A", corridor: "NGN-USD", principal_ngn: 1 }, { route: "B-VIA", corridor: "NGN-USD", principal_ngn: 2 }] });
   assert.deepEqual(c5.errors, []);
   assert.deepEqual(lines(c5, "STABYL-PAY").filter((l) => l.account_no === "50150").map((l) => l.amount_fcy), [666666.67, 1333333.33], "C5 uses the console's monthly fee, split by principal");
+  // P6: the console's facility rate; rate_pa on the accrual wins
+  const withRate = { ...opts, charges: { ...charges, facilityRatePct: 36.5, bridgeFee: { rampBps: 10, swiftBps: 20, swiftFlatUsd: 30 } } };
+  const p6 = (payload) => buildJournal({ event_type: "otc.facility_interest", external_id: "T", value_date: "2026-12-09", payload: { principal_ngn: 1000000, days: 1, corridor: "NGN-USD", ...payload } }, withRate);
+  assert.equal(lines(p6({}), "SETTYL").find((l) => l.account_no === "70110").amount_fcy, 1000, "36.5% a year on NGN 1m is NGN 1,000 a day");
+  assert.equal(lines(p6({ rate_pa: 0.073 }), "SETTYL").find((l) => l.account_no === "70110").amount_fcy, 200, "rate_pa overrides the console");
+  assert.equal(lines(run("otc.facility_interest", { principal_ngn: 365000, corridor: "NGN-USD" }), "SETTYL").find((l) => l.account_no === "70110").amount_fcy, 270, "default 27%");
+  // Bridge: the console's order-form fee on A4–A5 (10 bps; SWIFT +20 bps and USD 30 a payment)
+  const a45 = (swift) => buildJournal({ event_type: "otc.bridge_payout", external_id: "T", value_date: "2026-12-09", payload: { usd_amount: 10000, swift, payments: 2, route: "A", corridor: "NGN-USD" } }, withRate);
+  const bridge = (j) => lines(j, "STABYL-PAY").filter((l) => l.account_no === "50130").reduce((t, l) => t + l.amount_fcy, 0);
+  assert.equal(bridge(a45(false)), 10);
+  assert.equal(bridge(a45(true)), 90);
+  // Pro and cNGN: Multigate fees, cNGN deposit fee, Vantage rate, Polytope rebate from the console
+  const pro = { ...opts, charges: { ...charges, multigate: { GHS: { payinPct: 1, payoutFee: 25 } }, cngnDepositFeeBps: 5, vantageRatePct: 36.5, polytopeRebateBps: 3 } };
+  const one = (event_type, payload, acct) => {
+    const j = buildJournal({ event_type, external_id: "T", value_date: "2026-12-09", payload }, pro);
+    assert.deepEqual(j.errors, [], event_type);
+    return j.documents.flatMap((d) => d.lines).filter((l) => l.account_no === acct).reduce((t, l) => t + l.amount_fcy, 0);
+  };
+  assert.equal(one("pro.multigate_deposit", { client_id: "CL-1", asset: "GHS", amount: 10000 }, "50170"), 100, "1% pay-in");
+  assert.equal(one("pro.multigate_payout", { client_id: "CL-1", asset: "GHS", amount: 1000 }, "50110"), 25, "GHS 25 payout");
+  assert.equal(one("cngn.client_deposit", { client_id: "CL-1", amount_cngn: 1000000 }, "40430"), 500, "5 bps");
+  assert.equal(one("cngn.vantage_accrual", { eod_balance_cngn: 1000000, days: 1 }, "40410"), 1000, "36.5% a year");
+  assert.equal(one("cngn.polytope_accrual", { qualifying_volume_ngn: 1000000 }, "40420"), 300, "3 bps");
 });
 
 // The daily rate moves between steps (guide §9: C2 on T−1 settles on T; or rates reloaded in the
@@ -429,7 +452,9 @@ check("per-transaction OTC steps post under the trade's stamp + fill + step code
   for (const code of codes) assert.ok(stbDocumentNo(STAMP, code, 9).length <= 20, code);
   // No trade_id (batch mode, facility-level steps): a number of its own
   assert.equal(build("otc.client_deposit", { amount_ngn: 1, corridor: "NGN-USD" }).documentNo, "TEST");
-  assert.equal(build("otc.facility_drawdown", { amount_ngn: 1, trade_id: T }).documentNo, "TEST");
+  // P1 applies the facility to a trade: it posts under the trade's stamp; without a trade, a number of its own
+  assert.equal(build("otc.facility_drawdown", { amount_ngn: 1, trade_id: T }).documentNo, `STB-${STAMP}-1P1`);
+  assert.equal(build("otc.facility_drawdown", { amount_ngn: 1 }).documentNo, "TEST");
 });
 
 check("Document No. STB-<stamp>-<fill><step>: every rule's stage fits; a trade keeps its first step's stamp; stamps never repeat; old trades and corrections keep theirs", () => {
@@ -462,6 +487,10 @@ check("Document No. STB-<stamp>-<fill><step>: every rule's stage fits; a trade k
   const peek = makeDocNoFactory({ journals, seq, dryRun: true, nowSec: () => clock })({ tradeId: null, stage: "W1" });
   assert.equal(peek, "STB-1765900003-1W1");
   assert.equal(seq.stamp, 1765900002);
+  // Daily interest (P6): one per day, numbered P6, P602 … P6ZZ, every one within BC's 20 characters
+  const p6 = RULES.find((r) => r.code === "otc.facility_interest");
+  assert.deepEqual([1, 2, 36, 1295].map((n) => stageCode(p6, { accrual_seq: n })), ["P6", "P602", "P610", "P6ZZ"]);
+  assert.ok(stbDocumentNo(STAMP, stageCode(p6, { accrual_seq: 1295 })).length <= 20);
   // A trade begun under TRD- numbers keeps them
   journals.push({ document_no: "TRD-261209-0001-C3", payload: { trade_id: "TRD-261209-0001" } });
   assert.equal(stage("TRD-261209-0001", "C4"), "TRD-261209-0001-C4");

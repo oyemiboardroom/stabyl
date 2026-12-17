@@ -415,11 +415,99 @@ function Settings({ meta }) {
         </div>
       </Panel>
       <OtcCharges initial={meta.otc_charges} className="lg:col-span-2" />
+      <ProCharges initial={meta.otc_charges} className="lg:col-span-2" />
       <RateHistory
         reloadKey={ratesSource.fetched_at || ratesSource.edited_at}
         className="lg:col-span-2"
       />
     </div>
+  );
+}
+
+// Stabyl Pro and cNGN rates and fees the posting rules use unless an event's payload sends its
+// own: Multigate's pay-in and payout fees, the cNGN deposit and withdrawal fees, the Vantage
+// incentive rate and the Polytope rebate. Saved with the OTC charges (one settings record).
+function ProCharges({ initial, className }) {
+  const [c, setC] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  if (!c) return null;
+  const KEYS = ["cngnDepositFeeBps", "cngnWithdrawalFeeBps", "vantageRatePct", "polytopeRebateBps"];
+  const mg = c.multigate || {};
+  const setMg = (asset, k, v) => setC({ ...c, multigate: { ...mg, [asset]: { ...(mg[asset] || {}), [k]: v } } });
+
+  async function save() {
+    setSaving(true);
+    try {
+      const body = Object.fromEntries(KEYS.map((k) => [k, Number(c[k])]));
+      body.multigate = Object.fromEntries(Object.entries(mg).map(([a, f]) => [a, { payinPct: Number(f.payinPct), payoutFee: Number(f.payoutFee) }]));
+      const next = await api("/settings/otc-charges", { method: "PUT", body });
+      setC(next);
+      invalidateMeta();
+      notify("Pro and cNGN charges saved. New journals use them.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const num = (value, onChange) => (
+    <input type="number" min="0" step="any" value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="field w-full text-right font-mono" />
+  );
+  const field = ({ k, label, suffix, hint }) => (
+    <label key={k} className="block">
+      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <div className="flex items-center gap-2">
+        {num(c[k], (v) => setC({ ...c, [k]: v }))}
+        <span className="w-12 text-[11.5px] text-muted-foreground">{suffix}</span>
+      </div>
+      {hint && <span className="mt-1 block text-[11px] text-muted-foreground">{hint}</span>}
+    </label>
+  );
+
+  return (
+    <Panel eyebrow="Fees, rebates and incentives" title="Pro and cNGN charges" className={className}>
+      <div className="grid gap-6 p-5 md:grid-cols-2">
+        <div>
+          <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Multigate fees (Stabyl Pro)</p>
+          <table className="w-full text-[12.5px]">
+            <thead>
+              <tr className="text-left text-[11px] text-muted-foreground">
+                <th className="pb-1 font-normal">Asset</th>
+                <th className="pb-1 text-right font-normal">Pay-in, % of gross</th>
+                <th className="pb-1 text-right font-normal">Payout, per payment</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.keys(mg).map((asset) => (
+                <tr key={asset}>
+                  <td className="py-1 pr-2 font-mono">{asset}</td>
+                  <td className="py-1 pr-2">{num(mg[asset].payinPct, (v) => setMg(asset, "payinPct", v))}</td>
+                  <td className="py-1">{num(mg[asset].payoutFee, (v) => setMg(asset, "payoutFee", v))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-2 text-[11.5px] text-muted-foreground">
+            Stabyl's cost on Multigate collections (50170) and payouts (50110), paid
+            from its own money in the virtual account. The payout fee is in the
+            asset's currency.
+          </p>
+        </div>
+        <div className="grid content-start gap-4">
+          {field({ k: "cngnDepositFeeBps", label: "cNGN deposit fee (CD1–CD2)", suffix: "bps", hint: "Charged on client cNGN deposits (to 40430); the deposit-fee control checks against it." })}
+          {field({ k: "cngnWithdrawalFeeBps", label: "cNGN withdrawal fee (CD3)", suffix: "bps", hint: "Leave at 0 until open decision C4 confirms a withdrawal fee." })}
+          {field({ k: "vantageRatePct", label: "Vantage incentive rate (V2)", suffix: "% p.a.", hint: "On the end-of-day cNGN balance, actual/365 (11620 / 40410). Each accrual keeps the rate it was posted at." })}
+          {field({ k: "polytopeRebateBps", label: "Polytope rebate (PR1)", suffix: "bps", hint: "On qualifying cNGN deposit and withdrawal volume (11630 / 40420)." })}
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
+        <span>A value sent in an event's payload overrides these for that event.</span>
+        <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
+          {saving ? "Saving…" : "Save Pro and cNGN charges"}
+        </button>
+      </div>
+    </Panel>
   );
 }
 
@@ -439,7 +527,9 @@ function OtcCharges({ initial, className }) {
       const next = await api("/settings/otc-charges", {
         method: "PUT",
         body: {
-          ...c,
+          // Only this panel's fields: the Pro and cNGN panel saves its own
+          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "facilityRatePct"].map((k) => [k, c[k]])),
+          bridgeFee: Object.fromEntries(Object.entries(c.bridgeFee || {}).map(([k, v]) => [k, Number(v)])),
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
       });
@@ -453,6 +543,7 @@ function OtcCharges({ initial, className }) {
     }
   }
 
+  const setBridge = (k, v) => setC({ ...c, bridgeFee: { ...(c.bridgeFee || {}), [k]: v } });
   const field = ({ k, label, suffix, hint }) => (
     <label key={k} className="block">
       <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
@@ -533,9 +624,30 @@ function OtcCharges({ initial, className }) {
             A1, B1, P2 and C2R and recharges it to Stabyl Payments; Pro withdrawals
             and cNGN minting use it too.
           </p>
+          <div className="mt-6">
+            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
+              Bridge payout fee (A4–A5, Pro USD withdrawals)
+            </span>
+            <div className="grid grid-cols-3 gap-3">
+              {[["rampBps", "Per ramp", "bps"], ["swiftBps", "SWIFT, extra", "bps"], ["swiftFlatUsd", "SWIFT, per payment", "USD"]].map(([k, label, suffix]) => (
+                <label key={k} className="block">
+                  <span className="mb-1 block text-[11.5px] text-muted-foreground">{label}</span>
+                  <div className="flex items-center gap-2">
+                    <input type="number" min="0" step="any" value={c.bridgeFee?.[k] ?? ""} onChange={(e) => setBridge(k, e.target.value)} className="field w-full text-right font-mono" />
+                    <span className="text-[11.5px] text-muted-foreground">{suffix}</span>
+                  </div>
+                </label>
+              ))}
+            </div>
+            <p className="mt-2 text-[11.5px] text-muted-foreground">
+              From the Bridge order form (5 bps = 0.05%). Posted to 50130, and the
+              Bridge-fee control checks each payout against it.
+            </p>
+          </div>
         </div>
         <div className="grid content-start gap-4">
           {field({ k: "kongapayFeeMarkupPct", label: "Markup on the KongaPay fee recharge", suffix: "%", hint: "Settyl's markup when it recharges the fee (to 40510). 0 recharges at cost." })}
+          {field({ k: "facilityRatePct", label: "KongaPay facility interest rate (P6)", suffix: "% p.a.", hint: "Accrued daily, actual/365, on the facility applied to each pre-funded trade (70110 / 25020). Each accrual keeps the rate it was posted at." })}
           {field({ k: "costOfFundsMarkupPct", label: "Cost-of-funds markup (P7)", suffix: "%", hint: "Added to the facility interest Settyl recharges each month (to 40520)." })}
           {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn; split by the allocations." })}
         </div>

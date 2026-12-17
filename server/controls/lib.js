@@ -33,7 +33,10 @@ export const DEFAULT_CONTROL_SETTINGS = {
 
 export function controlSettings(state) {
   const s = state.settings?.controls || {};
-  return { ...DEFAULT_CONTROL_SETTINGS, ...s, bridge_fee: { ...DEFAULT_CONTROL_SETTINGS.bridge_fee, ...(s.bridge_fee || {}) } };
+  // The Bridge fee is set with the OTC charges (Accounts → Rates & BC), which the postings use too
+  const b = state.settings?.otcCharges?.bridgeFee || {};
+  const fromCharges = Object.fromEntries([["ramp_bps", b.rampBps], ["swift_bps", b.swiftBps], ["swift_flat_usd", b.swiftFlatUsd]].filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, Number(v)]));
+  return { ...DEFAULT_CONTROL_SETTINGS, ...s, bridge_fee: { ...DEFAULT_CONTROL_SETTINGS.bridge_fee, ...(s.bridge_fee || {}), ...fromCharges } };
 }
 
 /**

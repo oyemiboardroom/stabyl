@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { AlertTriangle, CheckCircle2, Send, Braces, ListChecks } from "lucide-react";
 import { api, API_KEY } from "@/lib/api";
@@ -74,14 +74,24 @@ const renameRates = (payload) => {
 const NOT_AMOUNT = /rate|days|seq|pct|payments|bps/;
 const rowKey = (r) => (r.fill ? `${r.trade_id}#${r.fill}` : r.trade_id);
 
+// A new search (another step from the tracker, a correction, a plain New entry) starts afresh
 export default function NewEntry() {
   const search = useSearch({ strict: false });
+  return <NewEntryForm key={JSON.stringify(search)} search={search} />;
+}
+
+function NewEntryForm({ search }) {
   const navigate = useNavigate();
   const meta = useMeta();
   const [rules, setRules] = useState(null);
   const [mode, setMode] = useState("event");
   const [product, setProduct] = useState("OTC");
-  const [code, setCode] = useState(search.rule || "otc.conversion_executed");
+  const [code, setCode] = useState(search.rule || "otc.rate_agreed");
+  // Opened from the trade tracker: one step of one trade (rule + trade, and the fill or the
+  // journals it is funded by). The step is fixed and the trade picked; nothing else is offered.
+  const only = !!(search.rule && search.trade);
+  const prefill = useRef(null);
+  const [missed, setMissed] = useState(false); // the trade isn't open for this step
   const [externalId, setExternalId] = useState(newExternalId);
   const [valueDate, setValueDate] = useState(today);
   const [payload, setPayload] = useState({});
@@ -218,6 +228,9 @@ export default function NewEntry() {
     api(`/funding-sources?event_type=${code}`).then(setSources).catch(() => setSources([]));
   }, [code, !!link]);
   const picked = linkedIds(payload);
+  // From the tracker: only this trade's own deposits / pre-funding (a C3) or its fill's C3 (A1, B1, C4)
+  const wantSources = String(search.sources || "").split(",").filter(Boolean);
+  const onlySources = only && wantSources.length && sources ? sources.filter((s) => wantSources.includes(s.id)) : sources;
   // A C3 on one rate-locked trade converts at the lock's client sell rate and quoted buy rate:
   // shown, not typed (the server refuses others)
   const pickedRows = picked.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
@@ -291,6 +304,16 @@ export default function NewEntry() {
     if (tradeMode !== "lock" && tradeMode !== "existing") return;
     api(`/trades?event_type=${code}&value_date=${valueDate}`).then(setTrades).catch(() => setTrades({ rows: [] }));
   }, [code, tradeMode, valueDate]);
+  // P5: the interest owed depends on the repayment date, so it follows the value date
+  const repayDate = useRef(valueDate);
+  useEffect(() => {
+    if (code !== "otc.facility_repaid" || !trades?.rows || !payload.trade_id || repayDate.current === valueDate) return;
+    const t = trades.rows.find((r) => r.trade_id === payload.trade_id);
+    if (t?.interest_due_ngn != null) {
+      repayDate.current = valueDate;
+      setFields({ interest_ngn: t.interest_due_ngn });
+    }
+  }, [trades]);
 
   // Client: C1 / C2 pick from the client list; a rate lock or a funding link fixes it
   const CLIENT_KEYS = ["client_id", "client_name"];
@@ -347,9 +370,50 @@ export default function NewEntry() {
       // C2: the client pays principal + fee agreed at the lock
       // C2: what's still due on the lock (principal + fee, less any earlier deposit)
       if (code === "otc.client_deposit" && t.lock?.principal_ngn) patch.amount_ngn = t.remaining ?? (Number(t.lock.principal_ngn) || 0) + (Number(t.lock.fee_ngn) || 0);
+      // A top-up of a deposit without a rate lock: nothing is due, so the amount is entered
+      else if (code === "otc.client_deposit" && t.deposits && t.due == null) patch.amount_ngn = "";
+      // Pre-funding: P1 applies the facility naira the lock needs (its USD owed at the quoted buy
+      // rate); P2 pays out what P1 applied, at that rate
+      const quote = Number(t.lock?.quoted_buy_rate) || 0;
+      const usdOwed = t.lock?.client_sell_rate ? Math.floor((Number(t.lock.principal_ngn) / Number(t.lock.client_sell_rate)) * 100 + 1e-6) / 100 : 0;
+      if (code === "otc.facility_drawdown" && usdOwed && quote) patch.amount_ngn = Math.round(usdOwed * quote * 100) / 100;
+      if (code === "otc.prefunded_funding") {
+        if (t.facility_ngn != null) patch.amount_ngn = t.facility_ngn;
+        if (quote) patch.rate = quote;
+      }
+      // After the payout: P6 accrues interest on the facility applied, from the day after the last
+      // accrual (or the payout) to the value date; P4 moves what the client paid to own funds; P5
+      // repays the facility applied and the interest accrued
+      if (code === "otc.facility_interest" && t.facility_ngn != null) Object.assign(patch, { principal_ngn: t.facility_ngn, days: t.accrue_days });
+      if (code === "otc.prefunded_released" && t.release_ngn != null) patch.amount_ngn = t.release_ngn;
+      if (code === "otc.facility_repaid" && t.facility_ngn != null) Object.assign(patch, { amount_ngn: t.facility_ngn, interest_ngn: t.interest_due_ngn ?? t.interest_ngn });
     }
     setFields(patch);
   }
+
+  // From the tracker: pick the step's funding link (a C3's deposits, an A1 / B1 / C4's C3) or its
+  // trade (and fill) once the lists have loaded and the rule's sample is in place. Once only.
+  const sampleReady = !!rule && Object.keys(payload).length > 0;
+  useEffect(() => {
+    if (!only || editing || !sampleReady || prefill.current === code) return;
+    if (link) {
+      if (!sources) return;
+      const want = String(search.sources || "").split(",").filter(Boolean);
+      const ids = want.filter((id) => sources.some((r) => r.id === id));
+      prefill.current = code;
+      if (ids.length) pickSources(link.multi ? ids : ids.slice(0, 1));
+      else setMissed(true);
+      return;
+    }
+    if (tradeMode === "lock" || tradeMode === "existing") {
+      if (!trades) return;
+      const fill = Number(search.fill) || 1;
+      const row = trades.rows.find((r) => r.trade_id === search.trade && (!r.fill || r.fill === fill));
+      prefill.current = code;
+      if (row) pickTrade(rowKey(row));
+      else setMissed(true);
+    }
+  }, [only, sampleReady, sources, trades, code]);
 
   function onJson(text) {
     setJsonText(text);
@@ -368,7 +432,10 @@ export default function NewEntry() {
         ? await api(`/journals/${editing.id}/resubmit`, { method: "POST", body: { value_date: valueDate, payload: envelope.payload } })
         : await api("/events", { method: "POST", body: envelope });
       notify(j.status === "failed" ? `${j.id} staged with errors` : `${j.id} staged: waiting for a checker`, j.status === "failed" ? "warn" : "ok");
-      navigate({ to: "/transactions/$transactionId", params: { transactionId: j.id } });
+      // A new trade (a C1, or a C2 / P2 that starts one) goes to the trade tracker, where its next
+      // steps are; anything else to the journal staged
+      if (!editing && rule?.starts_trade && !payload.trade_id) navigate({ to: "/trades" });
+      else navigate({ to: "/transactions/$transactionId", params: { transactionId: j.id } });
     } catch (e) {
       notify(e.message, "bad");
     } finally {
@@ -380,6 +447,10 @@ export default function NewEntry() {
   // resolveFillDims, resolveVariant), shown, not typed
   const fillRow = tradeMode === "existing" && payload.trade_id ? trades?.rows.find((r) => r.fill && r.trade_id === payload.trade_id && r.fill === (Number(payload.fill_seq) || 1)) : null;
   const FILL_DIMS = ["route", "variant", "corridor"];
+  // C2 / P2 on an existing trade: the corridor is the trade's (its rate lock's, or its first
+  // deposit's); shown, not typed (the server refuses another)
+  const tradeRow = ["otc.client_deposit", "otc.prefunded_funding"].includes(code) && payload.trade_id ? trades?.rows.find((r) => r.trade_id === payload.trade_id) : null;
+  const tradeCorr = tradeRow?.corridor ? { corridor: tradeRow.corridor, lock: !!tradeRow.lock } : null;
 
   // OTC route: picked as A or B, with B's sub-route (DIRECT / VIA / INC) in the variant slot
   const otcRoute = mode === "event" && rule?.product === "OTC";
@@ -389,7 +460,9 @@ export default function NewEntry() {
   const c1Dest = mode === "event" && code === "otc.rate_agreed" ? destCurrency(payload.corridor) : null;
   const c1Derived = !!c1Dest && hasValue(payload.destination_amount);
 
-  const productRules = (rules || []).filter((r) => r.product === product);
+  // OTC desk starts a trade with its rate lock (C1); every later step is entered from the trade
+  // tracker, which opens this page on that step with the trade picked
+  const productRules = (rules || []).filter((r) => r.product === product && (product !== "OTC" || r.code === "otc.rate_agreed" || r.code === code));
   const curl = `curl -X POST ${window.location.origin}/api/v1/events \\
   -H "Authorization: Bearer ${API_KEY}" \\
   -H "Content-Type: application/json" \\
@@ -444,7 +517,25 @@ export default function NewEntry() {
               }
             >
               <div className="space-y-4 p-5">
-                {!editing && (
+                {only && !editing && rule && (
+                  <div className="flex items-start justify-between gap-3 rounded-sm border border-border bg-secondary/30 p-3">
+                    <div>
+                      <p className="eyebrow">Next step from the trade tracker</p>
+                      <p className="mt-1 text-[14px] font-medium tracking-tight">
+                        {rule.step} · {rule.title}
+                      </p>
+                      <p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">
+                        {search.trade}
+                        {search.fill && Number(search.fill) > 1 && code !== "otc.conversion_executed" ? ` · fill ${search.fill}` : ""}
+                      </p>
+                      {missed && <p className="mt-1.5 text-[11px] text-destructive">This trade has nothing open for this step any more: refresh the tracker.</p>}
+                    </div>
+                    <Link to="/trades" className="btn btn-ghost shrink-0 !py-1 !text-[11px]">
+                      Back to tracker
+                    </Link>
+                  </div>
+                )}
+                {!editing && !only && (
                   <>
                     <div className="flex flex-wrap gap-1.5">
                       {PRODUCTS.map((p) => (
@@ -453,7 +544,7 @@ export default function NewEntry() {
                           type="button"
                           onClick={() => {
                             setProduct(p.value);
-                            const first = rules?.find((r) => r.product === p.value);
+                            const first = p.value === "OTC" ? rules?.find((r) => r.code === "otc.rate_agreed") : rules?.find((r) => r.product === p.value);
                             if (first) setCode(first.code);
                           }}
                           className={`btn ${product === p.value ? "btn-primary" : "btn-ghost"} !px-2.5 !py-1 !text-[11px]`}
@@ -474,9 +565,9 @@ export default function NewEntry() {
                   </>
                 )}
                 {rule && <p className="text-[12px] leading-relaxed text-muted-foreground">{rule.description}</p>}
-                {link && <FundingPicker link={link} sources={sources} picked={picked} onPick={pickSources} payload={payload} />}
+                {link && <FundingPicker link={link} sources={onlySources} picked={picked} onPick={pickSources} payload={payload} />}
                 {mode === "event" && rule?.trade_step && !jsonMode && (
-                  <TradePicker mode={tradeMode} trades={trades} value={payload.trade_id} fillSeq={payload.fill_seq} onPick={pickTrade} preview={preview} editing={!!editing} picked={picked.length > 0} />
+                  <TradePicker mode={tradeMode} trades={trades} value={payload.trade_id} fillSeq={payload.fill_seq} onPick={pickTrade} preview={preview} editing={!!editing} picked={picked.length > 0} fixed={only && !editing ? { trade: search.trade, fill: code === "otc.conversion_executed" ? null : Number(search.fill) || null, missed, hint: code === "otc.client_deposit" ? lockNote(trades?.rows.find((t) => t.trade_id === search.trade)) : null } : null} />
                 )}
                 {link?.fromC3 && !jsonMode && <FromC3 link={link} derived={picked.length ? preview?.derived : null} />}
                 {clientMode && !jsonMode && <ClientPicker mode={clientMode} clients={clients} payload={payload} onPick={pickClient} />}
@@ -505,6 +596,10 @@ export default function NewEntry() {
                         <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} />
                       ) : otcRoute && key === "variant" ? (
                         <VariantField key={key} payload={payload} setFields={setFields} />
+                      ) : key === "corridor" && tradeCorr ? (
+                        <Field key={key} label={`corridor (from ${tradeCorr.lock ? "the rate lock, C1" : "the first deposit"})`}>
+                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{tradeCorr.corridor}</p>
+                        </Field>
                       ) : key === "corridor" && code === "otc.conversion_executed" && payload.corridor && new Set(pickedRows.map((r) => r.corridor).filter(Boolean)).size === 1 ? (
                         <Field key={key} label="corridor (from the deposit)">
                           <p className="field flex w-full items-center bg-secondary/40 font-mono">{payload.corridor}</p>
@@ -774,7 +869,7 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
 
 // Trade ID: never typed. New trades get STB-<Unix timestamp> when staged (its steps post as STB-<stamp>-1C1, -1C2…); C2 / P2 can
 // carry on an open rate lock (C1); linked steps inherit the link's; other steps pick a trade.
-function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, picked }) {
+function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, picked, fixed }) {
   const assigned = preview?.assigned_trade_id;
   const shown = preview?.payload?.trade_id;
   const label = <span>Trade ID{mode === "existing" && <span className="text-destructive"> *</span>}</span>;
@@ -782,6 +877,19 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
   const Id = ({ id }) => <b className="font-mono font-medium text-foreground">{id}</b>;
   const box = (children) => <div className="rounded-sm border border-border bg-secondary/30 p-3">{children}</div>;
 
+  // Opened from the trade tracker on this trade's next step: the trade is set, not picked
+  if (fixed)
+    return box(
+      <>
+        <Field label="Trade ID">
+          <p className="font-mono text-[12px]">
+            {fixed.trade}
+            {fixed.fill > 1 ? <span className="text-muted-foreground"> · fill {fixed.fill}</span> : null}
+          </p>
+        </Field>
+        {note(fixed.missed ? "This trade has nothing open for this step any more." : fixed.hint || "From the trade tracker: this step is entered for this trade.")}
+      </>,
+    );
   if (editing || !mode)
     return box(
       <>
@@ -830,7 +938,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
       t.trade_id,
       t.client_name || t.client_id,
       t.lock?.principal_ngn ? `${formatMoney(Number(t.lock.principal_ngn) + (Number(t.lock.fee_ngn) || 0), "NGN")} @ ${t.lock.client_sell_rate}` : null,
-      t.deposits ? `short ${formatMoney(t.remaining, "NGN")}` : null,
+      t.deposits ? (t.due == null ? `${formatMoney(t.paid, "NGN")} deposited, no rate lock` : `short ${formatMoney(t.remaining, "NGN")}`) : null,
       t.steps.map((s) => s.step).join(" "),
     ]
       .filter(Boolean)
@@ -846,7 +954,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
           {value && !known && <option value={current}>{perFill ? `${value} · fill ${Number(fillSeq) || 1}` : value}</option>}
           {trades.rows.map((t) => (
             <option key={rowKey(t)} value={rowKey(t)}>
-              {mode === "lock" ? "Rate lock · " : ""}
+              {mode === "lock" ? (t.lock ? "Rate lock · " : "Top-up · ") : ""}
               {describe(t)}
             </option>
           ))}
@@ -936,6 +1044,7 @@ function FromC3({ link, derived }) {
 // What a C2 on a picked lock is: the first deposit, or a top-up of a short one
 function lockNote(t) {
   if (!t?.deposits) return "Carries on the rate lock (C1): same trade ID and client. The amount is the lock's principal + fee.";
+  if (t.due == null) return `Top-up ${String.fromCharCode(65 + t.deposits)}: ${formatMoney(t.paid, "NGN")} is already deposited on this trade. It has no rate lock, so nothing is due: enter the amount received.`;
   const letter = String.fromCharCode(65 + t.deposits);
   return `Top-up ${letter}: ${formatMoney(t.paid, "NGN")} of ${formatMoney(t.due, "NGN")} is already deposited on this trade, so the amount is the ${formatMoney(t.remaining, "NGN")} still due.`;
 }
