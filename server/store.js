@@ -1,4 +1,7 @@
 // Tiny state store: the whole console state is one JSON object.
+// Bulky details only one screen reads (each Business Central request and response) are kept out of
+// it, in rows of their own (id "<state id>:bc:<log id>", or files under data/bc/): every write
+// uploads the whole state, and every instance that is behind downloads it.
 // With SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY set it lives in one row of a Supabase table
 // (SUPABASE_STATE_TABLE, default stabyl_state), so it survives restarts and serverless cold
 // starts; otherwise in server/data/db.json. Last write wins: fine for a demo, not for production.
@@ -56,6 +59,7 @@ export const backend = () => (supabase() ? "supabase" : "file");
 
 async function sb(cfg, query, init = {}) {
   const res = await fetch(`${cfg.url}/rest/v1/${cfg.table}?${query}`, {
+    signal: AbortSignal.timeout(30000), // a stuck connection fails the request instead of hanging it
     ...init,
     headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json", ...init.headers },
   });
@@ -128,6 +132,8 @@ export function flush() {
     if (!dirty || !state) return;
     const cfg = supabase();
     if (!cfg) return saveNow();
+    extractDetails();
+    await writeDetails(cfg);
     dirty = false;
     const next = crypto.randomUUID();
     try {
@@ -145,8 +151,74 @@ export function flush() {
   return writing;
 }
 
+// ── details kept outside the state ──
+const DETAIL_KEYS = ["request", "response"];
+const pendingDetails = new Map(); // log id -> { request, response }, written by the next flush
+const detailFile = (id) => path.join(DIR, "bc", `${String(id).replace(/[^\w.-]/g, "_")}.json`);
+// Move the request and response of every BC log entry still holding them out of the state
+function extractDetails() {
+  for (const b of state?.bcLog || []) {
+    if (!DETAIL_KEYS.some((k) => k in b)) continue;
+    pendingDetails.set(b.id, Object.fromEntries(DETAIL_KEYS.map((k) => [k, b[k] ?? null])));
+    for (const k of DETAIL_KEYS) delete b[k];
+    b.detail = true;
+  }
+}
+function writeDetailFiles() {
+  if (!pendingDetails.size) return;
+  fs.mkdirSync(path.join(DIR, "bc"), { recursive: true });
+  for (const [id, d] of pendingDetails) fs.writeFileSync(detailFile(id), JSON.stringify(d));
+  pendingDetails.clear();
+}
+async function writeDetails(cfg) {
+  if (!pendingDetails.size) return;
+  const batch = [...pendingDetails];
+  pendingDetails.clear();
+  try {
+    const at = new Date().toISOString();
+    await sb(cfg, "on_conflict=id", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify(batch.map(([id, d]) => ({ id: `${cfg.id}:bc:${id}`, data: d, rev: "detail", updated_at: at }))),
+    });
+  } catch (e) {
+    for (const [id, d] of batch) if (!pendingDetails.has(id)) pendingDetails.set(id, d);
+    throw e;
+  }
+}
+// The request and response of a BC log entry (null when there are none)
+export async function getDetail(id) {
+  if (pendingDetails.has(id)) return pendingDetails.get(id);
+  const inState = state?.bcLog?.find((b) => b.id === id);
+  if (inState && DETAIL_KEYS.some((k) => k in inState)) return Object.fromEntries(DETAIL_KEYS.map((k) => [k, inState[k] ?? null]));
+  const cfg = supabase();
+  if (!cfg) {
+    try {
+      return JSON.parse(fs.readFileSync(detailFile(id), "utf8"));
+    } catch {
+      return null;
+    }
+  }
+  const [row] = await sb(cfg, `id=eq.${encodeURIComponent(`${cfg.id}:bc:${id}`)}&select=data`);
+  return row?.data ?? null;
+}
+// Remove the details of BC log entries dropped from the state
+export async function dropDetails(ids) {
+  if (!ids.length) return;
+  for (const id of ids) pendingDetails.delete(id);
+  const cfg = supabase();
+  if (!cfg) {
+    for (const id of ids) fs.rmSync(detailFile(id), { force: true });
+    return;
+  }
+  const list = ids.map((id) => `"${cfg.id}:bc:${id}"`).join(",");
+  await sb(cfg, `id=in.(${encodeURIComponent(list)})`, { method: "DELETE" });
+}
+
 function saveNow() {
   dirty = false;
+  extractDetails();
+  writeDetailFiles();
   fs.mkdirSync(DIR, { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(state, null, 1));
 }

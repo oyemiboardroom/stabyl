@@ -122,6 +122,8 @@ export function seed() {
   // journals translate at their value dates' rates.
   const prev = store.get();
   const kept = prev?.rateHistory ? { rates: prev.rates, rateHistory: prev.rateHistory, rateHistoryMeta: prev.rateHistoryMeta, ratesSource: prev.ratesSource } : {};
+  // Sign-in accounts aren't demo data either
+  if (prev?.users) Object.assign(kept, { users: prev.users, auth: prev.auth });
   const state = store.set({ ...store.emptyState(), ...kept });
   for (const [company, rows] of Object.entries(OPENINGS)) for (const [acct, amt] of Object.entries(rows)) state.openings[company][acct] = amt;
 

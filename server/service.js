@@ -1672,6 +1672,46 @@ export function find(id) {
   return j;
 }
 
+// A journal as the lists show it: no lines, documents or history (GET /journals?view=summary)
+const journalSummary = (j) => ({
+  id: j.id,
+  reference: j.reference,
+  external_id: j.external_id,
+  event_type: j.event_type,
+  step: j.step,
+  title: j.title,
+  product: j.product,
+  counterparty: j.counterparty,
+  accounts: [...new Set((j.lines || []).map((l) => l.account_no))],
+  amount: j.amount,
+  currency: j.currency,
+  reporting_amount: j.reporting_amount,
+  status: j.status,
+  failure_stage: j.failure_stage,
+  document_no: j.document_no,
+  transaction_date: j.transaction_date,
+  value_date: j.value_date,
+  trade_id: j.payload?.trade_id || null,
+  submitted_by: j.submitted_by,
+});
+// One page of the journals matching the filters, with the count and totals of all of them
+export function listPage(query = {}) {
+  const rows = list({ ...query, limit: undefined });
+  const limit = Math.min(Math.max(Number(query.limit) || 0, 0), 500) || null;
+  const offset = Math.max(Number(query.offset) || 0, 0);
+  const page = limit ? rows.slice(offset, offset + limit) : offset ? rows.slice(offset) : rows;
+  return {
+    total: rows.length,
+    offset,
+    limit,
+    totals: {
+      debits: r2(rows.reduce((s, j) => s + (j.lines || []).reduce((x, l) => x + (Number(l.debit) || 0), 0), 0)),
+      value: r2(rows.reduce((s, j) => s + (j.reporting_amount || 0), 0)),
+    },
+    data: query.view === "summary" ? page.map(journalSummary) : page,
+  };
+}
+
 export function list({ status, product, q, company, account, from, to, limit } = {}) {
   let rows = S().journals;
   if (status && status !== "all") rows = rows.filter((j) => j.status === status);
@@ -1703,15 +1743,17 @@ function requireNoDependents(j, verb) {
   }
 }
 
-export function approve(id, actor) {
+// self: the technical user, which may approve its own journals (direct posting)
+export function approve(id, actor, { self = false } = {}) {
   const j = find(id);
   if (j.status !== "draft") throw new ApiError(409, `Only staged journals can be approved (status is ${j.status})`);
   requireFundingPosted(j, "approved");
-  if (S().settings.makerChecker && j.submitted_by === actor) throw new ApiError(403, "Maker-checker: the person who submitted a journal cannot approve it");
+  const own = j.submitted_by === actor;
+  if (S().settings.makerChecker && own && !self) throw new ApiError(403, "Maker-checker: the person who submitted a journal cannot approve it");
   j.status = "queued";
   j.approved_by = actor;
   j.approved_at = now();
-  j.history.push({ at: j.approved_at, action: "approved", by: actor, note: "Queued for Business Central" });
+  j.history.push({ at: j.approved_at, action: "approved", by: actor, note: own && self ? "Approved by the technical user that staged it (direct posting, no second person); queued for Business Central" : "Queued for Business Central" });
   store.save();
   return j;
 }
@@ -1748,7 +1790,10 @@ function recordPost(j, actor, request, res, started, mode) {
     response: res.body,
   };
   state.bcLog.unshift(log);
+  // Keep the latest 300; the request and response of the ones dropped go too
+  const dropped = state.bcLog.slice(300).map((b) => b.id);
   state.bcLog = state.bcLog.slice(0, 300);
+  store.dropDetails(dropped).catch((e) => console.error(e));
   if (res.ok) {
     j.status = "posted";
     // a retried partial or transport failure: clear what the earlier failure recorded
@@ -1822,14 +1867,14 @@ export async function post(id, actor) {
   return recordPost(j, actor, res.request || buildBcRequest(j, state.settings), res, started, "live");
 }
 
-export async function bulk(action, ids, actor) {
+export async function bulk(action, ids, actor, { self = false } = {}) {
   const results = [];
   // Oldest first, so a C2 is posted before the C3 linked to it; rejects newest first, so linked
   // steps go before what funds them
   const ordered = [...ids].sort((a, b) => (action === "reject" ? b.localeCompare(a) : a.localeCompare(b)));
   for (const id of ordered) {
     try {
-      const j = action === "approve" ? approve(id, actor) : action === "post" ? await post(id, actor) : reject(id, actor, "Bulk reject");
+      const j = action === "approve" ? approve(id, actor, { self }) : action === "post" ? await post(id, actor) : reject(id, actor, "Bulk reject");
       results.push({ id, ok: true, status: j.status });
     } catch (e) {
       results.push({ id, ok: false, error: e.message });

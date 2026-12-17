@@ -1,20 +1,23 @@
-import { createRootRoute, createRoute, createRouter, Link, Outlet } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Outlet } from "@tanstack/react-router";
 import AppShell from "@/components/layout/AppShell";
 import { DefaultCatchBoundary } from "@/components/DefaultCatchBoundary";
-import Overview from "@/pages/Overview";
-import Transactions from "@/pages/Transactions";
-import TransactionDetail from "@/pages/TransactionDetail";
-import NewEntry from "@/pages/NewEntry";
-import Ledger from "@/pages/Ledger";
-import AccountHistory from "@/pages/AccountHistory";
-import TrialBalance from "@/pages/TrialBalance";
-import Accounts from "@/pages/Accounts";
-import ApiReference from "@/pages/ApiReference";
-import Clients from "@/pages/Clients";
-import Controls from "@/pages/Controls";
-import Statements from "@/pages/Statements";
-import Matching from "@/pages/Matching";
-import TradeTracker from "@/pages/TradeTracker";
+
+// Each page is its own bundle, loaded when first opened (or on hover, with preload: intent)
+const Overview = lazyRouteComponent(() => import("@/pages/Overview"));
+const Transactions = lazyRouteComponent(() => import("@/pages/Transactions"));
+const TransactionDetail = lazyRouteComponent(() => import("@/pages/TransactionDetail"));
+const NewEntry = lazyRouteComponent(() => import("@/pages/NewEntry"));
+const Ledger = lazyRouteComponent(() => import("@/pages/Ledger"));
+const AccountHistory = lazyRouteComponent(() => import("@/pages/AccountHistory"));
+const TrialBalance = lazyRouteComponent(() => import("@/pages/TrialBalance"));
+const Accounts = lazyRouteComponent(() => import("@/pages/Accounts"));
+const ApiReference = lazyRouteComponent(() => import("@/pages/ApiReference"));
+const Clients = lazyRouteComponent(() => import("@/pages/Clients"));
+const Controls = lazyRouteComponent(() => import("@/pages/Controls"));
+const Statements = lazyRouteComponent(() => import("@/pages/Statements"));
+const Matching = lazyRouteComponent(() => import("@/pages/Matching"));
+const TradeTracker = lazyRouteComponent(() => import("@/pages/TradeTracker"));
+const Users = lazyRouteComponent(() => import("@/pages/Users"));
 
 function NotFound() {
   return (
@@ -55,6 +58,7 @@ const routeTree = rootRoute.addChildren([
   r("/matching", Matching),
   r("/accounts", Accounts),
   r("/api-reference", ApiReference),
+  r("/users", Users),
 ]);
 
 export const router = createRouter({ routeTree, defaultPreload: "intent", scrollRestoration: true });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Send } from "lucide-react";
-import { API_KEY, rawRequest, api } from "@/lib/api";
+import { rawRequest, api } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { formatDateTime } from "@/lib/format";
 import JsonBlock from "@/components/JsonBlock";
@@ -105,8 +105,7 @@ export default function ApiReference() {
           <Panel eyebrow="Conventions" title="Authentication and envelope">
             <div className="space-y-4 p-5 text-[12.5px] leading-relaxed">
               <p>
-                Base URL <span className="font-mono">{origin}/api/v1</span>. Send <span className="font-mono">Authorization: Bearer {API_KEY}</span> on every call. <span className="font-mono">X-Actor</span> names the user or service; it defaults to{" "}
-                <span className="font-mono">stabyl-platform</span> and is used for maker-checker.
+                Base URL <span className="font-mono">{origin}/api/v1</span>. A platform calls it as the technical user: send <span className="font-mono">Authorization: Bearer stb_tech_…</span> (its API key, issued by an admin under Users) on every call; the journals it stages show it as their maker. With <span className="font-mono">"direct": true</span> in the body (or <span className="font-mono">?direct=true</span>) an event is staged, approved by the technical user and posted to Business Central in one call; without it, a checker approves. The try-it panel below calls the API as you.
               </p>
               <p>
                 <b>external_id</b> is the platform's transaction or batch ID. It is the idempotency key and becomes BC's External Document No., so bank, Bridge and wallet reconciliations can auto-match. The journal keeps it as <b>reference</b>. For per-transaction OTC steps sent with a <b>trade_id</b>, the journal's <b>external_id</b> and BC's Document No. become STB-&lt;stamp&gt;-&lt;fill&gt;&lt;step&gt; (e.g. STB-1765843200-1A3A), where the stamp is the trade ID: a new trade's first step (C1, or C2 / P2 without a lock) sent without a trade_id gets trade ID STB-&lt;Unix timestamp&gt; (e.g. STB-1765843200), and every step posts under it, so one filter in BC (STB-1765843200-*) shows the whole trade. Every other document gets a stamp of its own. <b>value_date</b> becomes the BC posting date.
@@ -115,7 +114,7 @@ export default function ApiReference() {
               <JsonBlock title="POST /api/v1/events" value={EXAMPLE} />
               <JsonBlock
                 title="curl"
-                value={`curl -X POST ${origin}/api/v1/events \\\n  -H "Authorization: Bearer ${API_KEY}" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(EXAMPLE)}'`}
+                value={`curl -X POST ${origin}/api/v1/events \\\n  -H "Authorization: Bearer $STABYL_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(EXAMPLE)}'`}
               />
             </div>
           </Panel>

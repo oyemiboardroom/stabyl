@@ -18,7 +18,7 @@ npm start            # build once, then serve console + API on http://localhost:
 npm run test:engine  # checks the engine against the worked figures in the guides
 ```
 
-Demo API key: `stb_test_6d2f9a1c84e7` (header `Authorization: Bearer …`). Demo data is re-seeded with **Reset demo data** on the Overview, or `POST /api/v1/admin/reset`. It is stored in `server/data/db.json`.
+Sign in to use the console (see **Users and sign-in** below); platforms call the API with the technical user's key (`Authorization: Bearer stb_tech_…`). Demo data is re-seeded with **Reset demo data** on the Overview, or `POST /api/v1/admin/reset`. It is stored in `server/data/db.json`.
 
 ## What's in the demo
 
@@ -32,7 +32,18 @@ Demo API key: `stb_test_6d2f9a1c84e7` (header `Authorization: Bearer …`). Demo
 | Accounts & rules | Chart of accounts, rule catalog (Dr/Cr per company), dimensions, rates and BC posting-date window |
 | Posting API | Endpoint reference, request console, simulated BC request log |
 
-Maker-checker: use **Switch** at the bottom of the sidebar to change between Tunde (checker) and Ada (maker). Whoever submits a journal can't approve it.
+### Users and sign-in
+
+Everyone signs in with a username and password; sessions last 12 hours. Roles:
+
+| Role | May |
+|---|---|
+| Maker | stage and correct entries, and the day-to-day work (clients, statements, matching) |
+| Checker | what a maker does, and approve, reject and post others' journals (maker-checker: never their own) |
+| Admin | manage users (**Users** in the sidebar) and change settings (rates, charges, BC and control settings, reset and clear) |
+| Technical (API) | everything except managing users; it signs in with an API key and may approve its own journals: `"direct": true` on `POST /api/v1/events` (or `/events/batch`) stages, approves and posts to BC in one call |
+
+On first start the server creates `admin`, `tunde.bakare` (checker), `ada.okonkwo` (maker) and the technical user `stabyl-platform`, and prints each person's temporary password once to its log (locally the terminal; on Vercel the function's runtime logs). Each must choose a password (10+ characters) at first sign-in. The admin issues the technical user's API key under **Users**: it is shown once and only its hash is kept. Five wrong passwords lock an account for 15 minutes; an admin's reset unlocks it. Locked out of admin? `npm run users -- reset admin` prints a new temporary password (set `STABYL_STATE_ID=default` for production's store). `STABYL_SESSION_SECRET` sets the session signing key; without it one is generated and kept in the state.
 
 ## Rates: deal, daily and book
 

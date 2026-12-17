@@ -16,7 +16,7 @@ import { Panel, Loading, ErrorNote, Tabs } from "@/components/Panel";
 export default function TransactionDetail() {
   const { transactionId } = useParams({ strict: false });
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const { data: j, error, reload } = useApi(`/journals/${transactionId}`);
   const bcReq = useApi(j ? `/journals/${transactionId}/bc-request` : null);
   const bcLog = useApi(j?.bc?.request_id ? `/bc/log/${j.bc.request_id}` : null);
@@ -43,7 +43,8 @@ export default function TransactionDetail() {
     }
   }
 
-  const selfApproval = j.status === "draft" && j.submitted_by === user.id;
+  const checker = can("check");
+  const selfApproval = j.status === "draft" && j.submitted_by === user.id && !can("direct");
   const envelope = { event_type: j.event_type, external_id: j.reference ?? j.external_id, value_date: j.value_date, payload: j.payload };
 
   return (
@@ -65,23 +66,23 @@ export default function TransactionDetail() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {j.status === "draft" && (
-            <button type="button" disabled={busy || selfApproval} onClick={() => act("approve")} className="btn btn-primary" title={selfApproval ? "Maker-checker: switch user to approve" : ""}>
+          {checker && j.status === "draft" && (
+            <button type="button" disabled={busy || selfApproval} onClick={() => act("approve")} className="btn btn-primary" title={selfApproval ? "Maker-checker: another checker must approve it" : ""}>
               <CheckCheck className="h-3.5 w-3.5" /> Approve
             </button>
           )}
-          {canPost(j) && (
+          {checker && canPost(j) && (
             <button type="button" disabled={busy} onClick={() => act("post")} className="btn btn-primary">
               <Send className="h-3.5 w-3.5" /> Post to Business Central
             </button>
           )}
           {/* resubmitting assigns new document numbers: not safe while BC may hold the originals */}
-          {["failed", "draft", "rejected"].includes(j.status) && !["bc_transport", "bc_partial"].includes(j.failure_stage) && (
+          {can("make") && ["failed", "draft", "rejected"].includes(j.status) && !["bc_transport", "bc_partial"].includes(j.failure_stage) && (
             <button type="button" onClick={() => navigate({ to: "/new", search: { from: j.id } })} className="btn btn-ghost">
               <Pencil className="h-3.5 w-3.5" /> Correct & resubmit
             </button>
           )}
-          {["draft", "queued", "failed"].includes(j.status) && (
+          {checker && ["draft", "queued", "failed"].includes(j.status) && (
             <button type="button" disabled={busy} onClick={() => act("reject", { reason: `Rejected by ${user.full_name}` })} className="btn btn-danger">
               <XCircle className="h-3.5 w-3.5" /> Reject
             </button>
@@ -91,7 +92,7 @@ export default function TransactionDetail() {
 
       {selfApproval && (
         <p className="mt-4 rounded-sm border tone-warn px-4 py-2.5 text-[12px]">
-          You submitted this journal, so maker-checker blocks you from approving it. Use <b>Switch</b> at the bottom of the sidebar to act as the other user.
+          You submitted this journal, so maker-checker blocks you from approving it: another checker must approve it.
         </p>
       )}
 

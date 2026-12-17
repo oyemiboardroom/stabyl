@@ -1,21 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { CheckCheck, Send, XCircle, Plus } from "lucide-react";
+import { CheckCheck, Send, XCircle, Plus, ChevronLeft, ChevronRight } from "lucide-react";
 import { api } from "@/lib/api";
 import { useMeta } from "@/lib/meta";
 import { notify } from "@/lib/toast";
 import { canPost } from "@/lib/products";
+import { useAuth } from "@/lib/AuthContext";
 import PostingsTable from "@/components/PostingsTable";
 import EntryFilters, { EMPTY_FILTERS } from "@/components/EntryFilters";
 import { Panel, PageHeader, Loading, ErrorNote } from "@/components/Panel";
 
+const PAGE = 50;
+
 export default function Transactions() {
   const meta = useMeta();
+  const { can } = useAuth();
+  const checker = can("check");
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [rows, setRows] = useState(null);
   const [error, setError] = useState(null);
   const [selected, setSelected] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState({ total: 0, totals: { debits: 0, value: 0 } });
 
   const query = useMemo(() => {
     const q = new URLSearchParams();
@@ -28,10 +35,14 @@ export default function Transactions() {
     return q.toString();
   }, [filters]);
 
+  // A new filter starts again from the first page
+  useEffect(() => setOffset(0), [query]);
+
   async function load() {
     try {
-      const res = await api(`/journals?${query}`);
+      const res = await api(`/journals?${query}${query ? "&" : ""}view=summary&limit=${PAGE}&offset=${offset}`);
       setRows(res.data);
+      setPage({ total: res.total, totals: res.totals });
       setError(null);
     } catch (e) {
       setError(e);
@@ -41,15 +52,12 @@ export default function Transactions() {
   useEffect(() => {
     const t = setTimeout(load, 180);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, offset]);
+  // Selection is per page
+  useEffect(() => setSelected([]), [query, offset]);
 
-  const totals = useMemo(() => {
-    const list = rows || [];
-    return {
-      debits: list.reduce((s, j) => s + j.lines.reduce((x, l) => x + l.debit, 0), 0),
-      value: list.reduce((s, j) => s + (j.reporting_amount || 0), 0),
-    };
-  }, [rows]);
+  // Totals cover every journal matching the filters, not just this page
+  const totals = page.totals;
 
   const chosen = (rows || []).filter((r) => selected.includes(r.id));
   const canApprove = chosen.filter((r) => r.status === "draft");
@@ -104,10 +112,10 @@ export default function Transactions() {
         eyebrow={null}
       >
         <div className="border-b border-border px-5 py-4">
-          <EntryFilters filters={filters} accounts={meta?.accounts || []} onChange={setFilters} totals={totals} total={rows?.length || 0} />
+          <EntryFilters filters={filters} accounts={meta?.accounts || []} onChange={setFilters} totals={totals} total={page.total} />
         </div>
 
-        {selected.length > 0 && (
+        {checker && selected.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-border bg-secondary/40 px-5 py-2.5">
             <span className="mr-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">{selected.length} selected</span>
             <button type="button" disabled={busy || !canApprove.length} onClick={() => bulk("approve", canApprove)} className="btn btn-ghost">
@@ -127,7 +135,7 @@ export default function Transactions() {
           rows.length ? (
             <PostingsTable
               rows={rows}
-              selectable
+              selectable={checker}
               selected={selected}
               onToggle={(id) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))}
               onToggleAll={(all) => setSelected(all ? [] : rows.map((r) => r.id))}
@@ -137,6 +145,21 @@ export default function Transactions() {
           )
         ) : (
           <Loading />
+        )}
+        {page.total > PAGE && (
+          <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
+            <span className="font-mono">
+              {offset + 1}–{Math.min(offset + PAGE, page.total)} of {page.total}
+            </span>
+            <div className="flex gap-2">
+              <button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))} className="btn btn-ghost !py-1">
+                <ChevronLeft className="h-3.5 w-3.5" /> Newer
+              </button>
+              <button type="button" disabled={offset + PAGE >= page.total} onClick={() => setOffset(offset + PAGE)} className="btn btn-ghost !py-1">
+                Older <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
         )}
       </Panel>
     </div>

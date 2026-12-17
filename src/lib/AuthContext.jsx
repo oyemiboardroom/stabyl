@@ -1,24 +1,52 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { api, getToken, setToken } from "@/lib/api";
 
-// Demo users to show maker-checker. The API receives the actor in X-Actor.
-export const USERS = [
-  { id: "tunde.bakare", full_name: "Tunde Bakare", email: "Finance · checker", role: "checker" },
-  { id: "ada.okonkwo", full_name: "Ada Okonkwo", email: "Finance · maker", role: "maker" },
-];
-
+// The signed-in user (GET /auth/me), and sign-in / sign-out. user is undefined while loading and
+// null when signed out.
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [userId, setUserId] = useState(() => localStorage.getItem("stabyl.actor") || USERS[0].id);
-  const user = USERS.find((u) => u.id === userId) || USERS[0];
+  const [user, setUser] = useState(getToken() ? undefined : null);
 
-  function switchUser() {
-    const next = USERS[(USERS.findIndex((u) => u.id === user.id) + 1) % USERS.length];
-    localStorage.setItem("stabyl.actor", next.id);
-    setUserId(next.id);
+  const refresh = useCallback(async () => {
+    if (!getToken()) return setUser(null);
+    try {
+      setUser(await api("/auth/me"));
+    } catch {
+      setUser(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const out = () => setUser(null);
+    const change = () => setUser((u) => (u ? { ...u, must_change_password: true } : u));
+    window.addEventListener("stabyl:signed-out", out);
+    window.addEventListener("stabyl:password-change", change);
+    return () => {
+      window.removeEventListener("stabyl:signed-out", out);
+      window.removeEventListener("stabyl:password-change", change);
+    };
+  }, [refresh]);
+
+  async function login(username, password) {
+    const res = await api("/auth/login", { method: "POST", body: { username, password } });
+    setToken(res.token);
+    setUser(res.user);
+    return res.user;
   }
+  async function changePassword(current_password, new_password) {
+    const res = await api("/auth/password", { method: "POST", body: { current_password, new_password } });
+    setToken(res.token);
+    setUser(res.user);
+  }
+  function logout() {
+    setToken(null);
+    setUser(null);
+  }
+  const can = (perm) => !!user?.perms?.includes(perm);
 
-  return <AuthContext.Provider value={{ user, switchUser, logout: switchUser }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, login, logout, changePassword, can, refresh }}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

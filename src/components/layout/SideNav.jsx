@@ -1,5 +1,6 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import { ArrowLeftRight, ClipboardCheck, FileText, Link2, Layers, LayoutDashboard, ListChecks, Plus, Scale, Terminal, Users, Wallet } from "lucide-react";
+import { ArrowLeftRight, ClipboardCheck, FileText, Link2, Layers, LayoutDashboard, ListChecks, Plus, Scale, Terminal, UserCog, Users, Wallet } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
 import { cn } from "@/lib/utils";
 import UserBlock from "@/components/layout/UserBlock";
 import { useApi } from "@/lib/useApi";
@@ -7,7 +8,7 @@ import { useApi } from "@/lib/useApi";
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/transactions", label: "Staging queue", icon: ArrowLeftRight },
-  { to: "/new", label: "New entry", icon: Plus },
+  { to: "/new", label: "New entry", icon: Plus, perm: "make" },
   { to: "/trades", label: "Trade tracker", icon: ListChecks },
   { to: "/clients", label: "Clients", icon: Users },
   { to: "/controls", label: "OTC controls", icon: ClipboardCheck },
@@ -17,10 +18,12 @@ const NAV = [
   { to: "/trial-balance", label: "Trial balance", icon: Scale },
   { to: "/accounts", label: "Accounts & rules", icon: Layers },
   { to: "/api-reference", label: "Posting API", icon: Terminal },
+  { to: "/users", label: "Users", icon: UserCog, perm: "users" },
 ];
 
 export default function SideNav({ onNavigate }) {
   const { pathname } = useLocation();
+  const { can } = useAuth();
   const bc = useApi("/stats").data?.bc;
   const live = bc?.mode === "live";
 
@@ -32,7 +35,7 @@ export default function SideNav({ onNavigate }) {
       </Link>
 
       <nav className="flex-1 space-y-0.5 px-3">
-        {NAV.map(({ to, label, icon: Icon }) => {
+        {NAV.filter((n) => !n.perm || can(n.perm)).map(({ to, label, icon: Icon }) => {
           const active = to === "/" ? pathname === "/" : pathname.startsWith(to);
           return (
             <Link

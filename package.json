@@ -12,10 +12,12 @@
     "test:engine": "node server/selftest.js",
     "bc:check": "node server/bc-setup.js check",
     "bc:setup": "node server/bc-setup.js setup",
-    "bc:publish": "node server/bc-publish.js"
+    "bc:publish": "node server/bc-publish.js",
+    "users": "node server/users-cli.js"
   },
   "dependencies": {
     "@tanstack/react-router": "^1.95.0",
+    "@vercel/functions": "^2.2.13",
     "clsx": "^2.1.1",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

@@ -50,7 +50,7 @@ export default function PostingsTable({ rows, selectable = false, selected = [],
               </td>
               <td className="hidden px-4 py-3 xl:table-cell">
                 <span className="font-mono text-[10.5px] leading-relaxed text-muted-foreground">
-                  {[...new Set((row.lines || []).map((line) => line.account_no))].join(" / ") || "—"}
+                  {(row.accounts || [...new Set((row.lines || []).map((line) => line.account_no))]).join(" / ") || "—"}
                 </span>
               </td>
               <td className="px-4 py-3 text-right font-mono text-xs tabular">

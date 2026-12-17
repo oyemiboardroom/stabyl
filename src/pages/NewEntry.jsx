@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { AlertTriangle, CheckCircle2, Send, Braces, ListChecks } from "lucide-react";
-import { api, API_KEY } from "@/lib/api";
+import { api } from "@/lib/api";
 import { useMeta } from "@/lib/meta";
 import { notify } from "@/lib/toast";
 import { PRODUCTS, PRODUCT_LABELS } from "@/lib/products";
@@ -464,7 +464,7 @@ function NewEntryForm({ search }) {
   // tracker, which opens this page on that step with the trade picked
   const productRules = (rules || []).filter((r) => r.product === product && (product !== "OTC" || r.code === "otc.rate_agreed" || r.code === code));
   const curl = `curl -X POST ${window.location.origin}/api/v1/events \\
-  -H "Authorization: Bearer ${API_KEY}" \\
+  -H "Authorization: Bearer $STABYL_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '${JSON.stringify(envelope)}'`;
 

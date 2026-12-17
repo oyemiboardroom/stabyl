@@ -3,7 +3,8 @@ import AmountInput from "@/components/AmountInput";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown, ChevronRight, Play } from "lucide-react";
 import { useApi } from "@/lib/useApi";
-import { api, getActor } from "@/lib/api";
+import { api } from "@/lib/api";
+import { useAuth } from "@/lib/AuthContext";
 import { notify } from "@/lib/toast";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { Panel, PageHeader, Loading, ErrorNote, Tabs } from "@/components/Panel";
@@ -104,6 +105,7 @@ export default function Controls() {
 }
 
 function SignOff({ run, onDone }) {
+  const { user } = useAuth();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const exceptions = run.results.reduce((s, r) => s + (r.exceptions || 0), 0);
@@ -136,7 +138,7 @@ function SignOff({ run, onDone }) {
           <>
             <p className="text-muted-foreground">
               {exceptions ? `${exceptions} exception(s): say what was done about them.` : "No exceptions."} Run by {run.run_by}
-              {run.run_by === getActor() ? " (you): someone else signs off." : "."}
+              {run.run_by === user?.id ? " (you): someone else signs off." : "."}
             </p>
             <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="field w-full" placeholder="Review note" />
             <button type="button" onClick={sign} disabled={busy} className="btn btn-primary w-full justify-center">

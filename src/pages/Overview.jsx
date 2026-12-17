@@ -23,7 +23,7 @@ const PIPELINE = [
 
 export default function Overview() {
   const stats = useApi("/stats");
-  const recent = useApi("/journals?limit=8");
+  const recent = useApi("/journals?limit=8&view=summary");
   const funds = useApi("/controls/client-funds");
   const ic = useApi("/controls/intercompany");
   const fxr = useApi("/controls/fx-residuals");

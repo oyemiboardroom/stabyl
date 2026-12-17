@@ -8,13 +8,14 @@ import { ACCOUNTS, COMPANIES, DIMENSIONS } from "./domain.js";
 import { requiredDims } from "./engine.js";
 import * as store from "./store.js";
 import * as svc from "./service.js";
+import * as auth from "./auth.js";
 import { seed } from "./seed.js";
 import { oxrConfigured } from "./oxr.js";
 import { RATE_HISTORY_FROM, setManualRates, syncRateHistory } from "./rateHistory.js";
 import { loadClosedRatesIntoBc } from "./bcRates.js";
+import { waitUntil } from "@vercel/functions";
 
 const PORT = Number(process.env.PORT || 8787);
-export const DEMO_API_KEY = process.env.STABYL_API_KEY || "stb_test_6d2f9a1c84e7";
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
 
 // Load (or seed) the state once per process. A journal left "posting" means a long-running server
@@ -26,6 +27,7 @@ let readyPromise = null;
 const ready = () =>
   (readyPromise ||= (async () => {
     if (!(await store.load())) seed();
+    auth.ensureUsers(); // first start: the console's users, an admin and the technical user
     if (!process.env.VERCEL) {
       for (const j of store.get().journals.filter((x) => x.status === "posting")) {
         j.status = "failed";
@@ -44,11 +46,34 @@ const ready = () =>
 ready().catch((e) => console.error("Could not load the state store:", e));
 
 const routes = [];
-const route = (method, pattern, handler, { auth = true } = {}) => {
+// opts.auth: false for the few routes open without signing in. opts.perm: what the caller's role
+// must allow (auth.js ROLES); by default GET needs read, settings and admin routes settings,
+// approving / rejecting / posting check, and any other change make. opts.duringPasswordChange: a
+// user who must change a temporary password may call it (the others wait until it is changed).
+const route = (method, pattern, handler, { auth = true, perm = null, duringPasswordChange = false } = {}) => {
   const keys = [];
   const re = new RegExp("^" + pattern.replace(/:(\w+)/g, (_, k) => (keys.push(k), "([^/]+)")) + "/?$");
-  routes.push({ method, re, keys, handler, auth });
+  routes.push({ method, re, keys, handler, auth, perm: perm || permFor(method, pattern), duringPasswordChange });
 };
+function permFor(method, pattern) {
+  if (method === "GET") return "read";
+  if (/^\/api\/v1\/(settings|rates|admin|controls\/settings|jobs)(\/|$)/.test(pattern) || pattern.endsWith("/opening")) return "settings";
+  if (/\/(approve|reject|post|signoff)$/.test(pattern) || pattern === "/api/v1/journals/bulk") return "check";
+  return "make";
+}
+
+// ── sign-in and users ──
+route("POST", "/api/v1/auth/login", ({ body }) => auth.login(body), { auth: false });
+route("GET", "/api/v1/auth/me", ({ user }) => auth.publicUser(user), { duringPasswordChange: true });
+route("POST", "/api/v1/auth/password", ({ user, body }) => auth.changePassword(user, body), { perm: "read", duringPasswordChange: true });
+route("GET", "/api/v1/users", () => ({ roles: auth.ROLES, data: auth.listUsers() }), { perm: "users" });
+route("POST", "/api/v1/users", ({ body, actor, res }) => {
+  res.statusCode = 201;
+  return auth.createUser(body, actor);
+}, { perm: "users" });
+route("PATCH", "/api/v1/users/:id", ({ params, body, actor }) => auth.updateUser(params.id, body, actor), { perm: "users" });
+route("POST", "/api/v1/users/:id/reset-password", ({ params, actor }) => auth.resetPassword(params.id, actor), { perm: "users" });
+route("POST", "/api/v1/users/:id/api-key", ({ params, actor }) => auth.issueApiKey(params.id, actor), { perm: "users" });
 
 // ── meta ──
 route("GET", "/api/health", () => ({ ok: true, service: "stabyl-gl-staging", time: new Date().toISOString() }), { auth: false });
@@ -110,7 +135,7 @@ route("POST", "/api/v1/fx/revaluation", ({ body, actor, res }) => {
   res.statusCode = 201;
   return svc.stageRevaluation(body?.as_of, actor);
 });
-route("POST", "/api/v1/events/preview", ({ body, actor }) => svc.preview(body, { source: actor === "stabyl-platform" ? "api" : "console" }));
+route("POST", "/api/v1/events/preview", ({ body, via }) => svc.preview(body, { source: via === "key" ? "api" : "console" }));
 route("GET", "/api/v1/clients", ({ query }) => svc.listClients({ status: query.status }));
 route("GET", "/api/v1/clients/:id", ({ params }) => svc.getClient(params.id));
 route("POST", "/api/v1/clients", ({ body, actor, res }) => {
@@ -118,46 +143,67 @@ route("POST", "/api/v1/clients", ({ body, actor, res }) => {
   return svc.createClient(body, actor);
 });
 route("PATCH", "/api/v1/clients/:id", ({ params, body, actor }) => svc.updateClient(params.id, body, actor));
-route("POST", "/api/v1/events", ({ body, actor, res }) => {
+// direct: true (technical user only): stage, approve and post to Business Central in one call
+const wantsDirect = (body, query, user) => {
+  const direct = body?.direct === true || query.direct === "true";
+  if (direct) auth.requirePerm(user, "direct");
+  return direct;
+};
+async function stageAndPost(event, actor, source) {
+  const { direct, ...e } = event || {};
+  const j = svc.submit(e, actor, { source });
+  if (j.status !== "draft") return j; // failed validation, or recorded with no G/L entry (C1)
+  svc.approve(j.id, actor, { self: true });
+  return postAndEnrol(j.id, actor);
+}
+route("POST", "/api/v1/events", async ({ body, query, actor, user, via, res }) => {
   res.statusCode = 201;
-  return svc.submit(body, actor, { source: actor === "stabyl-platform" ? "api" : "console" });
+  const source = via === "key" ? "api" : "console";
+  if (wantsDirect(body, query, user)) return stageAndPost(body, actor, source);
+  const { direct, ...event } = body || {};
+  return svc.submit(event, actor, { source });
 });
-route("POST", "/api/v1/events/batch", ({ body, actor, res }) => {
+route("POST", "/api/v1/events/batch", async ({ body, query, actor, user, res }) => {
   const events = Array.isArray(body) ? body : body?.events;
   if (!Array.isArray(events)) throw new svc.ApiError(400, "Send an array of events or { events: [...] }");
   if (events.length > 500) throw new svc.ApiError(413, "At most 500 events per batch");
-  const results = events.map((e) => {
+  // direct (technical user): each event is staged, approved and posted in order, so a step's
+  // funding is posted before the step linked to it
+  const direct = wantsDirect(Array.isArray(body) ? {} : body, query, user);
+  const results = [];
+  for (const e of events) {
     try {
-      const j = svc.submit(e, actor, { source: "api-batch" });
-      return { external_id: e.external_id, journal_id: j.id, status: j.status, errors: j.errors };
+      const j = direct ? await stageAndPost(e, actor, "api-batch") : svc.submit(e, actor, { source: "api-batch" });
+      results.push({ external_id: e.external_id, journal_id: j.id, status: j.status, document_no: j.document_no, errors: j.errors });
     } catch (err) {
-      return { external_id: e?.external_id, error: err.message, status_code: err.status || 500, ...(err.extra || {}) };
+      results.push({ external_id: e?.external_id, error: err.message, status_code: err.status || 500, ...(err.extra || {}) });
     }
-  });
+  }
   res.statusCode = 207;
-  return { received: events.length, staged: results.filter((r) => r.status === "draft").length, failed: results.filter((r) => r.status === "failed" || r.error).length, results };
+  const done = direct ? "posted" : "draft";
+  return { received: events.length, [direct ? "posted" : "staged"]: results.filter((r) => r.status === done).length, failed: results.filter((r) => r.status === "failed" || r.error).length, results };
 });
 
 // ── journals (staging queue) ──
-route("GET", "/api/v1/journals", ({ query }) => {
-  const rows = svc.list(query);
-  return { total: rows.length, data: rows };
-});
-route("POST", "/api/v1/journals/bulk", ({ body, actor }) => svc.bulk(body?.action, body?.ids || [], actor));
+// ?limit=&offset= pages it (total and totals cover every match); ?view=summary sends list rows
+// without lines, documents or history
+route("GET", "/api/v1/journals", ({ query }) => svc.listPage(query));
+route("POST", "/api/v1/journals/bulk", ({ body, actor, user }) => svc.bulk(body?.action, body?.ids || [], actor, { self: auth.can(user, "direct") }));
 route("GET", "/api/v1/journals/:id", ({ params }) => svc.find(params.id));
 route("GET", "/api/v1/journals/:id/bc-request", ({ params }) => svc.bcRequestFor(params.id));
 route("GET", "/api/v1/journals/:id/funding", ({ params }) => svc.journalFunding(params.id));
-route("POST", "/api/v1/journals/:id/approve", ({ params, actor }) => svc.approve(params.id, actor));
+route("POST", "/api/v1/journals/:id/approve", ({ params, actor, user }) => svc.approve(params.id, actor, { self: auth.can(user, "direct") }));
 route("POST", "/api/v1/journals/:id/reject", ({ params, actor, body }) => svc.reject(params.id, actor, body?.reason));
-route("POST", "/api/v1/journals/:id/post", async ({ params, actor }) => {
-  const j = await svc.post(params.id, actor);
-  // A posted pre-funding (P2) enrols its trade in the daily facility interest: the first P6 posts now
+// A posted pre-funding (P2) enrols its trade in the daily facility interest: the first P6 posts now
+async function postAndEnrol(id, actor) {
+  const j = await svc.post(id, actor);
   if (j?.event_type === "otc.prefunded_funding" && j.status === "posted" && j.payload?.trade_id) {
     const interest = await svc.accrueFacilityInterest({ tradeId: j.payload.trade_id }).catch((e) => ({ problems: [e.message] }));
     return { ...j, interest_schedule: interest };
   }
   return j;
-});
+}
+route("POST", "/api/v1/journals/:id/post", ({ params, actor }) => postAndEnrol(params.id, actor));
 // Run the daily facility interest (P6) now for the trades enrolled; with trade_id, enrol that
 // pre-funded trade (its P2 posted) and accrue it from its P2 day
 route("POST", "/api/v1/jobs/facility-interest", ({ body }) => svc.accrueFacilityInterest({ tradeId: body?.trade_id || null }));
@@ -226,10 +272,11 @@ route("GET", "/api/v1/bc/log", ({ query }) => {
   const rows = store.get().bcLog.map(({ request, response, ...rest }) => rest);
   return { total: rows.length, data: query.limit ? rows.slice(0, Number(query.limit)) : rows };
 });
-route("GET", "/api/v1/bc/log/:id", ({ params }) => {
+route("GET", "/api/v1/bc/log/:id", async ({ params }) => {
   const row = store.get().bcLog.find((b) => b.id === params.id);
   if (!row) throw new svc.ApiError(404, "Not found");
-  return row;
+  const { detail, ...rest } = row;
+  return { ...rest, ...((await store.getDetail(row.id)) || {}) };
 });
 
 route("POST", "/api/v1/admin/backfill-funding", () => svc.backfillFunding());
@@ -243,7 +290,7 @@ route("POST", "/api/v1/admin/reset", () => {
 // carry on rather than start again: a reused Document No. would be taken as already in BC.
 route("POST", "/api/v1/admin/clear", () => {
   const prev = store.get() || {};
-  const keep = ["clients", "seq", "rates", "rateHistory", "rateHistoryMeta", "ratesSource", "settings", "bcRates"];
+  const keep = ["clients", "seq", "rates", "rateHistory", "rateHistoryMeta", "ratesSource", "settings", "bcRates", "users", "auth"];
   store.set({ ...store.emptyState(), ...Object.fromEntries(keep.filter((k) => prev[k] !== undefined).map((k) => [k, prev[k]])) });
   return { ok: true, message: "Console cleared" };
 });
@@ -292,6 +339,19 @@ if (!process.env.VERCEL) {
   interest();
   setInterval(interest, 60 * 60 * 1000).unref();
 }
+// On Vercel: run what's due once the response is sent, writing the state when done
+let jobsRunning = null;
+function backgroundJobs() {
+  if (!process.env.VERCEL || jobsRunning) return;
+  jobsRunning = (async () => {
+    await ratesIfDue();
+    await interestIfDue();
+    await store.flush();
+  })()
+    .catch((e) => console.error(e))
+    .finally(() => (jobsRunning = null));
+  waitUntil(jobsRunning);
+}
 async function interestIfDue() {
   if (!process.env.VERCEL) return;
   const s = store.get();
@@ -339,23 +399,33 @@ export default async function handler(req, res) {
     try {
       await ready();
       await store.load({ fresh: true });
-      await ratesIfDue();
-      await interestIfDue();
+      // The hourly rate sync and interest run go on after the response (they call OXR, the CBN
+      // and Business Central), so the request that happens to trigger them doesn't wait
+      backgroundJobs();
     } catch (e) {
       console.error(e);
       return send(res, 503, { error: { code: "store_unavailable", message: `Could not load data: ${e.message}` } });
     }
     const match = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
     if (!match) return send(res, 404, { error: { code: "not_found", message: `${req.method} ${url.pathname} is not a route` } });
-    if (match.auth && req.headers.authorization !== `Bearer ${DEMO_API_KEY}`) {
-      return send(res, 401, { error: { code: "unauthorized", message: "Send Authorization: Bearer <api key>" } });
+    // Who is calling (a signed-in person's session, or the technical user's API key) and whether
+    // their role allows this
+    const who = match.auth ? auth.authenticate(req.headers.authorization) : null;
+    if (match.auth && !who) {
+      return send(res, 401, { error: { code: "unauthorized", message: "Sign in, or send Authorization: Bearer <technical user's API key>" } });
+    }
+    if (who?.user.must_change && !match.duringPasswordChange) {
+      return send(res, 403, { error: { code: "password_change_required", message: "Change your temporary password first (POST /api/v1/auth/password)" } });
+    }
+    if (who && !auth.can(who.user, match.perm)) {
+      return send(res, 403, { error: { code: "forbidden", message: `${auth.ROLES[who.user.role]?.label || who.user.role} users can't ${{ make: "stage or change entries", check: "approve, reject or post journals", settings: "change settings", users: "manage users" }[match.perm] || match.perm}` } });
     }
     try {
       const m = url.pathname.match(match.re);
       const params = Object.fromEntries(match.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readBody(req) : undefined;
-      const actor = String(req.headers["x-actor"] || "stabyl-platform").slice(0, 60);
-      const result = await match.handler({ params, query: Object.fromEntries(url.searchParams), body, actor, req, res });
+      const actor = who?.user.id || "anonymous";
+      const result = await match.handler({ params, query: Object.fromEntries(url.searchParams), body, actor, user: who?.user || null, via: who?.via || null, req, res });
       await store.flush();
       return send(res, res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, result);
     } catch (e) {
@@ -379,4 +449,4 @@ export default async function handler(req, res) {
 }
 
 // On Vercel, api/index.js exports the handler as a serverless function instead.
-if (!process.env.VERCEL) http.createServer(handler).listen(PORT, () => console.log(`Stabyl GL staging API on http://localhost:${PORT}  (API key: ${DEMO_API_KEY})`));
+if (!process.env.VERCEL) http.createServer(handler).listen(PORT, () => console.log(`Stabyl GL staging API on http://localhost:${PORT}`));
