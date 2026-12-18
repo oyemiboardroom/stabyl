@@ -9,7 +9,7 @@ export { context, controlSettings, DEFAULT_CONTROL_SETTINGS };
 
 // OTC guide §13, in the guide's order
 export const CONTROLS = [
-  { id: "otc.client_funds", name: "Client funds", frequency: "daily", run: otc.clientFunds, test: "Settyl 10130 (HOLDER = CLIENT) vs Stabyl Payments 21010 vs platform unconverted deposits", pass_condition: "All three equal in NGN after C4", statements: ["PLATFORM_UNCONVERTED"] },
+  { id: "otc.client_funds", name: "Client funds", frequency: "daily", run: otc.clientFunds, test: "Settyl client naira (10130 settlement, 10140 Wema, 10141 Providus, 11110 in transit at KongaPay; HOLDER = CLIENT) vs Stabyl Payments 21010 vs platform unconverted deposits; Wema and Providus vs their bank statements; KongaPay credits by the next business day", pass_condition: "All three equal in NGN after C4", statements: ["PLATFORM_UNCONVERTED", "KONGAPAY", "BANK"] },
   { id: "otc.settyl_own_money", name: "Settyl own money", frequency: "daily", run: otc.settylOwnMoney, test: "10131 (OWN) vs facility drawdowns, pre-funded trades and unremitted margin", pass_condition: "Explained in full; no borrowed money in 10130" },
   { id: "otc.intercompany", name: "Intercompany", frequency: "daily", run: otc.intercompany, test: "Settyl's 13011/13012 vs Stabyl Payments' 13013/13014 (MEM IC reconciliation), and any intercompany document posted on one side only", pass_condition: "Equal in NGN" },
   { id: "otc.payout_liability", name: "Payout liability", frequency: "daily", run: otc.payoutLiability, test: "21020 vs Bridge, Augustus, IFX, Mercury and LP pending-payout lists", pass_condition: "Equal in USD", statements: ["PENDING_PAYOUTS"] },
@@ -111,6 +111,7 @@ export const STATEMENT_TYPES = {
   BRIDGE_BALANCE: { label: "Bridge statement (USD)", currency: "USD", sources: ["BRIDGE"], control: "otc.bridge" },
   FACILITY: { label: "KongaPay facility statement", currency: "NGN", sources: ["KONGAPAY"], interest: true, control: "otc.facility" },
   KONGAPAY: { label: "KongaPay account statement (Settyl)", currency: "NGN", sources: ["KONGAPAY"], account: true, control: "otc.client_funds" },
+  BANK: { label: "Settyl NGN collection bank statement (Wema, Providus)", currency: "NGN", sources: ["WEMA", "PROVIDUS"], account: true, control: "otc.client_funds" },
 };
 const WALLET_ACCOUNT_ASSET = Object.fromEntries(otc.WALLET_ACCOUNTS.map((w) => [w.account, w.asset]));
 const KONGAPAY_ACCOUNTS = ["10130", "10131"];
@@ -122,8 +123,9 @@ export function addStatement(state, body, actor) {
   if (!isDate(b.as_of)) throw fail(400, "as_of is required (YYYY-MM-DD)");
   if (b.type === "WALLET" && !WALLET_ACCOUNT_ASSET[b.account]) throw fail(400, `account must be one of ${Object.keys(WALLET_ACCOUNT_ASSET).join(", ")}`);
   if (b.type === "KONGAPAY" && !KONGAPAY_ACCOUNTS.includes(String(b.account))) throw fail(400, "account must be 10130 (settlement) or 10131 (manual settlement)");
+  if (b.type === "BANK" && !otc.BANK_ACCOUNTS[String(b.account)]) throw fail(400, "account must be 10140 (Wema) or 10141 (Providus)");
   // Default only a single fixed source (a pattern such as "LP01…LP99" must be given); a wallet defaults to its account.
-  const fixed = spec.sources.length === 1 && /^[A-Z0-9_-]+$/.test(spec.sources[0]) ? spec.sources[0] : b.type === "WALLET" ? String(b.account) : "";
+  const fixed = spec.sources.length === 1 && /^[A-Z0-9_-]+$/.test(spec.sources[0]) ? spec.sources[0] : b.type === "WALLET" ? String(b.account) : b.type === "BANK" ? otc.BANK_ACCOUNTS[String(b.account)] : "";
   const source = String(b.source || fixed).trim().toUpperCase();
   if (!source) throw fail(400, `source is required (${spec.sources.join(", ")})`);
   if (b.type === "PENDING_PAYOUTS" && !/^(BRIDGE|IFX|MERCURY|LP\d{2})$/.test(source)) throw fail(400, "source must be BRIDGE, IFX, MERCURY or an LP code (LP01…LP99)");
@@ -183,6 +185,11 @@ export function statementsNeeded(state, { asOf, inLedger } = {}) {
   for (const w of otc.WALLET_ACCOUNTS) need.push({ type: "WALLET", account: w.account, source: null });
   need.push({ type: "BRIDGE_BALANCE", source: "BRIDGE" }, { type: "FACILITY", source: "KONGAPAY" });
   for (const a of KONGAPAY_ACCOUNTS) need.push({ type: "KONGAPAY", source: "KONGAPAY", account: a });
+  // Wema and Providus, once in use: the client-funds control shows a row for each
+  for (const x of r("otc.client_funds")?.rows || []) {
+    const a = /^BANK:(\d+)$/.exec(x.rec || "")?.[1];
+    if (a) need.push({ type: "BANK", source: otc.BANK_ACCOUNTS[a], account: a });
+  }
   return { as_of: date, needed: need.map((n) => ({ ...n, label: STATEMENT_TYPES[n.type].label, keyed: have(n.type, n.source, n.account)?.id || null })) };
 }
 

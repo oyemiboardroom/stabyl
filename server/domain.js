@@ -47,6 +47,10 @@ export const ACCOUNTS = [
   // Banks, wallets and partner balances
   A("10130", "KongaPay Settlement a/c", ST, "NGN", ["HOLDER"], { purpose: "Client naira in; naira out to desk or LP" }),
   A("10131", "KongaPay Manual Settlement a/c", ST, "NGN", ["HOLDER"], { purpose: "Settyl own money: facility drawdowns, unremitted margin" }),
+  // Settyl's own NGN collection accounts (the Blotter's NGN settlement accounts): client naira paid
+  // here is swept to 10130 (C2S) before it funds a desk or LP leg
+  A("10140", "Wema Bank – NGN collection", ST, "NGN", ["HOLDER"], { purpose: "Client naira in (Wema 0127645623); swept to 10130" }),
+  A("10141", "Providus Bank – NGN collection", ST, "NGN", ["HOLDER"], { purpose: "Client naira in (Providus 5400721735); swept to 10130" }),
   A("10210", "Operating Bank – NGN", SP, "NGN", ["HOLDER"], { purpose: "Own funds; receives margin remitted by Settyl" }),
   A("10220", "Operating Bank – USD", SP, "USD", ["HOLDER"], { purpose: "Pays rail and payout fees" }),
   A("10310", "Desk Balance on Stabyl Pro – NGN", SP, "NGN", [], { purpose: "Desk naira on the exchange (Route A)" }),
@@ -67,6 +71,7 @@ export const ACCOUNTS = [
   A("10510", "Mercury – USD", INC, "USD", ["HOLDER"]),
   // Receivables
   A("11010", "Client Trade Receivable – NGN", SP, "NGN"),
+  A("11110", "Client Funds in Transit – KongaPay", ST, "NGN", ["HOLDER"], { purpose: "Client naira paid straight to KongaPay, until KongaPay credits 10130 (C2S)" }),
   A("11510", "LP Receivable – USD", SP, "USD", ["RAIL"]),
   A("11610", "Open Standard Fee Receivable", SP, "USD"),
   A("11620", "Vantage Incentive Receivable", SP, "CNGN"),
@@ -226,6 +231,19 @@ export const CLIENT_MONEY_ACCOUNTS = {
   GHS: ["10440"],
   XOF: ["10440"],
 };
+
+// OTC: where Settyl receives a client's naira (C2, P3 received_into). KONGAPAY, the settlement
+// account, is the default and the only one payouts leave from; the others are swept into it (C2S).
+// KONGAPAY_DIRECT: the client paid KongaPay's own account; Settyl holds a receivable from KongaPay
+// (client money) until KongaPay credits 10130.
+export const OTC_RECEIVING = {
+  KONGAPAY: { account: "10130", label: "KongaPay settlement account" },
+  WEMA: { account: "10140", label: "Wema Bank collection account" },
+  PROVIDUS: { account: "10141", label: "Providus Bank collection account" },
+  KONGAPAY_DIRECT: { account: "11110", label: "KongaPay's own account (in transit to Settyl)" },
+};
+// Settyl's client naira in all its places (HOLDER = CLIENT): what the client-funds control adds up
+export const OTC_CLIENT_NAIRA_ACCOUNTS = Object.values(OTC_RECEIVING).map((r) => r.account);
 
 // Credit-backed trades (Pro guide T5–T7): days a credit trade may stay unfunded before the
 // control flags it. An assumption until the written credit policy is agreed (open decision P4).

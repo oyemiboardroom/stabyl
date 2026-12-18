@@ -1,5 +1,5 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
-import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, CREDIT_TERMS_DAYS, IC, OS_PAYMENT_DAYS, OUSD_WALLETS } from "./domain.js";
+import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, CREDIT_TERMS_DAYS, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode } from "./engine.js";
 import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
 import { buildBcRequest, livePost, simulatePost } from "./bc.js";
@@ -71,7 +71,8 @@ const bookFor = (excludeId) =>
 //   P3 → the trade's P2
 // The API may leave the link out: it is matched by trade_id. Unmatched, the journal fails validation.
 const EV = { C2: "otc.client_deposit", P2: "otc.prefunded_funding", C3: "otc.conversion_executed" };
-const STEP_OF = { [EV.C2]: "C2", [EV.P2]: "P2", [EV.C3]: "C3" };
+const SWEEP = "otc.client_funds_swept";
+const STEP_OF = { [EV.C2]: "C2", [EV.P2]: "P2", [EV.C3]: "C3", "otc.prefunded_client_paid": "P3" };
 const ngn = (v) => Number(v) || 0;
 export const LINKS = {
   [EV.C3]: { targets: [EV.C2, EV.P2], multi: true, relieves: (p) => (p.prefunded ? null : { account: "21010", credit: true, amount: ngn(p.principal_ngn) + ngn(p.fee_ngn) }) },
@@ -81,6 +82,9 @@ export const LINKS = {
   "otc.prefunded_client_paid": { targets: [EV.P2], relieves: (p) => ({ account: "11010", amount: ngn(p.amount_ngn) }) },
   // C2R: a cancelled trade, or the unfilled / excess rest of a deposit, refunded from its C2 lot
   "otc.client_refund": { targets: [EV.C2], multi: true, relieves: (p) => ({ account: "21010", credit: true, amount: ngn(p.amount_ngn) + ngn(p.cancellation_fee_ngn) }) },
+  // C2S: client naira received outside 10130 (C2 / P3 received_into) swept into it, from the lot
+  // of the deposits it sweeps: Settyl's 10140 / 10141 / 11110
+  [SWEEP]: { targets: [EV.C2, "otc.prefunded_client_paid"], multi: true, relieves: (p) => (OTC_RECEIVING[p.from] ? { company: "SETTYL", account: OTC_RECEIVING[p.from].account, amount: ngn(p.amount_ngn) } : null) },
 };
 const isTrue = (v) => v === true || v === "true";
 // What A1 / B1 / C4 take from the C3 they settle (rules.js c3Economics)
@@ -105,7 +109,13 @@ function depositPot(ids, excludeId) {
   return [...set];
 }
 // Open NGN on an account in a lot: debit balance for 13013 / 11010, credit balance for 21010
-const openIn = (book, account, credit = false) => r2((credit ? -1 : 1) * (book("STABYL-PAY", account, "NGN")?.fcy || 0));
+// (Stabyl Payments); a Settyl account (C2S: 10140 / 10141 / 11110) with company SETTYL
+const openIn = (book, account, credit = false, company = "STABYL-PAY") => r2((credit ? -1 : 1) * (book(company, account, "NGN")?.fcy || 0));
+// Where a C2 / P3 put the client's naira (rules.js receivedInto; KONGAPAY when left out or unknown)
+const receivedKey = (j) => {
+  const k = String(j?.payload?.received_into || "KONGAPAY").trim().toUpperCase();
+  return OTC_RECEIVING[k] ? k : "KONGAPAY";
+};
 
 function linkIdsOf(p) {
   const many = Array.isArray(p.funding_journal_ids) ? p.funding_journal_ids : p.funding_journal_ids ? String(p.funding_journal_ids).split(",") : [];
@@ -811,6 +821,36 @@ const CODE_EVENT = { ...Object.fromEntries(Object.entries(STEP_EVENT).map(([ev, 
 // A step counts as entered once it is staged, queued or posted: the next one can be entered while
 // it waits for a checker (a linked step links to a staged journal)
 const ENTERED = new Set(["draft", "queued", "posted", "recorded"]);
+// Charges, fees and recharges a trade's journals put on Stabyl Payments: its 5xxxx cost lines
+// (payout / rail, LP, exchange, off-ramp, conversion spread, gas, IC service, cost of funds,
+// collection fees), Settyl's KongaPay fee included through its recharge. Settyl's own copy of a
+// recharged fee isn't counted again. In NGN: an NGN line at its amount, any other at its USD (LCY)
+// times `rate` (the fill's actual rate, as the FX forward is valued). Positive = a cost.
+const isChargeAccount = (no) => /^5\d{4}$/.test(String(no));
+function chargeLines(journals, rate) {
+  const items = [];
+  for (const j of journals)
+    for (const d of j.documents || [])
+      if (d.company === "STABYL-PAY")
+        for (const l of d.lines || []) {
+          if (!isChargeAccount(l.account_no)) continue;
+          const sign = l.debit > 0 ? 1 : -1;
+          const ngnValue = l.currency === "NGN" ? sign * (Number(l.amount_fcy) || 0) : (l.debit - l.credit) * (rate || 0);
+          items.push({
+            journal_id: j.id,
+            document_no: j.document_no,
+            step: STEP_EVENT[j.event_type] || j.step || null,
+            status: j.status,
+            account_no: l.account_no,
+            account_name: accountByNo(l.account_no)?.name || null,
+            description: l.description || null,
+            currency: l.currency,
+            amount: r2(sign * (Number(l.amount_fcy) || 0)),
+            ngn: r2(ngnValue),
+          });
+        }
+  return { items, total: r2(items.reduce((t, i) => t + i.ngn, 0)) };
+}
 const TRACKER_STATES = ["awaiting_deposit", "awaiting_conversion", "partially_filled", "in_progress", "complete", "refunded"];
 export function tradeTracker(query = {}) {
   const js = S().journals.filter((j) => j.payload?.trade_id && inThisLedger(j) && j.status !== "rejected" && j.product !== "PRO");
@@ -859,6 +899,8 @@ export function tradeTracker(query = {}) {
         const fwdUsd = r2((Array.isArray(cp.forward) ? cp.forward : []).reduce((t, f) => t + (Number(f.usd) || 0), 0));
         const fwdNgn = r2(fwdUsd * ar);
         const expectedSpread = r2(e.spread - fwdNgn);
+        // Charges on this fill: its C3 and the steps entered for it (staged, queued or posted)
+        const charges = chargeLines(ok.filter((j) => j.id === c3.id || (STEP_EVENT[j.event_type] && fillOf(j) === fill)), ar);
         return {
           fill,
           c3: brief(c3),
@@ -874,7 +916,9 @@ export function tradeTracker(query = {}) {
           execution_variance: e.variance, // positive = executed worse than quoted (a cost)
           fx_forward_ngn: fwdNgn, // positive = gain
           fx_forward_usd: fwdUsd,
-          net_margin: r2(expectedSpread - e.variance + fwdNgn),
+          charges_ngn: charges.total, // charges, fees & recharges (positive = a cost)
+          charges: charges.items,
+          gross_pnl: r2(expectedSpread - e.variance + fwdNgn - charges.total),
           path,
           extras,
           // The next step to enter: the first on the path not yet staged or posted (a staged C3
@@ -889,6 +933,9 @@ export function tradeTracker(query = {}) {
       .sort((a, b) => a.fill - b.fill);
     const converted = r2(fills.reduce((t, f) => t + f.ngn, 0));
     const total = (k) => (fills.length ? r2(fills.reduce((t, f) => t + f[k], 0)) : null);
+    // Charges on the trade outside its fills (P2's KongaPay fee, a C2R refund's, …), in NGN at
+    // fill 1's actual rate where a line isn't in naira
+    const tradeCharges = chargeLines(ok.filter((j) => !STEP_EVENT[j.event_type] && j.event_type !== EV.C3), fills[0]?.actual_buy_rate || 0);
     // What the beneficiary gets, in the corridor's destination currency: the lock's destination
     // amount (an older lock: its principal ÷ client rate, rounded down), and what the fills owe so far
     const destination = {
@@ -941,6 +988,16 @@ export function tradeTracker(query = {}) {
       actions.push(...pre);
     }
     if (sources.length) actions.unshift({ kind: c3s.length ? "fill_more" : "next", code: "C3", event_type: EV.C3, label: c3s.length ? "Fill more" : "Convert", fill: c3s.length ? Math.max(...c3s.map(fillOf)) + 1 : null, sources });
+    // Client naira received outside 10130 (C2 / P3 received_into) and not yet swept into it (C2S):
+    // A1 / B1 pay from 10130, so the sweep comes first
+    const received = [...deposits, ...of(P3)].filter((j) => receivedKey(j) !== "KONGAPAY");
+    const unswept = [...new Set(received.map(receivedKey))]
+      .map((k) => {
+        const ids = received.filter((j) => receivedKey(j) === k).map((j) => j.id);
+        return { key: k, account: OTC_RECEIVING[k].account, label: OTC_RECEIVING[k].label, ngn: openIn(lotBookFor(ids), OTC_RECEIVING[k].account, false, "SETTYL"), sources: ids };
+      })
+      .filter((u) => u.ngn > 0.005);
+    for (const u of unswept) actions.push({ kind: `sweep_${u.key.toLowerCase()}`, code: "C2S", event_type: SWEEP, label: u.key === "KONGAPAY_DIRECT" ? "KongaPay credit" : "Sweep", sources: u.sources });
     rows.push({
       trade_id: tradeId,
       client_id: p.client_id || null,
@@ -954,6 +1011,9 @@ export function tradeTracker(query = {}) {
       due,
       fee_locked: !!lock && hasValue(lock.payload.fee_ngn),
       deposited,
+      // Where the deposits landed, and the naira not yet in 10130
+      received_into: [...new Set([...deposits, ...of(P3)].map(receivedKey))],
+      unswept: unswept.map(({ sources, ...u }) => u),
       converted,
       refunded,
       unfilled,
@@ -963,7 +1023,10 @@ export function tradeTracker(query = {}) {
       expected_spread: total("expected_spread"),
       execution_variance: total("execution_variance"),
       fx_forward_ngn: total("fx_forward_ngn"),
-      net_margin: total("net_margin"),
+      // Charges, fees & recharges: the fills' and the trade's own (P2, C2R, …)
+      charges_ngn: fills.length ? r2(total("charges_ngn") + tradeCharges.total) : null,
+      trade_charges: tradeCharges.items,
+      gross_pnl: fills.length ? r2(total("gross_pnl") - tradeCharges.total) : null,
       fills,
       trade_steps: all.filter((j) => !STEP_EVENT[j.event_type] && j.event_type !== EV.C3).map(brief),
       actions,
@@ -1002,11 +1065,13 @@ function resolveFunding(event, excludeId) {
   if (!ids.length) {
     if (p.trade_id) {
       let found = live.filter((j) => spec.targets.includes(j.event_type) && j.payload?.trade_id === p.trade_id);
+      // A sweep takes only the deposits received outside 10130 (and, with from sent, that account)
+      if (event.event_type === SWEEP) found = found.filter((j) => receivedKey(j) !== "KONGAPAY" && (!hasValue(p.from) || receivedKey(j) === String(p.from).trim().toUpperCase()));
       // A trade filled in parts has a C3 per fill: take the fill resolveFill picked
       if (found.length > 1 && found.every((j) => j.event_type === EV.C3)) found = found.filter((j) => fillOf(j) === (Number(p.fill_seq) || 1));
       // Matched only when it's unambiguous: one live C2 / P2 / C3 carries this trade ID
       // A C3 takes all of a trade's deposits (a short deposit and its top-ups)
-      if (found.length > 1 && !(spec.multi && found.every((j) => j.event_type === EV.C2))) {
+      if (found.length > 1 && !(spec.multi && (found.every((j) => j.event_type === EV.C2) || event.event_type === SWEEP))) {
         errors.push(`Trade ${p.trade_id} has ${found.length} live ${label} journals (${found.map((j) => j.id).join(", ")}): send funding_journal_id${spec.multi ? "s" : ""}`);
         return { payload: p, book: bookFor(excludeId), errors, funding: null };
       }
@@ -1114,6 +1179,18 @@ function resolveFunding(event, excludeId) {
     errors.push(`Trade ${p.trade_id || ""} is pre-funded: the desk / LP was funded at P2, so there is no ${event.event_type === "otc.desk_funded" ? "A1" : "B1"}`.replace("  ", " "));
   }
 
+  // A1 / B1 / C4 / C2R pay out of 10130: client naira received elsewhere (C2 received_into) and not
+  // yet swept (C2S) isn't there yet
+  if (["otc.desk_funded", "otc.lp_funded", "otc.margin_remitted", "otc.client_refund"].includes(event.event_type) && !errors.length) {
+    const deps = sources.map((id) => S().journals.find((j) => j.id === id)).filter((j) => j && receivedKey(j) !== "KONGAPAY");
+    if (deps.length) {
+      const book = lotBookFor(sources, excludeId);
+      const unswept = [...new Set(deps.map(receivedKey))].map((k) => [k, openIn(book, OTC_RECEIVING[k].account, false, "SETTYL")]).filter(([, n]) => n > 0.005);
+      if (unswept.length)
+        warnings.push(`${unswept.map(([k, n]) => `NGN ${fmtNum(n)} on ${OTC_RECEIVING[k].account} (${k})`).join(" and ")} not yet swept into 10130 for ${p.trade_id || sources.join(", ")}: stage the sweep (C2S) before this payment leaves 10130`);
+    }
+  }
+
   // A1 / B1 / C4 take their amounts from the C3 they settle: a value sent must match it
   let derived = null;
   const c3 = targets.length === 1 && targets[0].event_type === EV.C3 ? targets[0] : null;
@@ -1164,6 +1241,33 @@ function resolveFunding(event, excludeId) {
       const route = tradeDeposits(p.trade_id, excludeId)?.lock?.payload?.route || lastFill?.payload?.route;
       if (route) p.route = route;
     }
+  }
+
+  // C2S: from and amount_ngn default to where the linked deposits landed and what is still open there
+  if (event.event_type === SWEEP && !errors.length) {
+    const keys = [...new Set(targets.map(receivedKey))];
+    if (keys.includes("KONGAPAY")) errors.push(`${targets.filter((t) => receivedKey(t) === "KONGAPAY").map((t) => t.id).join(", ")} landed in the KongaPay settlement account (10130): nothing to sweep`);
+    else if (!hasValue(p.from)) {
+      if (keys.length > 1) errors.push(`The linked deposits landed in ${keys.join(" and ")}: send from, and sweep each account separately`);
+      else p.from = keys[0];
+    } else {
+      p.from = String(p.from).trim().toUpperCase();
+      const off = targets.filter((t) => receivedKey(t) !== p.from);
+      if (off.length) errors.push(`${off.map((t) => `${t.id} landed in ${receivedKey(t)}`).join("; ")}, not ${p.from}`);
+    }
+    if (!errors.length) {
+      const open = openIn(lotBookFor(sources, excludeId), OTC_RECEIVING[p.from].account, false, "SETTYL");
+      if (!hasValue(p.amount_ngn)) p.amount_ngn = open;
+      if (open <= 0.005) errors.push(`Nothing is open on ${OTC_RECEIVING[p.from].account} for ${sources.join(", ")}: already swept`);
+      else if (open - ngn(p.amount_ngn) > 0.005) warnings.push(`NGN ${fmtNum(r2(open - ngn(p.amount_ngn)))} still to sweep from ${OTC_RECEIVING[p.from].account} for ${sources.join(", ")}`);
+    }
+    // A second sweep from the same deposits posts as C2SB, C2SC…
+    const before = live.filter((j) => j.event_type === SWEEP && (j.funding?.sources || []).some((x) => sources.includes(x)) && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
+    if (before.length) p.sweep_seq = before.length + 1;
+    else delete p.sweep_seq;
+    if (!p.client_id) p.client_id = targets[0].payload?.client_id;
+    if (!p.client_name && targets[0].payload?.client_name) p.client_name = targets[0].payload.client_name;
+    if (!p.corridor && targets[0].payload?.corridor) p.corridor = targets[0].payload.corridor;
   }
 
   if (spec.multi) {
@@ -1255,7 +1359,7 @@ function resolveFunding(event, excludeId) {
   const rel = spec.relieves(p);
   const fmt = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (rel && !errors.length) {
-    const open = openIn(book, rel.account, rel.credit);
+    const open = openIn(book, rel.account, rel.credit, rel.company);
     if (rel.amount - open > 0.005)
       errors.push(
         event.event_type === "otc.prefunded_client_paid"
@@ -1308,11 +1412,20 @@ export function fundingSources(eventType) {
       } else if (pot.length > 1) amt = 0;
       if (Math.abs(amt) > 0.005) open[acct] = { ngn: amt, book_rate: b?.lcy ? Math.abs(b.fcy / b.lcy) : null };
     }
+    // A deposit received outside 10130: what is still to sweep (C2S) from Settyl's receiving account
+    const recv = [EV.C2, "otc.prefunded_client_paid"].includes(t.event_type) ? receivedKey(t) : "KONGAPAY";
+    if (recv !== "KONGAPAY") {
+      const acct = OTC_RECEIVING[recv].account;
+      const n = openIn(lotBookFor([t.id]), acct, false, "SETTYL");
+      if (n > 0.005) open[acct] = { ngn: n, book_rate: null };
+    }
     const prefunded = t.event_type === EV.P2 || (t.event_type === EV.C3 && isTrue(t.payload?.prefunded));
     const linked = live.filter((j) => (j.funding?.links || []).includes(t.id)).map((j) => ({ id: j.id, step: j.step, status: j.status }));
     // Only what this step can still use
     const usable =
-      eventType === "otc.client_refund"
+      eventType === SWEEP
+        ? recv !== "KONGAPAY" && (open[OTC_RECEIVING[recv].account]?.ngn || 0) > 0.005
+        : eventType === "otc.client_refund"
         ? (open["21010"]?.ngn || 0) > 0.005
         : eventType === EV.C3
         ? t.event_type === EV.C2
@@ -1343,6 +1456,7 @@ export function fundingSources(eventType) {
       route: p.route || lock?.route || null,
       corridor: p.corridor || null,
       value_date: t.value_date,
+      received_into: recv,
       amount_ngn: ngn(p.amount_ngn) || ngn(p.principal_ngn) + ngn(p.fee_ngn),
       prefunded,
       sources,
@@ -2047,11 +2161,12 @@ function fcySum(company, accountFilter, lineFilter = () => true) {
 }
 
 export function clientFunds() {
-  const settyl = fcySum("SETTYL", (a) => a === "10130", (l) => l.dims.HOLDER === "CLIENT");
+  // Client naira wherever Settyl holds it: 10130, the Wema / Providus collection accounts, in transit at KongaPay
+  const settyl = fcySum("SETTYL", (a) => OTC_CLIENT_NAIRA_ACCOUNTS.includes(a), (l) => l.dims.HOLDER === "CLIENT");
   const payable = -fcySum("STABYL-PAY", (a) => a === "21010");
   const otc = {
     name: "OTC client naira",
-    test: "Settyl 10130 (HOLDER = CLIENT) vs Stabyl Payments 21010",
+    test: "Settyl client naira (10130, 10140, 10141, 11110; HOLDER = CLIENT) vs Stabyl Payments 21010",
     currency: "NGN",
     held: settyl,
     owed: payable,

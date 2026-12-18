@@ -1,7 +1,7 @@
 // OTC daily controls and reconciliations (OTC guide §13). One function per control; each takes a
 // context from lib.context() and returns result(): { id, status, pass, rows, … }.
 // The outside side of a reconciliation comes from statements keyed in for the same date.
-import { accountByNo, IC } from "../domain.js";
+import { accountByNo, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
 import { c3Economics } from "../rules.js";
 import { addBusinessDays, balance, linesOf, matchItems, missing, monthEnd, monthOf, near, num, openItems, previousMonth, r2, result, row, signed, statementFor } from "./lib.js";
 import { reconcile } from "./recon.js";
@@ -59,16 +59,37 @@ function openPayouts(cx) {
 }
 
 // ── 1. Client funds ──────────────────────────────────────────────────────────────────────────
+// Settyl's client naira in each place it is held (HOLDER = CLIENT): the settlement account 10130,
+// the Wema and Providus collection accounts and naira in transit at KongaPay (C2 received_into)
+export const clientNaira = (cx) => Object.fromEntries(OTC_CLIENT_NAIRA_ACCOUNTS.map((a) => [a, balance(cx, ST, a, (l) => l.dims?.HOLDER === "CLIENT")]));
+// Settyl's own collection banks, each reconciled to its bank statement (statement type BANK)
+export const BANK_ACCOUNTS = { "10140": "WEMA", "10141": "PROVIDUS" };
+
 export function clientFunds(cx, def) {
   const tol = cx.settings.ngn_tolerance;
-  const held = balance(cx, ST, "10130", (l) => l.dims?.HOLDER === "CLIENT");
+  const by = clientNaira(cx);
+  const held = r2(Object.values(by).reduce((s, n) => s + n, 0));
   const owed = -balance(cx, SP, "21010");
   const found = statementFor(cx, "PLATFORM_UNCONVERTED", "PLATFORM");
   const kp = statementFor(cx, "KONGAPAY", "KONGAPAY", "10130");
+  const banks = Object.entries(BANK_ACCOUNTS)
+    // A bank with nothing ever posted and no statement keyed isn't in use yet: no row
+    .filter(([a, src]) => linesOf(cx, ST, (l) => l.account_no === a).length || statementFor(cx, "BANK", src, a).latest)
+    .map(([a, src]) => {
+      const st = statementFor(cx, "BANK", src, a);
+      return recRow(cx, { rec: `BANK:${a}`, label: `Settyl ${a} vs ${accountByNo(a)?.name || src} statement`, account: a, currency: "NGN", ledger: balance(cx, ST, a, () => true, { opening: true }), statement: st.statement ? r2(num(st.statement.balance)) : null, found: st, missingLabel: `${src} ${a}`, tol, external_label: src === "WEMA" ? "Wema" : "Providus", diff: "a client deposit or a sweep to 10130 not posted, or not on the statement" });
+    });
+  // Client naira paid to KongaPay's own account: KongaPay should credit 10130 by the next business day
+  const transit = openItems(linesOf(cx, ST, (l) => l.account_no === OTC_RECEIVING.KONGAPAY_DIRECT.account), { opens: "debit" }).map((i) => ({ ...i, due_by: addBusinessDays(i.value_date, 1) }));
+  const late = transit.filter((i) => i.due_by < cx.asOf);
   const rows = [
     recRow(cx, { rec: "KONGAPAY:10130", label: "Settyl 10130 vs KongaPay settlement account statement", account: "10130", currency: "NGN", ledger: balance(cx, ST, "10130", () => true, { opening: true }), statement: kp.statement ? r2(num(kp.statement.balance)) : null, found: kp, missingLabel: "KongaPay 10130", tol, external_label: "KongaPay", diff: "a deposit, payout or margin transfer not posted, or not on the statement" }),
+    ...banks,
+    ...(transit.length || late.length
+      ? [row({ label: "Client naira in transit at KongaPay (11110)", currency: "NGN", ledger: by[OTC_RECEIVING.KONGAPAY_DIRECT.account], pass: !late.length, explain: late.length ? `${late.length} payment(s) to KongaPay not credited to 10130 by the next business day: chase KongaPay, then post the credit (C2S)` : `${transit.length} payment(s) awaiting KongaPay's credit to 10130 (C2S)`, items: transit })]
+      : []),
     row({
-      label: "Settyl 10130 (HOLDER = CLIENT) vs Stabyl Payments 21010",
+      label: "Settyl client naira (10130 + 10140 + 10141 + 11110, HOLDER = CLIENT) vs Stabyl Payments 21010",
       currency: "NGN",
       ledger: held,
       external: owed,
@@ -78,7 +99,7 @@ export function clientFunds(cx, def) {
     }),
     recRow(cx, { rec: "PLATFORM_UNCONVERTED", label: "21010 vs platform unconverted deposits", currency: "NGN", ledger: owed, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: "platform unconverted deposits", tol, external_label: "Platform", ok: "Equal", diff: "a C2 or C3 posted on one side only" }),
   ];
-  return result(def, cx, rows, { figures: { settyl_10130_client: held, stabyl_21010: owed, platform_unconverted: found.statement ? r2(num(found.statement.balance)) : null } });
+  return result(def, cx, rows, { breakdown: Object.entries(by).map(([account, ngn]) => ({ account, name: accountByNo(account)?.name || account, ngn })), figures: { settyl_client_naira: held, settyl_10130_client: by["10130"], stabyl_21010: owed, platform_unconverted: found.statement ? r2(num(found.statement.balance)) : null } });
 }
 
 // ── 2. Settyl own money ──────────────────────────────────────────────────────────────────────
@@ -269,7 +290,7 @@ export function marginRemittance(cx, def) {
   const dayMargin = r2(day.reduce((s, t) => s + t.margin, 0));
   const dayRemitted = r2(cx.posted.filter((j) => j.event_type === "otc.margin_remitted" && j.value_date === cx.asOf).reduce((s, j) => s + num(j.payload?.amount_ngn), 0));
   // What is left in Settyl's client account above what clients are owed
-  const surplus = r2(balance(cx, ST, "10130", (l) => l.dims?.HOLDER === "CLIENT") + balance(cx, SP, "21010"));
+  const surplus = r2(Object.values(clientNaira(cx)).reduce((s, n) => s + n, 0) + balance(cx, SP, "21010"));
   const rows = [
     row({ label: `C4 remitted vs C3 margin on ${cx.asOf}`, currency: "NGN", ledger: dayRemitted, external: dayMargin, external_label: "C3 margin", pass: near(dayRemitted, dayMargin, tol), explain: near(dayRemitted, dayMargin, tol) ? (day.length ? "Equal" : "No trades executed on this date") : "Remit the day's margin (C4)" }),
     row({ label: "Trades with margin not yet remitted", currency: "NGN", ledger: r2(open.reduce((s, t) => s + t.outstanding, 0)), pass: !open.length, explain: open.length ? `${open.length} trade(s): post C4 for each` : "None of Stabyl's margin left in Settyl", items: open }),

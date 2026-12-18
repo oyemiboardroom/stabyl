@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ChevronDown, ChevronRight, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Plus, RefreshCw, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatDate, formatMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -130,7 +130,8 @@ function TradeCard({ t, expanded, onToggle }) {
           <p className="font-mono text-[13px] tracking-tight">{t.trade_id}</p>
           <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
             {t.client_name || t.client_id || "No client"} · {t.route || "no route"}
-            {t.prefunded ? " · pre-funded" : ""} · {formatDate(t.value_date)}
+            {t.prefunded ? " · pre-funded" : ""}
+            {(t.received_into || []).filter((k) => k !== "KONGAPAY").map((k) => ` · paid to ${k === "KONGAPAY_DIRECT" ? "KongaPay direct" : k === "WEMA" ? "Wema" : "Providus"}`).join("")} · {formatDate(t.value_date)}
           </p>
         </div>
         <FillBar t={t} base={base} />
@@ -163,7 +164,7 @@ function TradeCard({ t, expanded, onToggle }) {
                   <th className="th text-right">Naira converted</th>
                   <th className="th text-right">USD owed</th>
                   <th className="th text-right">Expected spread</th>
-                  <th className="th text-right">Net margin</th>
+                  <th className="th text-right">Gross P&amp;L</th>
                   <th className="th text-left">Steps</th>
                   <th className="th text-left">Next</th>
                 </tr>
@@ -193,7 +194,7 @@ function TradeCard({ t, expanded, onToggle }) {
                     <td className="px-3 py-3 text-right font-mono">{formatMoney(f.usd_owed, "USD")}</td>
                     <td className="px-3 py-3 text-right font-mono">{ngn(f.expected_spread)}</td>
                     <td className="px-3 py-3 text-right">
-                      <Margin m={f} />
+                      <Margin m={f} label={`${t.trade_id} · fill ${f.fill}`} charges={f.charges} />
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex min-w-[150px] flex-wrap gap-1">
@@ -268,11 +269,15 @@ function Figures({ t }) {
     [t.fee_locked ? "Locked (principal + fee)" : "Locked principal", t.due != null ? ngn(t.due) : "No rate lock"],
     [`Destination (${t.destination?.currency || "USD"})`, <Destination d={t.destination} />],
     [t.prefunded ? "Pre-funded" : "Deposited", t.prefunded ? "Yes (P2)" : ngn(t.deposited)],
+    // Client naira received into Wema, Providus or KongaPay's own account and not yet swept into 10130 (C2S)
+    ...(t.unswept?.length
+      ? [["Not yet in 10130", <span title="A1 / B1 pay from the KongaPay settlement account (10130): sweep first (C2S)">{t.unswept.map((u) => <span key={u.key} className="block text-[hsl(32_60%_30%)]">{ngn(u.ngn)} · {u.key === "KONGAPAY_DIRECT" ? "at KongaPay" : u.key === "WEMA" ? "Wema" : "Providus"}</span>)}</span>]]
+      : []),
     ["Converted", `${ngn(t.converted)}${t.filled_pct != null ? ` · ${t.filled_pct}%` : ""}`],
     ["Refunded", ngn(t.refunded)],
     ["Unfilled (open on 21010)", ngn(t.unfilled)],
     ["Expected spread", t.expected_spread != null ? ngn(t.expected_spread) : "—"],
-    ["Net margin", t.net_margin != null ? <Margin m={t} /> : "—"],
+    ["Gross P&L", t.gross_pnl != null ? <Margin m={t} label={t.trade_id} charges={[...t.fills.flatMap((f) => f.charges || []), ...(t.trade_charges || [])]} /> : "—"],
   ];
   return (
     <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4 xl:grid-cols-8">
@@ -301,20 +306,103 @@ function Destination({ d }) {
   );
 }
 
-// Net margin = expected spread − execution variance + FX forward gain (− loss), with the two
-// adjustments shown under it when there are any (server: tradeTracker)
-function Margin({ m }) {
-  const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${ngn(Math.abs(n))}`;
-  const parts = [
-    Math.abs(m.execution_variance) >= 0.005 ? `variance ${signed(-m.execution_variance)}` : null,
-    Math.abs(m.fx_forward_ngn) >= 0.005 ? `FX forward ${signed(m.fx_forward_ngn)}` : null,
-  ].filter(Boolean);
-  const title = `Expected spread ${ngn(m.expected_spread)} − execution variance ${ngn(m.execution_variance)} + FX forward ${ngn(m.fx_forward_ngn)} = ${ngn(m.net_margin)}`;
+const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${ngn(Math.abs(n))}`;
+
+// Gross P&L = expected spread − execution variance + FX forward gain (− loss) − charges, fees &
+// recharges. "See more" opens the computation (server: tradeTracker)
+function Margin({ m, label, charges = [] }) {
+  const [open, setOpen] = useState(false);
   return (
-    <span title={title}>
-      <span className={cn("font-mono", m.net_margin < 0 && "text-destructive")}>{ngn(m.net_margin)}</span>
-      {parts.length > 0 && <span className="block text-[10.5px] text-muted-foreground font-mono">{parts.join(" · ")}</span>}
-    </span>
+    <>
+      <span className={cn("block font-mono", m.gross_pnl < 0 && "text-destructive")}>{ngn(m.gross_pnl)}</span>
+      <button type="button" onClick={() => setOpen(true)} className="text-[10.5px] text-primary hover:underline" aria-label="Show the Gross P&L computation">
+        See more
+      </button>
+      {open && <PnlModal m={m} label={label} charges={charges} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function PnlModal({ m, label, charges, onClose }) {
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const rows = [
+    ["Expected spread", m.expected_spread, "40110 at the lock day's market"],
+    ["Execution variance", -m.execution_variance, "40190: executed vs quoted rate"],
+    ["FX forward gain / (loss)", m.fx_forward_ngn, "79050"],
+    ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines"],
+  ];
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 text-left" role="dialog" aria-modal="true" aria-label="Gross P&L computation">
+      <div className="absolute inset-0 bg-foreground/20 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative max-h-[85vh] w-full max-w-[640px] overflow-y-auto rounded-md border border-border bg-card shadow-lg">
+        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
+          <div>
+            <p className="eyebrow">Gross P&amp;L computation</p>
+            <p className="mt-1 font-mono text-[12.5px]">{label}</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-sm p-1 text-muted-foreground hover:text-foreground">
+            <X className="h-4 w-4" strokeWidth={1.6} />
+          </button>
+        </div>
+        <table className="w-full text-[12.5px]">
+          <tbody>
+            {rows.map(([k, v, note]) => (
+              <tr key={k} className="border-b border-border/60">
+                <td className="px-5 py-2.5">
+                  {k}
+                  <span className="block text-[11px] text-muted-foreground">{note}</span>
+                </td>
+                <td className={cn("px-5 py-2.5 text-right font-mono", v < 0 && "text-destructive")}>{signed(v)}</td>
+              </tr>
+            ))}
+            <tr className="bg-secondary/30 font-medium">
+              <td className="px-5 py-3">Gross P&amp;L</td>
+              <td className={cn("px-5 py-3 text-right font-mono", m.gross_pnl < 0 && "text-destructive")}>{ngn(m.gross_pnl)}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div className="px-5 py-4">
+          <p className="eyebrow mb-2">Charges, fees &amp; recharges</p>
+          {charges.length === 0 ? (
+            <p className="text-[12px] text-muted-foreground">None on this {label?.includes("fill") ? "fill" : "trade"}'s journals yet.</p>
+          ) : (
+            <table className="w-full text-[12px]">
+              <thead className="border-b border-border text-muted-foreground">
+                <tr>
+                  <th className="py-1.5 pr-2 text-left font-normal">Step</th>
+                  <th className="py-1.5 pr-2 text-left font-normal">Account</th>
+                  <th className="py-1.5 pr-2 text-right font-normal">Amount</th>
+                  <th className="py-1.5 text-right font-normal">NGN</th>
+                </tr>
+              </thead>
+              <tbody>
+                {charges.map((c, i) => (
+                  <tr key={`${c.journal_id}-${i}`} className="border-b border-border/60 last:border-0 align-top">
+                    <td className="py-1.5 pr-2">
+                      <Link to="/transactions/$transactionId" params={{ transactionId: c.journal_id }} className="font-mono text-primary hover:underline">
+                        {c.step || c.document_no}
+                      </Link>
+                      {c.status !== "posted" && <span className="block text-[10.5px] text-muted-foreground">{c.status === "draft" ? "staged" : c.status}</span>}
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      <span className="font-mono">{c.account_no}</span> {c.account_name}
+                      {c.description && <span className="block text-[11px] text-muted-foreground">{c.description}</span>}
+                    </td>
+                    <td className="py-1.5 pr-2 text-right font-mono">{formatMoney(c.amount, c.currency)}</td>
+                    <td className="py-1.5 text-right font-mono">{ngn(c.ngn)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <p className="mt-3 text-[11px] text-muted-foreground">Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps.</p>
+        </div>
+      </div>
+    </div>
   );
 }
 

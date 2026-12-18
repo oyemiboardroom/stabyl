@@ -1,0 +1,562 @@
+{
+  "info": {
+    "name": "Stabyl GL – technical user",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Tests the technical user (stabyl-platform) against the Stabyl GL staging API.\n\nSet up: an admin issues the key in the console (Users → stabyl-platform → Issue key). In Postman, create an environment with a variable `apiKey` (type: secret) holding it, and select that environment. Don't save the key in this collection.\n\nRun the folders in order. Folders 1–3 change nothing in Business Central. Folder 4 posts to Business Central on whatever environment `baseUrl` points at: 4a records a rate lock (C1, no G/L entry); 4b posts the client's deposit (C2) for that trade to BC."
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{apiKey}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.collectionVariables.set(\"today\", new Date().toISOString().slice(0, 10));"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://stacc.loyacc.com/api/v1"
+    },
+    {
+      "key": "today",
+      "value": ""
+    },
+    {
+      "key": "tradeId",
+      "value": ""
+    },
+    {
+      "key": "journalId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1 Check the key",
+      "item": [
+        {
+          "name": "Who am I",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json();",
+                  "pm.test(\"technical user\", () => pm.expect(u.role).to.eql(\"technical\"));",
+                  "pm.test(\"may post directly\", () => pm.expect(u.perms).to.include(\"direct\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "The key's user: expect stabyl-platform, role technical, with the direct permission.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "me"
+              ]
+            }
+          }
+        },
+        {
+          "name": "No key is refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/journals?limit=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "journals"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Old shared key is refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "stb_test_6d2f9a1c84e7",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/journals?limit=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "journals"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Can't manage users",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Users are managed by an admin only.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2 Read",
+      "item": [
+        {
+          "name": "Staging queue (first page)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"paged\", () => pm.expect(pm.response.json().data.length).to.be.at.most(10));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/journals?view=summary&limit=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "journals"
+              ],
+              "query": [
+                {
+                  "key": "view",
+                  "value": "summary"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Trade tracker",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/trade-tracker",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trade-tracker"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3 Dry run (nothing staged)",
+      "item": [
+        {
+          "name": "Preview a rate lock (C1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"valid\", () => pm.expect(pm.response.json().errors || []).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Builds the journal without staging it.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-C1-{{$timestamp}}\",\n  \"value_date\": \"{{today}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1101\",\n    \"client_name\": \"Delta Cocoa Exporters\",\n    \"corridor\": \"NGN-USD\",\n    \"destination_amount\": 10000,\n    \"client_sell_rate\": 1448,\n    \"quoted_buy_rate\": 1430,\n    \"principal_ngn\": 14480000,\n    \"fee_ngn\": 7500,\n    \"expected_settlement_date\": \"{{today}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4 Direct posting (writes to BC)",
+      "item": [
+        {
+          "name": "4a Rate lock (C1), direct",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"recorded\", () => pm.expect(r.status).to.eql(\"recorded\"));",
+                  "pm.collectionVariables.set(\"tradeId\", r.payload.trade_id);",
+                  "pm.collectionVariables.set(\"journalId\", r.id);",
+                  "console.log(\"trade\", r.payload.trade_id, r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Starts a new trade. A C1 has no G/L entry, so it comes back 'recorded' and nothing goes to BC. Saves the new trade ID for 4b.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-C1-{{$timestamp}}\",\n  \"value_date\": \"{{today}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1101\",\n    \"client_name\": \"Delta Cocoa Exporters\",\n    \"corridor\": \"NGN-USD\",\n    \"destination_amount\": 10000,\n    \"client_sell_rate\": 1448,\n    \"quoted_buy_rate\": 1430,\n    \"principal_ngn\": 14480000,\n    \"fee_ngn\": 7500,\n    \"expected_settlement_date\": \"{{today}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "4b Client deposit (C2), direct: posts to BC",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.collectionVariables.set(\"journalId\", r.id);",
+                  "pm.test(\"posted to BC\", () => pm.expect(r.status, (r.errors || []).join(\"; \")).to.eql(\"posted\"));",
+                  "pm.test(\"approved by itself\", () => pm.expect(r.approved_by).to.eql(r.submitted_by));",
+                  "console.log(r.id, r.status, r.document_no);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Stages, approves (as the technical user, no second person) and posts the deposit for the trade from 4a: principal + fee. Expect status 'posted' and a BC document_no.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-C2-{{$timestamp}}\",\n  \"value_date\": \"{{today}}\",\n  \"payload\": {\n    \"trade_id\": \"{{tradeId}}\",\n    \"amount_ngn\": 14487500\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Journal just posted",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"posted\", () => pm.expect(pm.response.json().status).to.eql(\"posted\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/journals/{{journalId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "journals",
+                "{{journalId}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5 Step by step (stage, then approve and post)",
+      "item": [
+        {
+          "name": "Stage only",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"journalId\", pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Without direct the event is only staged (a C1 is recorded at once). Use the next two with a journal that comes back as draft.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-C1-STAGED-{{$timestamp}}\",\n  \"value_date\": \"{{today}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1101\",\n    \"client_name\": \"Delta Cocoa Exporters\",\n    \"corridor\": \"NGN-USD\",\n    \"destination_amount\": 10000,\n    \"client_sell_rate\": 1448,\n    \"quoted_buy_rate\": 1430,\n    \"principal_ngn\": 14480000,\n    \"fee_ngn\": 7500,\n    \"expected_settlement_date\": \"{{today}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Approve",
+          "request": {
+            "method": "POST",
+            "description": "The technical user may approve its own journals.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/journals/{{journalId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "journals",
+                "{{journalId}}",
+                "approve"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Post to BC",
+          "request": {
+            "method": "POST",
+            "description": "",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/journals/{{journalId}}/post",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "journals",
+                "{{journalId}}",
+                "post"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Post several (bulk)",
+          "request": {
+            "method": "POST",
+            "description": "",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/journals/bulk",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "journals",
+                "bulk"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"post\",\n  \"ids\": [\n    \"{{journalId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

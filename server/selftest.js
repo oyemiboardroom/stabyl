@@ -1182,7 +1182,7 @@ check("client funds: 10130 = 21010 = platform after C4; fails by the margin befo
   const before = ledgerState(posted([tradeB.deposit, tradeB.c3, tradeB.b1]));
   const r1 = runCtl(before, "otc.client_funds");
   const lbl = (r, l) => r.rows.find((x) => x.label.startsWith(l));
-  assert.equal(lbl(r1, "Settyl 10130 (HOLDER").difference, 108450.75, "margin still in Settyl's client account");
+  assert.equal(lbl(r1, "Settyl client naira").difference, 108450.75, "margin still in Settyl's client account");
   assert.equal(lbl(r1, "21010 vs platform").pass, false, "no platform statement keyed");
   const after = ledgerState(posted([tradeB.deposit, tradeB.c3, tradeB.b1, tradeB.b2, tradeB.c4]));
   key(after, { type: "PLATFORM_UNCONVERTED", balance: 0 });
@@ -1192,6 +1192,65 @@ check("client funds: 10130 = 21010 = platform after C4; fails by the margin befo
   key(after, { type: "PLATFORM_UNCONVERTED", balance: 500 });
   assert.equal(lbl(runCtl(after, "otc.client_funds"), "21010 vs platform").recon.unexplained, -500, "a later statement for the same date replaces the first");
   assert.equal(after.statements.filter((x) => x.type === "PLATFORM_UNCONVERTED").length, 1);
+});
+
+check("C2 and P3 post Settyl's debit to where the naira landed (received_into); 10130 when left out", () => {
+  const into = (received_into) => line(build("otc.client_deposit", { amount_ngn: 1000, corridor: "NGN-USD", received_into }).documents[0], { KONGAPAY: "10130", WEMA: "10140", PROVIDUS: "10141", KONGAPAY_DIRECT: "11110" }[received_into || "KONGAPAY"]);
+  for (const k of [undefined, "KONGAPAY", "WEMA", "PROVIDUS", "KONGAPAY_DIRECT"]) {
+    const l = into(k);
+    assert.equal(l?.debit, 1000, String(k));
+    assert.equal(l.dims.HOLDER, "CLIENT");
+  }
+  const bad = build("otc.client_deposit", { amount_ngn: 1000, received_into: "GTBANK" });
+  assert.ok(bad.errors.some((e) => /received_into must be/.test(e)), JSON.stringify(bad.errors));
+  // Stabyl Payments' side doesn't change: the client's liability arises on receipt
+  assert.equal(line(build("otc.client_deposit", { amount_ngn: 10005000, received_into: "KONGAPAY_DIRECT" }).documents[1], "21010").credit, 6972.13);
+  const p3 = build("otc.prefunded_client_paid", { amount_ngn: 1000, received_into: "PROVIDUS", trade_id: T });
+  assert.equal(line(p3.documents[0], "10141")?.debit, 1000);
+});
+
+check("C2S sweeps client naira into 10130: Settyl only, HOLDER = CLIENT, nothing left on the receiving account", () => {
+  const js = chain([
+    ["otc.client_deposit", { trade_id: T, amount_ngn: 10005000, received_into: "KONGAPAY_DIRECT", corridor: "NGN-USD" }],
+    ["otc.client_funds_swept", { trade_id: T, from: "KONGAPAY_DIRECT", amount_ngn: 10005000, corridor: "NGN-USD" }],
+  ]);
+  assert.deepEqual(netOf(js, "SETTYL", "11110"), [0, 0]);
+  assert.deepEqual(netOf(js, "SETTYL", "10130"), [10005000, 10005000]);
+  const sweep = js[1];
+  assert.equal(sweep.documents.length, 1);
+  assert.equal(sweep.documents[0].company, "SETTYL");
+  assert.ok(sweep.documents[0].lines.every((l) => l.dims.HOLDER === "CLIENT"));
+  assert.equal(sweep.documentNo, `STB-${STAMP}-1C2S`);
+  assert.equal(build("otc.client_funds_swept", { trade_id: T, from: "WEMA", amount_ngn: 1, sweep_seq: 2 }).documentNo, `STB-${STAMP}-1C2SB`);
+  assert.ok(build("otc.client_funds_swept", { from: "KONGAPAY", amount_ngn: 1 }).errors.some((e) => /needs no sweep/.test(e)));
+  assert.ok(build("otc.client_funds_swept", { from: "WEMA", amount_ngn: 0 }).errors.some((e) => /more than 0/.test(e)));
+});
+
+check("client funds: client naira counts in 10130, Wema, Providus and at KongaPay; banks reconcile; KongaPay credits by T+1", () => {
+  const wema = ["otc.client_deposit", { ...tradeB.deposit[1], received_into: "WEMA" }, "2026-12-07"];
+  const sweep = ["otc.client_funds_swept", { trade_id: T, from: "WEMA", amount_ngn: 10005000, corridor: "NGN-USD" }, "2026-12-07"];
+  const lbl = (r, l) => r.rows.find((x) => x.label.startsWith(l));
+  // Received into Wema, not yet swept: still client naira, so 21010 is covered
+  const s1 = ledgerState(posted([wema]));
+  const r1 = runCtl(s1, "otc.client_funds");
+  assert.equal(lbl(r1, "Settyl client naira").pass, true, JSON.stringify(r1.rows));
+  assert.equal(lbl(r1, "Settyl 10140").pass, false, "no Wema statement keyed");
+  // The full trade through the sweep: passes with every statement keyed
+  const s2 = ledgerState(posted([wema, sweep, tradeB.c3, tradeB.b1, tradeB.b2, tradeB.c4]));
+  key(s2, { type: "PLATFORM_UNCONVERTED", balance: 0 });
+  key(s2, { type: "KONGAPAY", account: "10130", balance: 0 });
+  key(s2, { type: "BANK", account: "10140", balance: 0 });
+  assert.equal(s2.statements[0].source, "WEMA", "BANK takes its source from the account");
+  const r2 = runCtl(s2, "otc.client_funds");
+  assert.equal(r2.status, "pass", JSON.stringify(r2.rows));
+  assert.throws(() => key(s2, { type: "BANK", account: "10130", balance: 0 }), /10140 \(Wema\) or 10141/);
+  // Paid to KongaPay's own account on the 3rd, not credited by the 9th: the in-transit row fails
+  const kp = ["otc.client_deposit", { ...tradeB.deposit[1], received_into: "KONGAPAY_DIRECT" }, "2026-12-03"];
+  const r3 = runCtl(ledgerState(posted([kp])), "otc.client_funds");
+  const transit = lbl(r3, "Client naira in transit at KongaPay");
+  assert.equal(transit.pass, false);
+  assert.equal(transit.ledger, 10005000);
+  assert.equal(lbl(r3, "Settyl client naira").pass, true);
 });
 
 check("margin remittance: C3 margin outstanding until C4, then cleared", () => {

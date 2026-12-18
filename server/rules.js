@@ -3,7 +3,7 @@
 // Amounts are in the transaction currency; the engine translates to each
 // company's LCY (BC daily rate unless the line carries a deal rate in `fx`).
 
-import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, WALLET_BY_ASSET } from "./domain.js";
+import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, OTC_RECEIVING, WALLET_BY_ASSET } from "./domain.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
@@ -187,6 +187,14 @@ const payoutDebit = (p, usd, description) =>
   Array.isArray(p.payout_split) && p.payout_split.length
     ? p.payout_split.map((s) => L("21020", "D", "USD", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, p.payout_split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
     : [L("21020", "D", "USD", usd, {}, description)];
+
+// Where Settyl received a client's naira (C2, P3): received_into, KONGAPAY (10130) when left out
+export const RECEIVED_INTO = Object.keys(OTC_RECEIVING);
+export function receivedInto(p) {
+  const k = p?.received_into === undefined || p?.received_into === null || p?.received_into === "" ? "KONGAPAY" : String(p.received_into).trim().toUpperCase();
+  if (!OTC_RECEIVING[k]) throw new Error(`received_into must be ${RECEIVED_INTO.join(", ")}, not ${p.received_into}`);
+  return { key: k, ...OTC_RECEIVING[k] };
+}
 
 // OTC exceptions (guide §10)
 const REFUND_REASONS = { CANCELLED: "Client cancelled before execution", UNFILLED: "Unfilled rest of a partial fill", EXCESS: "Deposit above the trade" };
@@ -419,23 +427,25 @@ export const RULES = [
     step: "C2",
     product: "OTC",
     title: "Client naira received in Settyl",
-    description: "Client pays NGN into Settyl's KongaPay settlement account. Settyl holds it as client money; Stabyl Payments (principal) records the customer funds payable. Posted as one MEM intercompany journal.",
+    description: "Client pays NGN to Settyl. Settyl holds it as client money; Stabyl Payments (principal) records the customer funds payable. Posted as one MEM intercompany journal. received_into says where the naira landed: KONGAPAY (the settlement account, 10130; the default), WEMA (10140) or PROVIDUS (10141), Settyl's own collection accounts, or KONGAPAY_DIRECT (11110: the client paid KongaPay's own account and KongaPay credits Settyl later). The client's liability (21010) arises on receipt wherever it landed; naira outside 10130 is swept into it (C2S) before it funds the desk or LP.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: ["amount_ngn"],
-    sample: { trade_id: "", client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", amount_ngn: 10005000, corridor: "NGN-USD" },
+    sample: { trade_id: "", client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", amount_ngn: 10005000, corridor: "NGN-USD", received_into: "KONGAPAY" },
     build(p) {
       const amt = num(p.amount_ngn);
+      const into = receivedInto(p);
       const seq = Number(p.deposit_seq) || 1;
       const letter = String.fromCharCode(64 + seq);
-      const desc = `Client deposit ${p.client_id || ""}${seq > 1 ? ` (top-up ${letter})` : ""}`.trim();
+      const desc = `Client deposit ${p.client_id || ""}${seq > 1 ? ` (top-up ${letter})` : ""}${into.key === "KONGAPAY_DIRECT" ? " – paid to KongaPay, in transit" : ""}`.trim();
+      const memo = [...(seq > 1 ? [["Deposit on this trade", `${seq} (${letter})`, ""]] : []), ...(into.key !== "KONGAPAY" ? [["Received into", `${into.label} (${into.account})`, ""], ["Sweep to 10130 (C2S)", "Before A1 / B1", ""]] : [])];
       return {
-        ...(seq > 1 ? { memo: { title: `Top-up deposit ${letter} for trade ${p.trade_id || ""}`.trim(), rows: [["Deposit on this trade", `${seq} (${letter})`, ""]] } } : {}),
+        ...(memo.length ? { memo: { title: seq > 1 ? `Top-up deposit ${letter} for trade ${p.trade_id || ""}`.trim() : "Client deposit", rows: memo } } : {}),
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
         documents: [
           {
             company: "SETTYL",
             lines: [
-              L("10130", "D", "NGN", amt, { HOLDER: "CLIENT" }, desc),
+              L(into.account, "D", "NGN", amt, { HOLDER: "CLIENT" }, desc),
               L(IC.DUE_TO["STABYL-PAY"], "C", "NGN", amt, {}, "IC – Stabyl Payments", { ic_partner: "STABYL-PAY" }),
             ],
           },
@@ -448,6 +458,39 @@ export const RULES = [
           },
         ],
         headline: { amount: amt, currency: "NGN", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "otc.client_funds_swept",
+    // Document No. stage: STB-<trade stamp>-1C2S; a second sweep on the trade (sweep_seq, set by the
+    // server) is C2SB, C2SC…
+    tradeStep: (p) => `C2S${seqLetter(p.sweep_seq)}`,
+    step: "C2S",
+    product: "OTC",
+    title: "Client naira swept into the KongaPay settlement account",
+    description: "Client naira received outside the settlement account (C2 or P3 with received_into WEMA, PROVIDUS or KONGAPAY_DIRECT) reaches 10130: Settyl moves it from its Wema (10140) or Providus (10141) collection account, or KongaPay credits what the client paid into KongaPay's own account (11110, in transit). Settyl only, client money both sides (HOLDER = CLIENT): Dr 10130 / Cr the receiving account. KongaPay credits Settyl the gross amount the client paid it, so there is no fee line. Links to the C2 or P3 it sweeps (matched by trade_id when left out); from and amount_ngn default to what is still open there, and a sweep larger than that is refused. Desk and LP legs (A1, B1) pay from 10130, so a deposit is swept before they are entered.",
+    entities: ["SETTYL"],
+    // from and amount_ngn: the server fills both from the linked deposits when left out
+    required: ["from", "amount_ngn"],
+    sample: { trade_id: "", from: "WEMA", amount_ngn: 10005000, reference: "", corridor: "NGN-USD" },
+    build(p) {
+      const amt = num(p.amount_ngn);
+      if (!(amt > 0)) throw new Error("amount_ngn must be more than 0");
+      const from = receivedInto({ received_into: p.from });
+      if (from.key === "KONGAPAY") throw new Error("from must be WEMA, PROVIDUS or KONGAPAY_DIRECT: naira already in the KongaPay settlement account (10130) needs no sweep");
+      const what = from.key === "KONGAPAY_DIRECT" ? "KongaPay credits client naira paid to its account" : `Client naira swept from ${from.key === "WEMA" ? "Wema" : "Providus"}`;
+      const desc = `${what}${p.trade_id ? ` – ${p.trade_id}` : ""}${p.reference ? ` (${p.reference})` : ""}`;
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [L("10130", "D", "NGN", amt, { HOLDER: "CLIENT" }, desc), L(from.account, "C", "NGN", amt, { HOLDER: "CLIENT" }, desc)],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: from.key === "KONGAPAY_DIRECT" ? "KongaPay" : p.client_name || p.client_id || from.label },
+        memo: { title: "Client naira sweep", rows: [["From", `${from.label} (${from.account})`, ""], ["To", "KongaPay settlement account (10130)", ""], ["Amount", amt, "NGN"]] },
       };
     },
   },
@@ -1157,10 +1200,10 @@ export const RULES = [
     step: "P3",
     product: "OTC",
     title: "Pre-funded: client's naira arrives",
-    description: "The client pays for a trade already executed. It lands in Settyl's settlement account as client money: Settyl Dr 10130 (HOLDER = CLIENT) / Cr 13012; Stabyl Payments Dr 13013 / Cr 11010. Both Stabyl Payments lines clear at their book rates; the difference is the genuine FX on the pre-funded exposure (79010). P4 then moves the naira to own funds.",
+    description: "The client pays for a trade already executed. It lands with Settyl as client money: Settyl Dr 10130 (HOLDER = CLIENT; or 10140 / 10141 / 11110 by received_into, as on C2, then swept by C2S) / Cr 13012; Stabyl Payments Dr 13013 / Cr 11010. Both Stabyl Payments lines clear at their book rates; the difference is the genuine FX on the pre-funded exposure (79010). P4 then moves the naira to own funds.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: ["amount_ngn"],
-    sample: { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", amount_ngn: 10005000, corridor: "NGN-USD", trade_id: "TRD-20261210-0063", funding_journal_id: "" },
+    sample: { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", amount_ngn: 10005000, corridor: "NGN-USD", trade_id: "TRD-20261210-0063", funding_journal_id: "", received_into: "KONGAPAY" },
     build(p, ctx) {
       const amt = num(p.amount_ngn);
       const ic = relieve(ctx, IC.DUE_FROM.SETTYL, "D", amt, null, {}, "IC – Settyl", { ic_partner: "SETTYL" });
@@ -1176,7 +1219,7 @@ export const RULES = [
           {
             company: "SETTYL",
             lines: [
-              L("10130", "D", "NGN", amt, { HOLDER: "CLIENT" }, `Client naira for pre-funded trade ${p.trade_id || ""}${seqLetter(p.payment_seq) ? ` (top-up ${seqLetter(p.payment_seq)})` : ""}`.trim()),
+              L(receivedInto(p).account, "D", "NGN", amt, { HOLDER: "CLIENT" }, `Client naira for pre-funded trade ${p.trade_id || ""}${seqLetter(p.payment_seq) ? ` (top-up ${seqLetter(p.payment_seq)})` : ""}`.trim()),
               L(IC.DUE_TO[SP], "C", "NGN", amt, {}, "IC – Stabyl Payments", { ic_partner: SP }),
             ],
           },

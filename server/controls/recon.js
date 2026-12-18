@@ -17,7 +17,7 @@ export const CATEGORIES = {
   UNDER_INVESTIGATION: { side: null, label: "Under investigation" },
 };
 // The reconciliations items can belong to
-export const REC_KEY = /^(PLATFORM_UNCONVERTED|DESK_LEDGER|BRIDGE_BALANCE|PENDING_PAYOUTS:(BRIDGE|IFX|MERCURY|LP\d{2})|LP_STATEMENT:LP\d{2}|WALLET:103(21|22|23|40)|KONGAPAY:1013[01]|FACILITY:(principal|interest))$/;
+export const REC_KEY = /^(PLATFORM_UNCONVERTED|DESK_LEDGER|BRIDGE_BALANCE|PENDING_PAYOUTS:(BRIDGE|IFX|MERCURY|LP\d{2})|LP_STATEMENT:LP\d{2}|WALLET:103(21|22|23|40)|KONGAPAY:1013[01]|BANK:1014[01]|FACILITY:(principal|interest))$/;
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
@@ -68,7 +68,7 @@ export function reconcile(cx, rec, { ledger, statement, tol = 0.01 }) {
 
 export function addItem(state, body, actor) {
   const b = body || {};
-  if (!REC_KEY.test(b.rec || "")) throw fail(400, "rec must name a reconciliation, e.g. BRIDGE_BALANCE, PENDING_PAYOUTS:IFX, LP_STATEMENT:LP01, WALLET:10321, KONGAPAY:10130, FACILITY:principal");
+  if (!REC_KEY.test(b.rec || "")) throw fail(400, "rec must name a reconciliation, e.g. BRIDGE_BALANCE, PENDING_PAYOUTS:IFX, LP_STATEMENT:LP01, WALLET:10321, KONGAPAY:10130, BANK:10140, FACILITY:principal");
   const cat = CATEGORIES[b.category];
   if (!cat) throw fail(400, `category must be one of ${Object.keys(CATEGORIES).join(", ")}`);
   const side = cat.side || b.side;

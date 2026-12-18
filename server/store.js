@@ -69,6 +69,31 @@ async function sb(cfg, query, init = {}) {
   return text ? JSON.parse(text) : null;
 }
 
+// A long-running server (not Vercel) is the only writer of its Supabase row (STABYL_STATE_ID), so
+// it serves from memory and writes behind: no request waits on Supabase. It still looks for an
+// outside write (npm run users -- reset) in the background, at most once a minute.
+export const LONG_RUNNING = !ON_VERCEL;
+const RECHECK_MS = 60 * 1000;
+let checkedAt = 0;
+let checking = null;
+export function recheckInBackground() {
+  const cfg = supabase();
+  if (!cfg || !state || dirty || checking || Date.now() - checkedAt < RECHECK_MS) return;
+  checkedAt = Date.now();
+  const id = `id=eq.${encodeURIComponent(cfg.id)}`;
+  checking = (async () => {
+    const [head] = await sb(cfg, `${id}&select=rev`);
+    if (!head || head.rev === rev || dirty) return;
+    const [row] = await sb(cfg, `${id}&select=data,rev`);
+    if (!row || dirty) return; // changed here meanwhile: this server's write wins, as before
+    state = row.data;
+    rev = row.rev;
+    console.log(`State store: reloaded row "${cfg.id}" (written by another process)`);
+  })()
+    .catch((e) => console.error(`State store: background check failed: ${e.message}`))
+    .finally(() => (checking = null));
+}
+
 // Load the state (null when there is none yet). fresh: re-read the Supabase row if another
 // instance has written since, unless this one holds changes it has not written yet.
 export async function load({ fresh = false } = {}) {
@@ -120,9 +145,16 @@ export function save() {
   schedule();
 }
 
-function schedule() {
+function schedule(ms = 150) {
   clearTimeout(timer);
-  timer = setTimeout(() => flush().catch((e) => console.error(e)), 150);
+  timer = setTimeout(
+    () =>
+      flush().catch((e) => {
+        console.error(e);
+        if (LONG_RUNNING) schedule(5000); // nobody else will write it: try again
+      }),
+    ms
+  );
 }
 
 // Write pending changes now. The API awaits this before it answers each request.

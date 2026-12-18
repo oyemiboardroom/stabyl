@@ -180,6 +180,15 @@ export default function Statements() {
                   <option value="10131">10131 manual settlement</option>
                 </select>
               </Field>
+            ) : form.type === "BANK" ? (
+              // Settyl's NGN collection banks: the source (WEMA, PROVIDUS) follows the account (server: controls/otc.js BANK_ACCOUNTS)
+              <Field label="Bank account">
+                <select value={form.account} onChange={set("account")} className="field w-full">
+                  <option value="">Choose…</option>
+                  <option value="10140">10140 Wema 0127645623</option>
+                  <option value="10141">10141 Providus 5400721735</option>
+                </select>
+              </Field>
             ) : (
               spec &&
               // Ask for the source unless the type has one fixed source (a pattern like LP01…LP99 is not fixed)

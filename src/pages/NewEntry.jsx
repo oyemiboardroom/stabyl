@@ -30,7 +30,13 @@ const ENUMS = {
   lp_code: ["LP01", "LP02", "LP03"],
   reason: ["CANCELLED", "UNFILLED", "EXCESS"],
   payee: ["BENEFICIARY", "CLIENT"],
+  // C2 / P3: where Settyl received the naira (server: domain.js OTC_RECEIVING); empty is KONGAPAY
+  received_into: ["KONGAPAY", "WEMA", "PROVIDUS", "KONGAPAY_DIRECT"],
+  // C2S: the receiving account swept into 10130
+  from: ["WEMA", "PROVIDUS", "KONGAPAY_DIRECT"],
 };
+// Settyl's account for each received_into, where a C2S finds the naira still to sweep
+const RECEIVING_ACCOUNT = { KONGAPAY: "10130", WEMA: "10140", PROVIDUS: "10141", KONGAPAY_DIRECT: "11110" };
 // Today's date in the user's time zone (toISOString would give UTC's date)
 const today = () => {
   const d = new Date();
@@ -45,6 +51,7 @@ const LINKED = {
   "otc.margin_remitted": { label: "C3", amountLabel: "margin", hint: "the conversion whose margin is remitted", fromC3: ["amount_ngn", "corridor"], formula: "amount = the C3's margin (principal + fee − NGN paid)" },
   "otc.prefunded_client_paid": { label: "P2", hint: "the pre-funding this client payment settles" },
   "otc.client_refund": { label: "C2", hint: "the client deposit whose open naira is refunded" },
+  "otc.client_funds_swept": { multi: true, label: "C2 / P3", hint: "the deposit(s) received into Wema, Providus or KongaPay's own account that this sweep moves into 10130", openAcct: (s) => RECEIVING_ACCOUNT[s.received_into] },
 };
 const LINK_FIELDS = ["funding_journal_id", "funding_journal_ids"];
 const linkedIds = (p) => [...(Array.isArray(p?.funding_journal_ids) ? p.funding_journal_ids : []), ...(p?.funding_journal_id ? [p.funding_journal_id] : [])];
@@ -290,6 +297,11 @@ function NewEntryForm({ search }) {
       else patch.prefunded = undefined;
     }
     if (code === "otc.prefunded_client_paid" && rows[0]) patch.amount_ngn = rows[0].open["11010"]?.ngn ?? payload.amount_ngn;
+    // C2S sweeps what's still open on the receiving account of the picked deposits
+    if (code === "otc.client_funds_swept" && rows[0]) {
+      patch.from = rows[0].received_into;
+      patch.amount_ngn = Math.round(rows.reduce((t, r) => t + (r.open[RECEIVING_ACCOUNT[r.received_into]]?.ngn || 0), 0) * 100) / 100;
+    }
     // C2R refunds what's still open on 21010, less any cancellation fee kept
     if (code === "otc.client_refund" && rows[0]) patch.amount_ngn = Math.max(0, Math.round(((rows[0].open["21010"]?.ngn ?? 0) - (Number(payload.cancellation_fee_ngn) || 0)) * 100) / 100);
     setFields(patch);
@@ -759,7 +771,7 @@ function NewEntryForm({ search }) {
 function FundingPicker({ link, sources, picked, onPick, payload }) {
   const openAcct = link.label === "C2 / P2" || link.label === "C2" ? "21010" : link.label === "P2" ? "11010" : "13013";
   const describe = (s) => {
-    const open = s.open[openAcct];
+    const open = s.open[link.openAcct ? link.openAcct(s) : openAcct];
     // A C3 is one fill: its own Document No., route and what this step takes from it (the
     // trade's 13013 is shared by all its fills, so it isn't shown per fill)
     if (s.step === "C3")
@@ -781,7 +793,7 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
       s.trade_id || s.document_no,
       s.client_name || s.client_id,
       s.value_date,
-      s.step === "P2" && link.multi ? "pre-funded" : open ? `open ${openAcct} ${formatMoney(open.ngn, "NGN")}${open.book_rate ? ` @ ${open.book_rate.toFixed(2)}` : ""}` : null,
+      s.step === "P2" && link.multi ? "pre-funded" : open ? `open ${link.openAcct ? link.openAcct(s) : openAcct} ${formatMoney(open.ngn, "NGN")}${open.book_rate ? ` @ ${open.book_rate.toFixed(2)}` : ""}` : null,
       s.status === "posted" ? null : s.status,
     ]
       .filter(Boolean)

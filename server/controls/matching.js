@@ -9,6 +9,8 @@ export const MATCHED_ACCOUNTS = [
   { company: "STABYL-PAY", account: "10330", currency: "USD", name: "Bridge balance", source: "BRIDGE", statement: { type: "BRIDGE_BALANCE" }, rec: "BRIDGE_BALANCE" },
   { company: "SETTYL", account: "10130", currency: "NGN", name: "KongaPay settlement a/c", source: "KONGAPAY", statement: { type: "KONGAPAY", account: "10130" }, rec: "KONGAPAY:10130" },
   { company: "SETTYL", account: "10131", currency: "NGN", name: "KongaPay manual settlement a/c", source: "KONGAPAY", statement: { type: "KONGAPAY", account: "10131" }, rec: "KONGAPAY:10131" },
+  { company: "SETTYL", account: "10140", currency: "NGN", name: "Wema Bank – NGN collection", source: "WEMA", statement: { type: "BANK", account: "10140" }, rec: "BANK:10140" },
+  { company: "SETTYL", account: "10141", currency: "NGN", name: "Providus Bank – NGN collection", source: "PROVIDUS", statement: { type: "BANK", account: "10141" }, rec: "BANK:10141" },
   { company: "STABYL-PAY", account: "10321", currency: "USDT", name: "DFNS wallets – USDT", source: null, statement: { type: "WALLET", account: "10321" }, rec: "WALLET:10321" },
   { company: "STABYL-PAY", account: "10322", currency: "USDC", name: "DFNS wallets – USDC", source: null, statement: { type: "WALLET", account: "10322" }, rec: "WALLET:10322" },
   { company: "STABYL-PAY", account: "10323", currency: "OUSD", name: "DFNS wallets – OUSD", source: null, statement: { type: "WALLET", account: "10323" }, rec: "WALLET:10323" },

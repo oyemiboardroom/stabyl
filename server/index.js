@@ -391,7 +391,10 @@ export default async function handler(req, res) {
   if (url.pathname.startsWith("/api/")) {
     try {
       await ready();
-      await store.load({ fresh: true });
+      // Vercel: another instance may have written, so check first. Locally this server is the
+      // only writer: serve from memory and check for outside writes in the background.
+      if (store.LONG_RUNNING) store.recheckInBackground();
+      else await store.load({ fresh: true });
       // The hourly rate sync and interest run go on after the response (they call OXR, the CBN
       // and Business Central), so the request that happens to trigger them doesn't wait
       backgroundJobs();
@@ -419,10 +422,12 @@ export default async function handler(req, res) {
       const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readBody(req) : undefined;
       const actor = who?.user.id || "anonymous";
       const result = await match.handler({ params, query: Object.fromEntries(url.searchParams), body, actor, user: who?.user || null, via: who?.via || null, req, res });
-      await store.flush();
+      // Vercel may freeze the function once it answers, so write first; a long-running server
+      // writes behind (store.save schedules it), so the answer doesn't wait on the upload
+      if (!store.LONG_RUNNING) await store.flush();
       return send(res, res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, result);
     } catch (e) {
-      await store.flush().catch((err) => console.error(err));
+      if (!store.LONG_RUNNING) await store.flush().catch((err) => console.error(err));
       const status = e.status || 500;
       if (status === 500) console.error(e);
       return send(res, status, { error: { code: status === 500 ? "internal" : "request_error", message: e.message, ...(e.extra || {}) } });
@@ -442,4 +447,16 @@ export default async function handler(req, res) {
 }
 
 // On Vercel, api/index.js exports the handler as a serverless function instead.
-if (!process.env.VERCEL) http.createServer(handler).listen(PORT, () => console.log(`Stabyl GL staging API on http://localhost:${PORT}`));
+if (!process.env.VERCEL) {
+  http.createServer(handler).listen(PORT, () => console.log(`Stabyl GL staging API on http://localhost:${PORT}`));
+  // Writes go behind the answers: finish the pending one before stopping
+  for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK"])
+    process.once(sig, () => {
+      console.log("Writing pending changes before stopping…");
+      store
+        .flush()
+        .catch((e) => console.error(e))
+        .finally(() => process.exit(0));
+      setTimeout(() => process.exit(1), 30000).unref();
+    });
+}
