@@ -194,15 +194,8 @@ route("GET", "/api/v1/journals/:id/bc-request", ({ params }) => svc.bcRequestFor
 route("GET", "/api/v1/journals/:id/funding", ({ params }) => svc.journalFunding(params.id));
 route("POST", "/api/v1/journals/:id/approve", ({ params, actor, user }) => svc.approve(params.id, actor, { self: auth.can(user, "direct") }));
 route("POST", "/api/v1/journals/:id/reject", ({ params, actor, body }) => svc.reject(params.id, actor, body?.reason));
-// A posted pre-funding (P2) enrols its trade in the daily facility interest: the first P6 posts now
-async function postAndEnrol(id, actor) {
-  const j = await svc.post(id, actor);
-  if (j?.event_type === "otc.prefunded_funding" && j.status === "posted" && j.payload?.trade_id) {
-    const interest = await svc.accrueFacilityInterest({ tradeId: j.payload.trade_id }).catch((e) => ({ problems: [e.message] }));
-    return { ...j, interest_schedule: interest };
-  }
-  return j;
-}
+// Posting a pre-funding (P2) enrols its trade in the daily facility interest (svc.post)
+const postAndEnrol = (id, actor) => svc.post(id, actor);
 route("POST", "/api/v1/journals/:id/post", ({ params, actor }) => postAndEnrol(params.id, actor));
 // Run the daily facility interest (P6) now for the trades enrolled; with trade_id, enrol that
 // pre-funded trade (its P2 posted) and accrue it from its P2 day

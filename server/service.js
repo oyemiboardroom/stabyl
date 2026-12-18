@@ -1838,8 +1838,18 @@ export function postSimulated(id, actor) {
   return recordPost(j, actor, request, simulatePost(j, state), started, "simulated");
 }
 
-/** Post to Business Central: a real environment when BC_MODE=live, otherwise the simulator. */
+/** Post to Business Central: a real environment when BC_MODE=live, otherwise the simulator.
+ *  A posted pre-funding (P2) enrols its trade in the daily facility interest and posts the first
+ *  P6 at once, whichever way it was posted (one journal, bulk, or a direct event). */
 export async function post(id, actor) {
+  const j = await sendToBc(id, actor);
+  if (j?.event_type === EV.P2 && j.status === "posted" && j.payload?.trade_id) {
+    const interest = await accrueFacilityInterest({ tradeId: j.payload.trade_id }).catch((e) => ({ problems: [e.message] }));
+    return { ...j, interest_schedule: interest };
+  }
+  return j;
+}
+async function sendToBc(id, actor) {
   if (!isLive()) return postSimulated(id, actor);
   const state = S();
   const j = findPostable(id);
