@@ -851,6 +851,33 @@ function chargeLines(journals, rate) {
         }
   return { items, total: r2(items.reduce((t, i) => t + i.ngn, 0)) };
 }
+// The cost-of-funds recharge a pre-funded trade carries: P7 recharges the month's facility interest
+// to Stabyl Payments (50160) with the console's markup, split by route and corridor rather than by
+// trade, so the trade's share is its own P6 accruals (Settyl 70110) plus that markup. One line per
+// accrual, in NGN.
+function costOfFundsLines(journals) {
+  const pct = Number(otcCharges().costOfFundsMarkupPct) || 0;
+  const items = [];
+  for (const j of journals) {
+    if (j.event_type !== "otc.facility_interest") continue;
+    const interest = r2((j.documents || []).filter((d) => d.company === "SETTYL").flatMap((d) => d.lines || []).filter((l) => l.account_no === "70110").reduce((t, l) => t + l.debit - l.credit, 0));
+    if (Math.abs(interest) < 0.005) continue;
+    const ngnValue = r2(interest * (1 + pct / 100));
+    items.push({
+      journal_id: j.id,
+      document_no: j.document_no,
+      step: "P6",
+      status: j.status,
+      account_no: "50160",
+      account_name: accountByNo("50160")?.name || null,
+      description: `Recharged at P7: interest ${fmtNgn(interest)} (${j.value_date}) + ${pct}% markup`,
+      currency: "NGN",
+      amount: ngnValue,
+      ngn: ngnValue,
+    });
+  }
+  return items;
+}
 const TRACKER_STATES = ["awaiting_deposit", "awaiting_conversion", "partially_filled", "in_progress", "complete", "refunded"];
 export function tradeTracker(query = {}) {
   const js = S().journals.filter((j) => j.payload?.trade_id && inThisLedger(j) && j.status !== "rejected" && j.product !== "PRO");
@@ -875,6 +902,9 @@ export function tradeTracker(query = {}) {
     const unfilled = deposits.length ? openIn(lotBookFor(deposits.map((j) => j.id)), "21010", true) : 0;
     const prefunded = prefunding.length > 0 || c3s.some((j) => isTrue(j.payload?.prefunded));
     const pf = prefunding.length ? prefundState(ok, now().slice(0, 10)) : null;
+    // Cost of funds (P6 interest + P7 markup), shared across the fills by the naira each converted
+    const cof = costOfFundsLines(ok);
+    const c3Total = c3s.reduce((t, j) => t + ngn(j.payload?.principal_ngn) + ngn(j.payload?.fee_ngn), 0);
     const fills = c3s
       .map((c3) => {
         const fill = fillOf(c3);
@@ -899,8 +929,15 @@ export function tradeTracker(query = {}) {
         const fwdUsd = r2((Array.isArray(cp.forward) ? cp.forward : []).reduce((t, f) => t + (Number(f.usd) || 0), 0));
         const fwdNgn = r2(fwdUsd * ar);
         const expectedSpread = r2(e.spread - fwdNgn);
-        // Charges on this fill: its C3 and the steps entered for it (staged, queued or posted)
+        // Charges on this fill: its C3 and the steps entered for it (staged, queued or posted), and
+        // its share of the trade's cost of funds (by the naira it converted)
         const charges = chargeLines(ok.filter((j) => j.id === c3.id || (STEP_EVENT[j.event_type] && fillOf(j) === fill)), ar);
+        const share = c3Total > 0 ? (ngn(cp.principal_ngn) + ngn(cp.fee_ngn)) / c3Total : 0;
+        for (const i of cof) {
+          const v = r2(i.ngn * share);
+          charges.items.push({ ...i, amount: v, ngn: v, ...(share < 1 ? { description: `${i.description} · ${r2(share * 100)}% to this fill` } : {}) });
+          charges.total = r2(charges.total + v);
+        }
         return {
           fill,
           c3: brief(c3),

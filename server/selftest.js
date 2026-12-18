@@ -1235,6 +1235,18 @@ check("client funds: client naira counts in 10130, Wema, Providus and at KongaPa
   const r1 = runCtl(s1, "otc.client_funds");
   assert.equal(lbl(r1, "Settyl client naira").pass, true, JSON.stringify(r1.rows));
   assert.equal(lbl(r1, "Settyl 10140").pass, false, "no Wema statement keyed");
+  // Swept daily: received on Mon 7th, due by Tue 8th. Waiting on the 8th, overdue on the 9th
+  const unswept = (r) => lbl(r, "Client naira at Wema not swept");
+  const due = unswept(runCtl(s1, "otc.client_funds", "2026-12-08"));
+  assert.equal(due.pass, true, JSON.stringify(due));
+  assert.equal(due.ledger, 10005000);
+  assert.equal(due.items[0].due_by, "2026-12-08");
+  assert.equal(unswept(r1).pass, false);
+  assert.match(unswept(r1).explain, /1 Wema receipt\(s\) not swept to 10130 by the next business day/);
+  // Received on Fri 4th: due Mon 7th, over the weekend
+  const fri = runCtl(ledgerState(posted([["otc.client_deposit", { ...tradeB.deposit[1], received_into: "PROVIDUS" }, "2026-12-04"]])), "otc.client_funds", "2026-12-07");
+  assert.equal(lbl(fri, "Client naira at Providus not swept").pass, true);
+  assert.equal(lbl(fri, "Client naira at Providus not swept").items[0].due_by, "2026-12-07");
   // The full trade through the sweep: passes with every statement keyed
   const s2 = ledgerState(posted([wema, sweep, tradeB.c3, tradeB.b1, tradeB.b2, tradeB.c4]));
   key(s2, { type: "PLATFORM_UNCONVERTED", balance: 0 });
@@ -1243,6 +1255,7 @@ check("client funds: client naira counts in 10130, Wema, Providus and at KongaPa
   assert.equal(s2.statements[0].source, "WEMA", "BANK takes its source from the account");
   const r2 = runCtl(s2, "otc.client_funds");
   assert.equal(r2.status, "pass", JSON.stringify(r2.rows));
+  assert.equal(unswept(r2), undefined, "nothing left to sweep: no row");
   assert.throws(() => key(s2, { type: "BANK", account: "10130", balance: 0 }), /10140 \(Wema\) or 10141/);
   // Paid to KongaPay's own account on the 3rd, not credited by the 9th: the in-transit row fails
   const kp = ["otc.client_deposit", { ...tradeB.deposit[1], received_into: "KONGAPAY_DIRECT" }, "2026-12-03"];

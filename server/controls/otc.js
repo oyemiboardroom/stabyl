@@ -65,6 +65,22 @@ export const clientNaira = (cx) => Object.fromEntries(OTC_CLIENT_NAIRA_ACCOUNTS.
 // Settyl's own collection banks, each reconciled to its bank statement (statement type BANK)
 export const BANK_ACCOUNTS = { "10140": "WEMA", "10141": "PROVIDUS" };
 
+// Client naira outside 10130 must reach it by the next business day: Wema and Providus receipts
+// are swept daily, one C2S per trade; KongaPay credits a direct payment to 10130 (also a C2S).
+// Each receipt left open past its due day fails the row.
+const UNSWEPT = [
+  { key: "WEMA", label: "Client naira at Wema not swept to 10130", late: "Wema receipt(s) not swept to 10130 by the next business day: post the sweep (C2S)", waiting: "Wema receipt(s) to sweep to 10130 (C2S)" },
+  { key: "PROVIDUS", label: "Client naira at Providus not swept to 10130", late: "Providus receipt(s) not swept to 10130 by the next business day: post the sweep (C2S)", waiting: "Providus receipt(s) to sweep to 10130 (C2S)" },
+  { key: "KONGAPAY_DIRECT", label: "Client naira in transit at KongaPay", late: "payment(s) to KongaPay not credited to 10130 by the next business day: chase KongaPay, then post the credit (C2S)", waiting: "payment(s) awaiting KongaPay's credit to 10130 (C2S)" },
+];
+function unsweptRow(cx, by, { key, label, late, waiting }) {
+  const account = OTC_RECEIVING[key].account;
+  const open = openItems(linesOf(cx, ST, (l) => l.account_no === account), { opens: "debit" }).map((i) => ({ ...i, due_by: addBusinessDays(i.value_date, 1) }));
+  if (!open.length) return [];
+  const overdue = open.filter((i) => i.due_by < cx.asOf);
+  return [row({ label: `${label} (${account})`, currency: "NGN", ledger: by[account], pass: !overdue.length, explain: overdue.length ? `${overdue.length} ${late}` : `${open.length} ${waiting}`, items: open })];
+}
+
 export function clientFunds(cx, def) {
   const tol = cx.settings.ngn_tolerance;
   const by = clientNaira(cx);
@@ -79,15 +95,10 @@ export function clientFunds(cx, def) {
       const st = statementFor(cx, "BANK", src, a);
       return recRow(cx, { rec: `BANK:${a}`, label: `Settyl ${a} vs ${accountByNo(a)?.name || src} statement`, account: a, currency: "NGN", ledger: balance(cx, ST, a, () => true, { opening: true }), statement: st.statement ? r2(num(st.statement.balance)) : null, found: st, missingLabel: `${src} ${a}`, tol, external_label: src === "WEMA" ? "Wema" : "Providus", diff: "a client deposit or a sweep to 10130 not posted, or not on the statement" });
     });
-  // Client naira paid to KongaPay's own account: KongaPay should credit 10130 by the next business day
-  const transit = openItems(linesOf(cx, ST, (l) => l.account_no === OTC_RECEIVING.KONGAPAY_DIRECT.account), { opens: "debit" }).map((i) => ({ ...i, due_by: addBusinessDays(i.value_date, 1) }));
-  const late = transit.filter((i) => i.due_by < cx.asOf);
   const rows = [
     recRow(cx, { rec: "KONGAPAY:10130", label: "Settyl 10130 vs KongaPay settlement account statement", account: "10130", currency: "NGN", ledger: balance(cx, ST, "10130", () => true, { opening: true }), statement: kp.statement ? r2(num(kp.statement.balance)) : null, found: kp, missingLabel: "KongaPay 10130", tol, external_label: "KongaPay", diff: "a deposit, payout or margin transfer not posted, or not on the statement" }),
     ...banks,
-    ...(transit.length || late.length
-      ? [row({ label: "Client naira in transit at KongaPay (11110)", currency: "NGN", ledger: by[OTC_RECEIVING.KONGAPAY_DIRECT.account], pass: !late.length, explain: late.length ? `${late.length} payment(s) to KongaPay not credited to 10130 by the next business day: chase KongaPay, then post the credit (C2S)` : `${transit.length} payment(s) awaiting KongaPay's credit to 10130 (C2S)`, items: transit })]
-      : []),
+    ...UNSWEPT.flatMap((u) => unsweptRow(cx, by, u)),
     row({
       label: "Settyl client naira (10130 + 10140 + 10141 + 11110, HOLDER = CLIENT) vs Stabyl Payments 21010",
       currency: "NGN",

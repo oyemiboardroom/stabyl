@@ -333,7 +333,7 @@ function PnlModal({ m, label, charges, onClose }) {
     ["Expected spread", m.expected_spread, "40110 at the lock day's market"],
     ["Execution variance", -m.execution_variance, "40190: executed vs quoted rate"],
     ["FX forward gain / (loss)", m.fx_forward_ngn, "79050"],
-    ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines"],
+    ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines, with the cost of funds P7 recharges (50160)"],
   ];
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 text-left" role="dialog" aria-modal="true" aria-label="Gross P&L computation">
@@ -399,7 +399,7 @@ function PnlModal({ m, label, charges, onClose }) {
               </tbody>
             </table>
           )}
-          <p className="mt-3 text-[11px] text-muted-foreground">Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps.</p>
+          <p className="mt-3 text-[11px] text-muted-foreground">Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps. Cost of funds: each P6 accrual on the trade plus the console's cost-of-funds markup, as the monthly P7 recharges it to Stabyl Payments, shared across fills by the naira each converted.</p>
         </div>
       </div>
     </div>
