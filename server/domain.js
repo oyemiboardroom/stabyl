@@ -103,6 +103,7 @@ export const ACCOUNTS = [
   // Revenue
   A("40110", "OTC FX Spread Revenue", SP, null),
   A("40120", "OTC Transaction Fee Revenue", SP, null),
+  A("40130", "OTC Arbitrage Gain", SP, null, ["RAIL"], { purpose: "Route A re-routed to B: naira left after the desk's coin is sold on Stabyl Pro and the LP is paid (C3R)" }),
   A("40190", "OTC FX Execution Variance", SP, null, ["RAIL"], { contra: true }),
   A("40210", "Stabyl Pro Trading Fee Revenue", SP, null, ["COUNTERPARTY"]),
   A("40220", "Deposit Fee Revenue – GHS, XOF", SP, null),
@@ -157,7 +158,7 @@ function categoryOf(no) {
 export const accountByNo = (no) => ACCOUNTS.find((a) => a.no === no);
 
 // Accounts where ROUTE is mandatory when PRODUCT = OTC (OTC guide, section 3)
-export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160"];
+export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40130", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160"];
 export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21020", "11010"];
 
 export const COMPANY_DIM = "COMPANY"; // Global Dimension 1 in BC
@@ -166,12 +167,12 @@ export const DIMENSIONS = [
   { code: "COMPANY", name: "Company", global: 1, values: COMPANIES.map((c) => c.dimCode), mandatory: "Every line (Global Dimension 1, set from the posting company)" },
   { code: "PRODUCT", name: "Product", values: ["OTC", "TREASURY", "CNGN", "PRO", "REBALANCING"], mandatory: "All P&L accounts" },
   { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"], mandatory: "OTC P&L lines, 21010, 21020, 11010" },
-  { code: "ROUTE", name: "Route", values: ["A", "B-DIRECT", "B-VIA", "B-INC"], mandatory: "OTC: 40110, 40120, 40190, 50110–50160" },
+  { code: "ROUTE", name: "Route", values: ["A", "B-DIRECT", "B-VIA", "B-INC"], mandatory: "OTC: 40110, 40120, 40130, 40190, 50110–50160" },
   {
     code: "RAIL",
     name: "Rail / partner",
     values: ["BRIDGE", "OPENFX", "LEMFI", "CODEX", "CIRCLE", "IFX", "MERCURY", "AUGUSTUS", "KONGAPAY", "STABYLPRO", "DFNS", "OPENSTANDARD", "WRAPPEDCBDC", "VANTAGE", "POLYTOPE", "MULTIGATE", "LP01…LP99"],
-    mandatory: "40190, 50110–50140, 11510, 21510, 11810",
+    mandatory: "40130, 40190, 50110–50140, 11510, 21510, 11810",
   },
   { code: "HOLDER", name: "Holder", values: ["CLIENT", "OWN"], mandatory: "Every bank and wallet line" },
   { code: "ASSET", name: "Asset", values: ["NGN", "USD", "USDT", "USDC", "OUSD", "USDB", "CNGN", "GHS", "XOF"], mandatory: "Wallets, 10440, 21110, 11710, 11810, 50135, 50140, 40310–40320" },

@@ -41,6 +41,22 @@
     {
       "key": "journalId",
       "value": ""
+    },
+    {
+      "key": "arbTradeId",
+      "value": ""
+    },
+    {
+      "key": "arbFill",
+      "value": ""
+    },
+    {
+      "key": "arbAmount",
+      "value": ""
+    },
+    {
+      "key": "arbProceeds",
+      "value": ""
     }
   ],
   "item": [
@@ -554,6 +570,240 @@
                 }
               }
             }
+          }
+        }
+      ]
+    },
+    {
+      "name": "6 Route A arbitrage (stages, never posts)",
+      "description": "After A2 the desk sells the coin back on Stabyl Pro (A2X) and a re-route C3 (C3R) pays a Route B LP from that naira for the same USD owed; the naira left is the 40130 gain. The first request picks an open route A fill at A2 (the tracker's arbitrage_available); the others are skipped when there is none. The figures assume a sale at 1460 and LP01 at 1440. Staging leaves both journals for a checker: nothing goes to BC.",
+      "item": [
+        {
+          "name": "Find a fill at A2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json().rows || [];",
+                  "let hit = null;",
+                  "for (const t of rows) for (const f of t.fills || []) if (!hit && f.arbitrage_available) hit = { t, f };",
+                  "pm.collectionVariables.unset(\"arbTradeId\");",
+                  "if (hit) {",
+                  "  pm.collectionVariables.set(\"arbTradeId\", hit.t.trade_id);",
+                  "  pm.collectionVariables.set(\"arbFill\", hit.f.fill);",
+                  "  pm.collectionVariables.set(\"arbAmount\", hit.f.holding.amount);",
+                  "  pm.collectionVariables.set(\"arbProceeds\", Math.round(hit.f.holding.amount * 1460 * 100) / 100);",
+                  "}",
+                  "pm.test(\"a route A fill at A2 to arbitrage (else the rest is skipped)\", () => pm.expect(hit, \"none open: reset the demo data\").to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Open trades; the first fill with arbitrage_available is used by the next requests.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/trade-tracker?state=open",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trade-tracker"
+              ],
+              "query": [
+                {
+                  "key": "state",
+                  "value": "open"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Arbitrage sale (A2X) as a plain event, preview",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Nothing to do when no route A fill is at A2",
+                  "if (!pm.collectionVariables.get(\"arbTradeId\")) pm.execution.skipRequest();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"valid\", () => pm.expect(r.errors).to.eql([]));",
+                  "pm.test(\"step A2X, linked to the fill's C3\", () => { pm.expect(r.step).to.eql(\"A2X\"); pm.expect(r.funding.links).to.have.length(1); });",
+                  "pm.test(\"no P&L on the sale\", () => pm.expect(r.documents.flatMap((d) => d.lines).filter((l) => /^[4-7]/.test(l.account_no))).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.desk_arbitrage_sale\",\n  \"external_id\": \"PM-A2X-{{$timestamp}}\",\n  \"value_date\": \"{{today}}\",\n  \"payload\": {\n    \"trade_id\": \"{{arbTradeId}}\",\n    \"fill_seq\": {{arbFill}},\n    \"proceeds_ngn\": {{arbProceeds}}\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "A platform can send A2X and then C3R to /events itself (the C3R with funding_journal_id = the A2X, or its trade_id). asset and amount_sold default to the fill's A2."
+          }
+        },
+        {
+          "name": "Arbitrage dry run",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Nothing to do when no route A fill is at A2",
+                  "if (!pm.collectionVariables.get(\"arbTradeId\")) pm.execution.skipRequest();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"valid\", () => { pm.expect(r.errors).to.eql([]); pm.expect(r.valid).to.eql(true); });",
+                  "pm.test(\"same USD owed; naira to the LP = USD owed × 1440\", () => pm.expect(r.reroute.ngn_to_lp).to.be.closeTo(r.reroute.usd_owed * 1440, 0.01));",
+                  "pm.test(\"gain = USD owed − NGN to the LP ÷ sale rate\", () => pm.expect(r.reroute.gain_usd).to.be.closeTo(r.reroute.usd_owed - r.reroute.ngn_to_lp / r.reroute.sale_rate, 0.02));",
+                  "pm.test(\"a gain at 1460 vs 1440\", () => pm.expect(r.reroute.gain_usd).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/trades/{{arbTradeId}}/arbitrage?dry_run=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trades",
+                "{{arbTradeId}}",
+                "arbitrage"
+              ],
+              "query": [
+                {
+                  "key": "dry_run",
+                  "value": "true"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fill\": {{arbFill}},\n  \"amount_sold\": {{arbAmount}},\n  \"proceeds_ngn\": {{arbProceeds}},\n  \"lp_rate\": 1440,\n  \"route\": \"B-DIRECT\",\n  \"lp_code\": \"LP01\",\n  \"value_date\": \"{{today}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Previews the sale and works out the re-route: usd_owed, sale_rate, ngn_to_lp, ngn_left, gain_usd, gain_ngn. Nothing is staged."
+          }
+        },
+        {
+          "name": "Arbitrage: stage A2X + C3R",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Nothing to do when no route A fill is at A2",
+                  "if (!pm.collectionVariables.get(\"arbTradeId\")) pm.execution.skipRequest();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"no errors\", () => pm.expect(r.errors).to.eql([]));",
+                  "pm.test(\"both staged: A2X and C3R\", () => { pm.expect(r.sale.status).to.eql(\"draft\"); pm.expect(r.reroute.status).to.eql(\"draft\"); pm.expect(r.sale.document_no).to.match(/A2X$/); pm.expect(r.reroute.document_no).to.match(/C3R$/); });",
+                  "pm.test(\"the re-route is linked to the sale\", () => pm.expect(r.reroute.funding.links).to.eql([r.sale.id]));",
+                  "pm.test(\"gain_usd reported\", () => pm.expect(r.figures.gain_usd).to.be.a(\"number\"));",
+                  "pm.collectionVariables.set(\"journalId\", r.reroute.id);",
+                  "pm.collectionVariables.unset(\"arbTradeId\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/trades/{{arbTradeId}}/arbitrage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trades",
+                "{{arbTradeId}}",
+                "arbitrage"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fill\": {{arbFill}},\n  \"amount_sold\": {{arbAmount}},\n  \"proceeds_ngn\": {{arbProceeds}},\n  \"lp_rate\": 1440,\n  \"route\": \"B-DIRECT\",\n  \"lp_code\": \"LP01\",\n  \"value_date\": \"{{today}}\",\n  \"external_id\": \"PM-ARB-{{$timestamp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Stages both for a checker (add \"direct\": true to approve and post them to BC as well). If the C3R fails validation both are rejected and the call returns 422 with the reasons. The fill is then route B-DIRECT: its next step is B2D."
           }
         }
       ]

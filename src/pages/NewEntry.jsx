@@ -50,6 +50,9 @@ const LINKED = {
   "otc.lp_funded": { label: "C3", amountLabel: "NGN paid", hint: "the conversion whose naira pays the LP", fromC3: ["amount_ngn", "rate", "route", "corridor", "lp_code"], formula: "amount = the C3's NGN paid (USD owed × actual rate), at the actual rate; lp_code = the C3's rail" },
   "otc.margin_remitted": { label: "C3", amountLabel: "margin", hint: "the conversion whose margin is remitted", fromC3: ["amount_ngn", "corridor"], formula: "amount = the C3's margin (principal + fee − NGN paid)" },
   "otc.prefunded_client_paid": { label: "P2", hint: "the pre-funding this client payment settles" },
+  // Route A arbitrage: A2X sells a route A fill's A2 coin; C3R pays a Route B LP from that naira
+  "otc.desk_arbitrage_sale": { label: "C3", amountLabel: "coin sold", hint: "the route A conversion whose A2 coin the desk sells back for naira", fromC3: ["route", "corridor"], formula: "route A and the C3's corridor; asset and amount_sold default to the fill's A2" },
+  "otc.conversion_rerouted": { label: "A2X", amountLabel: "desk NGN", hint: "the arbitrage sale whose naira pays the Route B LP", fromC3: ["usd_owed", "sale_rate", "proceeds_ngn", "corridor"], formula: "usd_owed = the fill's C3 (unchanged for the beneficiary); sale_rate and proceeds_ngn from the A2X", openAcct: () => "10310" },
   "otc.client_refund": { label: "C2", hint: "the client deposit whose open naira is refunded" },
   "otc.client_funds_swept": { multi: true, label: "C2 / P3", hint: "the deposit(s) received into Wema, Providus or KongaPay's own account that this sweep moves into 10130", openAcct: (s) => RECEIVING_ACCOUNT[s.received_into] },
 };

@@ -220,7 +220,7 @@ function RowView({ x, asOf, onChange }) {
       {x.recon && <Workpaper x={x} asOf={asOf} onChange={onChange} />}
       {x.components && (
         <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-          spread {formatMoney(x.components.spread_40110)} · fee {formatMoney(x.components.fee_40120)} · variance {formatMoney(x.components.variance_40190)} · costs {formatMoney(x.components.costs_50110_50160)}
+          spread {formatMoney(x.components.spread_40110)} · fee {formatMoney(x.components.fee_40120)}{x.components.arbitrage_40130 ? <> · arbitrage {formatMoney(x.components.arbitrage_40130)}</> : null} · variance {formatMoney(x.components.variance_40190)} · costs {formatMoney(x.components.costs_50110_50160)}
         </p>
       )}
       {x.wallets?.length > 0 && <p className="mt-1 font-mono text-[10px] text-muted-foreground">{x.wallets.map((w) => `${w.source} ${formatNumber(w.balance, 2)}`).join(" · ")}</p>}

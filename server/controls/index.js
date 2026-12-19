@@ -19,7 +19,7 @@ export const CONTROLS = [
   { id: "otc.margin_remittance", name: "Margin remittance", frequency: "daily", run: otc.marginRemittance, test: "C4 amount vs C3 margin for the day", pass_condition: "Equal; none of Stabyl's margin left in Settyl's client funds" },
   { id: "otc.facility", name: "Facility", frequency: "daily", run: otc.facility, test: "25010 and 25020 vs KongaPay facility statement; pre-funded trades vs 11010", pass_condition: "Equal", statements: ["FACILITY"] },
   { id: "otc.execution_variance", name: "Execution variance", frequency: "daily", run: otc.executionVariance, test: "40190 by route, LP/Maker and day, in bps of USD volume", pass_condition: "Alert above the agreed threshold" },
-  { id: "otc.route_margin", name: "Route margin", frequency: "daily", run: otc.routeMargin, test: "(40110 + 40120 − 40190 − 50110 to 50160) ÷ USD volume, by ROUTE and RAIL", pass_condition: "Tracked against the pricing model" },
+  { id: "otc.route_margin", name: "Route margin", frequency: "daily", run: otc.routeMargin, test: "(40110 + 40120 + 40130 − 40190 − 50110 to 50160) ÷ USD volume, by ROUTE and RAIL", pass_condition: "Tracked against the pricing model" },
   { id: "otc.fixed_cost_allocation", name: "Fixed-cost allocation", frequency: "monthly", run: otc.fixedCostAllocation, test: "Allocation journal and Stabyl, Inc. recharge posted", pass_condition: "Posted before month-end close" },
   { id: "otc.fx_sanity", name: "FX sanity", frequency: "daily", run: otc.fxSanity, test: "79010 with PRODUCT = OTC", pass_condition: "Close to zero; investigate any material balance" },
   { id: "otc.payout_ageing", name: "Payout ageing", frequency: "daily", run: otc.payoutAgeing, test: "21020 items older than T+2", pass_condition: "Investigate and resolve" },

@@ -129,6 +129,15 @@ route("GET", "/api/v1/rules/:code", ({ params }) => svc.rulesCatalog().find((r) 
 // ── events (the staging API the Stabyl platform calls) ──
 route("GET", "/api/v1/trades", ({ query }) => svc.trades(query.event_type, query.value_date));
 route("GET", "/api/v1/trade-tracker", ({ query }) => svc.tradeTracker(query));
+// Route A arbitrage: stage the arbitrage sale (A2X) and the re-route C3 (C3R) together; ?dry_run=true
+// previews them. direct: true (technical user) also approves and posts both.
+route("POST", "/api/v1/trades/:trade_id/arbitrage", async ({ params, body, query, actor, user, via, res }) => {
+  const dryRun = query.dry_run === "true" || body?.dry_run === true;
+  const direct = !dryRun && wantsDirect(body, query, user);
+  const out = await svc.stageArbitrage(params.trade_id, body || {}, actor, { dryRun, direct, source: via === "key" ? "api" : "console" });
+  if (!dryRun) res.statusCode = out.errors?.length ? 422 : 201;
+  return out;
+});
 route("GET", "/api/v1/funding-sources", ({ query }) => svc.fundingSources(query.event_type));
 route("GET", "/api/v1/fx/revaluation", ({ query }) => svc.revaluationLines(query.as_of));
 route("POST", "/api/v1/fx/revaluation", ({ body, actor, res }) => {

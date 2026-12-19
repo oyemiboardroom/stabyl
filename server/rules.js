@@ -755,6 +755,86 @@ export const RULES = [
     },
   },
   {
+    code: "otc.desk_arbitrage_sale",
+    tradeStep: "A2X", // Document No. stage: STB-<trade stamp>-<fill><code>
+    step: "A2X",
+    product: "OTC",
+    title: "Route A arbitrage: desk sells the coin back for naira on Stabyl Pro",
+    description: "Arbitrage after A2: instead of continuing Route A (A3…), the desk sells the USDT (or USDC) it bought back on the Stabyl Pro order book for naira, and the fill is re-routed through Route B (C3R pays an LP from this naira for the same USD owed). Dr 10310 desk NGN / Cr the hot wallet (HOLDER = OWN) at the coin's USD value: the naira is carried at proceeds ÷ that value (the sale rate), so this entry has no P&L; the gain is captured at C3R (40130). Links to the fill's C3; asset and amount_sold default to the fill's A2.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_sold", "proceeds_ngn"],
+    sample: { trade_id: "TRD-20261208-0051", funding_journal_id: "", asset: "USDT", amount_sold: 6896.55, proceeds_ngn: 10068963, corridor: "NGN-USD", route: "A" },
+    build(p, ctx) {
+      const asset = String(p.asset || "USDT").toUpperCase();
+      if (!["USDT", "USDC"].includes(asset)) throw new Error(`asset must be USDT or USDC (what the desk bought at A2), not ${asset}`);
+      const sold = num(p.amount_sold), proceeds = num(p.proceeds_ngn);
+      if (!(sold > 0) || !(proceeds > 0)) throw new Error("amount_sold and proceeds_ngn must be positive");
+      const usd = r2(sold / ctx.rate(asset));
+      const saleRate = proceeds / usd;
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: "A" },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("10310", "D", "NGN", proceeds, {}, `Desk NGN from ${asset} sold on Stabyl Pro (arbitrage)`, { lcy: usd, rate_source: "sale rate" }),
+              L(walletFor(asset), "C", asset, sold, { HOLDER: "OWN", ASSET: asset }, `${asset} sold on order book (arbitrage)`),
+            ],
+          },
+        ],
+        headline: { amount: sold, currency: asset, counterparty: "Stabyl Pro takers" },
+        memo: { title: "Arbitrage sale (Route A → B)", rows: [[`${asset} sold`, sold, asset], ["Naira received", proceeds, "NGN"], [`Sale rate (NGN per ${asset})`, Math.round(saleRate * 10000) / 10000, ""]] },
+      };
+    },
+  },
+  {
+    code: "otc.conversion_rerouted",
+    tradeStep: "C3R", // Document No. stage: STB-<trade stamp>-<fill><code>
+    step: "C3R",
+    product: "OTC",
+    title: "Route A arbitrage: fill re-routed to a Route B LP (re-route C3)",
+    description: "The re-route C3 after an arbitrage sale (A2X). The fill's original C3 stays as booked (21010, 21020 USD owed and its revenue); this C3 only moves the payout to a Route B LP, paid from the desk's naira (10310). Dr 11510 USD owed (usd_owed: the fill's C3, set by the server; RAIL = lp_code) / Cr 10310 the naira paid (usd_owed × lp_rate) at the A2X's sale rate; the difference, the naira left on 10310 at that rate, is the arbitrage gain: Cr 40130 OTC Arbitrage Gain (ROUTE = the new route). The fill then pays out on its new route without B1: B2D (B-DIRECT), B2VR + B2VP (B-VIA) or B2IR + B2IP (B-INC), then C4 as usual. Links to the A2X; refused when the LP needs more naira than the sale raised.",
+    entities: ["STABYL-PAY"],
+    required: ["usd_owed", "lp_rate", "route", "lp_code", "sale_rate"],
+    // usd_owed, sale_rate and proceeds_ngn are set by the server from the fill's C3 and the A2X
+    sample: { trade_id: "TRD-20261208-0051", funding_journal_id: "", route: "B-DIRECT", lp_code: "LP01", lp_rate: 1440, usd_owed: 6896.55, sale_rate: 1460, proceeds_ngn: 10068963, corridor: "NGN-USD" },
+    build(p) {
+      const route = String(p.route || "").toUpperCase();
+      if (!["B-DIRECT", "B-VIA", "B-INC"].includes(route)) throw new Error(`route must be B-DIRECT, B-VIA or B-INC (the re-route goes through a Route B LP), not ${p.route || "none"}`);
+      if (!/^LP\d{2}$/.test(String(p.lp_code || ""))) throw new Error("lp_code must be the LP's code (LP01…LP99)");
+      const usd = r2(num(p.usd_owed)), lpRate = num(p.lp_rate), saleRate = num(p.sale_rate);
+      if (!(usd > 0)) throw new Error("usd_owed must be positive (the fill's C3)");
+      if (!(lpRate > 0)) throw new Error("lp_rate must be positive (NGN per USD the LP charges)");
+      if (!(saleRate > 0)) throw new Error("sale_rate is missing: link the arbitrage sale (A2X)");
+      const ngnPaid = r2(usd * lpRate);
+      const paidLcy = r2(ngnPaid / saleRate);
+      const gain = r2(usd - paidLcy);
+      const proceeds = num(p.proceeds_ngn);
+      const left = proceeds ? r2(proceeds - ngnPaid) : null;
+      const lines = [
+        L("11510", "D", "USD", usd, {}, `USD due from ${p.lp_code} (re-routed from A)`),
+        L("10310", "C", "NGN", ngnPaid, {}, `Desk NGN to ${p.lp_code}: USD ${fmtAmt(usd)} × ${fmtRate(lpRate)}`, { lcy: paidLcy, rate_source: "sale rate" }),
+      ];
+      if (gain) lines.push(L("40130", gain > 0 ? "C" : "D", "USD", Math.abs(gain), {}, `Arbitrage ${gain > 0 ? "gain" : "loss"}: NGN sold @ ${fmtRate(saleRate)}, LP @ ${fmtRate(lpRate)}`));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: route, RAIL: p.lp_code, CUSTOMER: p.client_id },
+        documents: [{ company: SP, lines }],
+        headline: { amount: usd, currency: "USD", counterparty: p.lp_code },
+        warnings: gain < 0 ? [`The arbitrage loses USD ${fmtAmt(-gain)}: the LP's rate (${fmtRate(lpRate)}) is above the sale rate (${fmtRate(saleRate)})`] : [],
+        memo: {
+          title: `Re-routed A → ${route} (arbitrage)`,
+          rows: [
+            ["USD owed to beneficiary (unchanged)", usd, "USD"],
+            ...(proceeds ? [["Naira from the arbitrage sale (A2X)", proceeds, "NGN"]] : []),
+            [`Naira paid to ${p.lp_code} @ ${fmtRate(lpRate)}`, ngnPaid, "NGN"],
+            ...(left != null ? [["Naira left on 10310 (desk's own)", left, "NGN"]] : []),
+            ["Arbitrage gain (40130)", gain, "USD"],
+          ],
+        },
+      };
+    },
+  },
+  {
     code: "otc.desk_maker_fee",
     tradeStep: "A2B", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A2b",

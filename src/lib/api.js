@@ -45,3 +45,8 @@ export async function rawRequest(method, path, body) {
   }
   return { status: res.status, ms: Math.round(performance.now() - started), data };
 }
+
+// Route A arbitrage: stage the arbitrage sale (A2X) and the re-route C3 (C3R) for a trade's fill;
+// dryRun previews them (server: stageArbitrage)
+export const arbitrage = (tradeId, body, { dryRun = false } = {}) =>
+  api(`/trades/${encodeURIComponent(tradeId)}/arbitrage${dryRun ? "?dry_run=true" : ""}`, { method: "POST", body });

@@ -46,13 +46,18 @@ const tradesOf = (cx) => new Map(cx.posted.filter((j) => j.event_type === C3).ma
 const payoutSource = (route, rail, variant) => (route === "A" ? (variant === "BANK" ? "AUGUSTUS" : variant === "LP" ? rail || "LP" : "BRIDGE") : route === "B-VIA" ? "IFX" : route === "B-INC" ? "MERCURY" : route === "B-DIRECT" ? rail || "LP" : "UNKNOWN");
 
 // 21020 open by trade: C3 credits it, payouts (A4–A5, B2, R2) debit it, R1 credits it again
+// A route A trade re-routed to a Route B LP after an arbitrage sale (C3R): its LP pays the USD out
+const reroutesOf = (cx) => new Map(cx.posted.filter((j) => j.event_type === "otc.conversion_rerouted").map((j) => [j.payload?.trade_id || j.id, j]));
 function openPayouts(cx) {
   const trades = tradesOf(cx);
+  const reroutes = reroutesOf(cx);
   return openItems(linesOf(cx, SP, (l) => l.account_no === "21020"), {
     opens: "credit",
     keyOf: (l) => l.payload?.trade_id || l.journal_id,
     extra: (l) => {
-      const t = trades.get(l.payload?.trade_id)?.payload || l.payload || {};
+      const c3 = trades.get(l.payload?.trade_id)?.payload || l.payload || {};
+      const rr = reroutes.get(l.payload?.trade_id)?.payload;
+      const t = rr ? { ...c3, route: rr.route, rail: rr.lp_code, variant: null } : c3;
       return { customer: l.dims?.CUSTOMER || t.client_id || null, client_name: t.client_name || null, route: t.route || l.dims?.ROUTE || null, rail: t.rail || l.dims?.RAIL || null, variant: t.route === "A" ? t.variant || "BRIDGE" : null };
     },
   }).map((i) => ({ ...i, source: payoutSource(i.route, i.rail, i.variant ? String(i.variant).toUpperCase() : null) }));
@@ -356,18 +361,20 @@ export function executionVariance(cx, def) {
 }
 
 // ── 11. Route margin ─────────────────────────────────────────────────────────────────────────
-// (40110 + 40120 − 40190 − 50110 to 50160) ÷ USD volume, month to date, by ROUTE (costs by RAIL)
+// (40110 + 40120 + 40130 − 40190 − 50110 to 50160) ÷ USD volume, month to date, by ROUTE (costs by
+// RAIL). 40130 is the arbitrage gain on a route A fill re-routed to B: it lands on the new route.
 const COST_ACCOUNTS = ["50110", "50120", "50125", "50130", "50135", "50140", "50150", "50160"];
 export function routeMargin(cx, def) {
   const from = `${monthOf(cx.asOf)}-01`;
   const inPeriod = (l) => isOtc(l) && l.value_date >= from;
   const routes = new Map();
-  const r = (route) => routes.get(route) || routes.set(route, { spread: 0, fee: 0, variance: 0, costs: 0, volume: 0, by_rail: {} }).get(route);
-  for (const l of linesOf(cx, SP, (x) => inPeriod(x) && ["40110", "40120", "40190", ...COST_ACCOUNTS].includes(x.account_no))) {
+  const r = (route) => routes.get(route) || routes.set(route, { spread: 0, fee: 0, arbitrage: 0, variance: 0, costs: 0, volume: 0, by_rail: {} }).get(route);
+  for (const l of linesOf(cx, SP, (x) => inPeriod(x) && ["40110", "40120", "40130", "40190", ...COST_ACCOUNTS].includes(x.account_no))) {
     const x = r(l.dims?.ROUTE || "—");
     const lcy = l.debit - l.credit;
     if (l.account_no === "40110") x.spread -= lcy;
     else if (l.account_no === "40120") x.fee -= lcy;
+    else if (l.account_no === "40130") x.arbitrage -= lcy;
     else if (l.account_no === "40190") x.variance += lcy;
     else {
       x.costs += lcy;
@@ -380,7 +387,7 @@ export function routeMargin(cx, def) {
   const rows = [...routes]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([route, x]) => {
-      const margin = r2(x.spread + x.fee - x.variance - x.costs);
+      const margin = r2(x.spread + x.fee + x.arbitrage - x.variance - x.costs);
       const bps = x.volume ? r2((margin / x.volume) * 10000) : null;
       const target = targets[route] ?? null;
       const below = target != null && bps != null && bps < target;
@@ -392,7 +399,7 @@ export function routeMargin(cx, def) {
         volume_usd: r2(x.volume),
         bps,
         target_bps: target,
-        components: { spread_40110: r2(x.spread), fee_40120: r2(x.fee), variance_40190: r2(x.variance), costs_50110_50160: r2(x.costs), costs_by_rail: x.by_rail },
+        components: { spread_40110: r2(x.spread), fee_40120: r2(x.fee), arbitrage_40130: r2(x.arbitrage), variance_40190: r2(x.variance), costs_50110_50160: r2(x.costs), costs_by_rail: x.by_rail },
         status: below ? "alert" : "info",
         explain: bps == null ? "Costs with no volume this month" : target == null ? `${bps} bps month to date; no pricing-model target set for this route` : below ? `${bps} bps, below the ${target} bps target` : `${bps} bps, at or above the ${target} bps target`,
       });

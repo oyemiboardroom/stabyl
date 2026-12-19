@@ -72,13 +72,20 @@ const bookFor = (excludeId) =>
 // The API may leave the link out: it is matched by trade_id. Unmatched, the journal fails validation.
 const EV = { C2: "otc.client_deposit", P2: "otc.prefunded_funding", C3: "otc.conversion_executed" };
 const SWEEP = "otc.client_funds_swept";
-const STEP_OF = { [EV.C2]: "C2", [EV.P2]: "P2", [EV.C3]: "C3", "otc.prefunded_client_paid": "P3" };
+const STEP_OF = { [EV.C2]: "C2", [EV.P2]: "P2", [EV.C3]: "C3", "otc.prefunded_client_paid": "P3", "otc.desk_arbitrage_sale": "A2X" };
+// Route A arbitrage: the desk sells the A2 coin back for naira (A2X), and a re-route C3 (C3R) pays a
+// Route B LP from that naira for the same USD owed; the naira left over is the gain (40130)
+const ARB = "otc.desk_arbitrage_sale";
+const C3R = "otc.conversion_rerouted";
 const ngn = (v) => Number(v) || 0;
 export const LINKS = {
   [EV.C3]: { targets: [EV.C2, EV.P2], multi: true, relieves: (p) => (p.prefunded ? null : { account: "21010", credit: true, amount: ngn(p.principal_ngn) + ngn(p.fee_ngn) }) },
   "otc.desk_funded": { targets: [EV.C3], relieves: (p) => ({ account: IC.DUE_FROM.SETTYL, amount: ngn(p.amount_ngn) }) },
   "otc.lp_funded": { targets: [EV.C3], relieves: (p) => ({ account: IC.DUE_FROM.SETTYL, amount: ngn(p.amount_ngn) }) },
   "otc.margin_remitted": { targets: [EV.C3], relieves: (p) => ({ account: IC.DUE_FROM.SETTYL, amount: ngn(p.amount_ngn) }) },
+  // A2X sells the fill's coin (links to its C3, as A1 does); C3R pays the LP from the sale's naira
+  [ARB]: { targets: [EV.C3], relieves: () => null },
+  [C3R]: { targets: [ARB], relieves: (p) => ({ account: "10310", amount: r2(ngn(p.usd_owed) * ngn(p.lp_rate)) }) },
   "otc.prefunded_client_paid": { targets: [EV.P2], relieves: (p) => ({ account: "11010", amount: ngn(p.amount_ngn) }) },
   // C2R: a cancelled trade, or the unfilled / excess rest of a deposit, refunded from its C2 lot
   "otc.client_refund": { targets: [EV.C2], multi: true, relieves: (p) => ({ account: "21010", credit: true, amount: ngn(p.amount_ngn) + ngn(p.cancellation_fee_ngn) }) },
@@ -380,9 +387,10 @@ const FILL_STEPS = new Set([
   "otc.margin_remitted", "otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout",
   "otc.bank_offramp", "otc.bank_payout", "otc.lp_stablecoin_sent",
   "otc.lp_funded", "otc.lp_confirmed", "otc.ifx_received", "otc.ifx_payout", "otc.mercury_received", "otc.mercury_payout", "otc.payout_returned", "otc.payout_resent",
+  ARB, C3R,
 ]);
 const fillOf = (j) => Number(j.payload?.fill_seq) || 1;
-const ROUTE_A_STEPS = new Set(["otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout", "otc.bank_offramp", "otc.bank_payout", "otc.lp_stablecoin_sent"]);
+const ROUTE_A_STEPS = new Set(["otc.desk_funded", "otc.desk_purchase", "otc.desk_maker_fee", ARB, "otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout", "otc.bank_offramp", "otc.bank_payout", "otc.lp_stablecoin_sent"]);
 const ROUTE_B_STEPS = new Set(["otc.lp_funded", "otc.lp_confirmed", "otc.ifx_received", "otc.ifx_payout", "otc.mercury_received", "otc.mercury_payout"]);
 // Route A steps that belong to one variant only (rules.js ROUTE_A_VARIANTS)
 const VARIANT_STEP = { "otc.bridge_offramp": "BRIDGE", "otc.bridge_payout": "BRIDGE", "otc.bank_offramp": "BANK", "otc.bank_payout": "BANK", "otc.lp_stablecoin_sent": "LP" };
@@ -391,18 +399,32 @@ const VARIANT_STEP = { "otc.bridge_offramp": "BRIDGE", "otc.bridge_payout": "BRI
 const fitsFill = (type, cp) => {
   const r = String(cp?.route || "");
   if (type === "otc.lp_confirmed") return r.startsWith("B") || variantOf(cp) === "LP";
+  if (type === C3R) return r === "A"; // a route A fill is re-routed once; after it, the fill is route B
   if (ROUTE_A_STEPS.has(type)) return r === "A" && (!VARIANT_STEP[type] || VARIANT_STEP[type] === variantOf(cp));
   if (ROUTE_B_STEPS.has(type)) return r.startsWith("B");
   return true;
 };
+// A route A fill re-routed through Route B after an arbitrage sale: its live re-route C3 (C3R)
+const rerouteOf = (live, tradeId, fill) => (tradeId ? live.find((j) => j.event_type === C3R && j.payload?.trade_id === tradeId && fillOf(j) === fill) || null : null);
+// The fill's C3 payload as its later steps see it: a re-routed fill takes the C3R's route and LP
+// (rail), with no route A variant. Everything else (USD owed, client, corridor) stays the C3's.
+function fillPayload(c3, live) {
+  const cp = c3?.payload || {};
+  const rr = rerouteOf(live || liveJournals(), cp.trade_id, fillOf(c3));
+  if (!rr) return cp;
+  const { variant, ...rest } = cp;
+  return { ...rest, route: rr.payload.route, rail: rr.payload.lp_code, rerouted_from: "A", reroute_id: rr.id };
+}
 // Pick the fill a step belongs to: the one sent (fill_seq), else the earliest fill that doesn't
 // have this step yet. A trade with one fill is unchanged.
 function resolveFill(event, excludeId) {
   if (!FILL_STEPS.has(event.event_type)) return;
   const p = { ...event.payload };
-  const c3s = p.trade_id ? liveJournals(excludeId).filter((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id) : [];
-  // Fills can take different routes: a route A step belongs to a route A fill, a route B step to a route B one
-  const fits = c3s.filter((j) => fitsFill(event.event_type, j.payload));
+  const live = liveJournals(excludeId);
+  const c3s = p.trade_id ? live.filter((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id) : [];
+  // Fills can take different routes: a route A step belongs to a route A fill, a route B step to a
+  // route B one (a re-routed fill counts as route B from its C3R on)
+  const fits = c3s.filter((j) => fitsFill(event.event_type, fillPayload(j, live)));
   const fills = [...new Set((fits.length ? fits : c3s).map(fillOf))].sort((a, b) => a - b);
   const sent = Number(p.fill_seq) || 0;
   if (new Set(c3s.map(fillOf)).size < 2) delete p.fill_seq;
@@ -427,12 +449,14 @@ function resolveFillDims(event, excludeId) {
   const errors = [];
   if (!FILL_STEPS.has(event.event_type) || LINKS[event.event_type] || !event.payload?.trade_id) return errors;
   const p = { ...event.payload };
-  const c3 = liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
+  const live = liveJournals(excludeId);
+  const c3 = live.find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
   if (!c3) return errors;
+  const cp = fillPayload(c3, live); // a re-routed fill's steps take the C3R's route
   const sample = ruleByCode(event.event_type)?.sample || {};
-  const fill = fillOf(c3) > 1 ? `fill ${fillOf(c3)} (${c3.id})` : c3.id;
+  const fill = `${fillOf(c3) > 1 ? `fill ${fillOf(c3)} (${c3.id})` : c3.id}${cp.reroute_id ? `, re-routed by ${cp.reroute_id}` : ""}`;
   for (const k of ["route", "corridor"]) {
-    const want = c3.payload?.[k];
+    const want = cp[k];
     if (!want || !(k in sample || k in p)) continue;
     if (!hasValue(p[k])) p[k] = want;
     else if (String(p[k]) !== String(want)) errors.push(`${k} ${p[k]} doesn't match the conversion it settles, ${fill}: ${want}. Leave it out to take it from the fill`);
@@ -446,10 +470,11 @@ const RETURNS = new Set(["otc.payout_returned", "otc.payout_resent"]);
 function resolvePayout(event, excludeId) {
   const p = { ...event.payload };
   delete p.payout_split; // built here, never taken from the payload
-  const c3 = p.trade_id && liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
+  const live = liveJournals(excludeId);
+  const c3 = p.trade_id && live.find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
   const usd = ngn(p.usd_amount);
   if (c3 && RETURNS.has(event.event_type)) {
-    const cp = c3.payload;
+    const cp = fillPayload(c3, live); // a re-routed fill returns to, and pays from, its Route B leg
     for (const k of ["route", "variant", "corridor", "client_id", "client_name"]) if ((p[k] === undefined || p[k] === null || p[k] === "") && cp[k]) p[k] = cp[k];
     if (!p.lp_code && p.route === "B-DIRECT" && /^LP\d+$/.test(cp.rail || "")) p.lp_code = cp.rail;
   }
@@ -476,8 +501,12 @@ function resolveVariant(event, excludeId) {
   const errors = [];
   if (!VARIANT_CARRY.has(event.event_type) || !event.payload?.trade_id) return errors;
   const p = { ...event.payload };
-  const c3 = liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
-  const cp = c3?.payload;
+  const live = liveJournals(excludeId);
+  const c3 = live.find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
+  const cp = c3 ? fillPayload(c3, live) : null;
+  // A fill re-routed after an arbitrage sale has no Route A coin left to send on
+  if (cp?.reroute_id && ROUTE_A_STEPS.has(event.event_type) && !["otc.desk_maker_fee", ARB].includes(event.event_type))
+    errors.push(`${c3.id} was re-routed to ${cp.route} by ${cp.reroute_id} (arbitrage): ${ruleByCode(event.event_type)?.step || event.event_type} doesn't belong to it any more`);
   if (!cp || String(cp.route || "") !== "A") return errors;
   const v = variantOf(cp);
   const sent = p.variant === undefined || p.variant === null || p.variant === "" ? null : String(p.variant).toUpperCase();
@@ -487,6 +516,94 @@ function resolveVariant(event, excludeId) {
   if (!p.corridor && cp.corridor) p.corridor = cp.corridor;
   if (v === "LP" && !p.lp_code && /^LP\d+$/.test(cp.rail || "")) p.lp_code = cp.rail;
   if (!fitsFill(event.event_type, cp)) errors.push(`${c3.id} is a route A ${v} trade: ${ruleByCode(event.event_type)?.step || event.event_type} doesn't belong to it`);
+  event.payload = p;
+  return errors;
+}
+
+// Route A arbitrage (A2X, C3R). A2X sells the coin a route A fill bought at A2, before it moves on
+// (no swap, off-ramp or LP leg yet). C3R re-routes that fill through a Route B LP: the server sets
+// its USD owed (the fill's C3), the sale rate and proceeds (the A2X's) and its trade, fill and client.
+// After it, the fill's Route B steps take the C3R's LP as lp_code.
+const PAST_A2 = new Set(["otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout", "otc.bank_offramp", "otc.bank_payout", "otc.lp_stablecoin_sent", "otc.lp_confirmed"]);
+const fillC3 = (live, tradeId, fill) => live.find((j) => j.event_type === EV.C3 && j.payload?.trade_id === tradeId && fillOf(j) === fill) || null;
+// The USD value (LCY) of an A2X's naira and its sale rate (NGN per USD), from its 10310 line
+export function saleOf(a2x) {
+  const l = (a2x?.documents || []).flatMap((d) => (d.company === "STABYL-PAY" ? d.lines || [] : [])).find((x) => x.account_no === "10310" && x.debit > 0);
+  const proceeds = ngn(a2x?.payload?.proceeds_ngn);
+  const usd = l ? r2(l.debit) : null;
+  return { proceeds, usd, rate: usd ? proceeds / usd : null };
+}
+function resolveArbitrage(event, excludeId) {
+  const type = event.event_type;
+  const errors = [];
+  if (![ARB, C3R, ...ROUTE_B_STEPS].includes(type)) return errors;
+  const live = liveJournals(excludeId);
+  const p = { ...event.payload };
+  const byId = (id) => (hasValue(id) ? S().journals.find((j) => j.id === id) : null);
+  if (ROUTE_B_STEPS.has(type)) {
+    // A re-routed fill's LP is the C3R's
+    const c3 = p.trade_id ? fillC3(live, p.trade_id, Number(p.fill_seq) || 1) : null;
+    const cp = c3 ? fillPayload(c3, live) : null;
+    if (cp?.reroute_id && !hasValue(p.lp_code) && type !== "otc.lp_funded") p.lp_code = cp.rail;
+    if (cp?.reroute_id && type === "otc.lp_funded") errors.push(`${c3.id} was re-routed by ${cp.reroute_id}: the desk's naira already paid ${cp.rail} there, so there is no B1`);
+    event.payload = p;
+    return errors;
+  }
+  if (type === ARB) {
+    const link = byId(p.funding_journal_id);
+    const c3 = link?.event_type === EV.C3 ? link : p.trade_id ? fillC3(live, p.trade_id, Number(p.fill_seq) || 1) : null;
+    if (!c3) return errors; // the funding link reports it
+    const cp = c3.payload || {};
+    const fill = fillOf(c3);
+    const label = `${c3.id}${fill > 1 ? ` (fill ${fill})` : ""}`;
+    if (String(cp.route || "") !== "A") errors.push(`${label} is a route ${cp.route || "?"} trade: arbitrage (A2X) sells the coin a route A fill bought at A2`);
+    const mine = live.filter((j) => j.payload?.trade_id === cp.trade_id && fillOf(j) === fill);
+    const buy = mine.filter((j) => j.event_type === "otc.desk_purchase").at(-1);
+    if (!buy) errors.push(`${label} has no A2 yet: the desk sells the coin it bought at A2`);
+    const past = mine.filter((j) => PAST_A2.has(j.event_type));
+    if (past.length) errors.push(`${label} has moved on from A2 (${[...new Set(past.map((j) => j.step))].join(", ")}): the coin is no longer on the desk to sell`);
+    const again = mine.find((j) => j.event_type === ARB);
+    if (again) errors.push(`${label} already has an arbitrage sale: ${again.id}`);
+    if (buy) {
+      const asset = String(buy.payload.asset || "USDT").toUpperCase();
+      if (!hasValue(p.asset)) p.asset = asset;
+      else if (String(p.asset).toUpperCase() !== asset) errors.push(`asset ${p.asset} isn't what A2 bought (${asset})`);
+      const held = r2(ngn(buy.payload.amount_received));
+      if (!hasValue(p.amount_sold)) p.amount_sold = held;
+      else if (ngn(p.amount_sold) - held > 0.005) errors.push(`amount_sold ${fmtNum(ngn(p.amount_sold))} is more than the ${fmtNum(held)} ${asset} A2 bought`);
+    }
+    if (!hasValue(p.corridor) && cp.corridor) p.corridor = cp.corridor;
+    if (!hasValue(p.client_id) && cp.client_id) p.client_id = cp.client_id;
+    if (!hasValue(p.client_name) && cp.client_name) p.client_name = cp.client_name;
+    p.route = "A";
+    event.payload = p;
+    return errors;
+  }
+  // C3R
+  const link = byId(p.funding_journal_id);
+  const sale = link?.event_type === ARB ? link : p.trade_id ? live.find((j) => j.event_type === ARB && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1)) : null;
+  if (!sale) return errors; // the funding link reports it
+  if (!hasValue(p.funding_journal_id)) p.funding_journal_id = sale.id;
+  const fill = fillOf(sale);
+  const c3 = fillC3(live, sale.payload?.trade_id, fill);
+  if (!c3) {
+    errors.push(`${sale.id} (A2X) has no live C3 on its fill: the re-route needs the conversion it settles`);
+    return errors;
+  }
+  const cp = c3.payload || {};
+  p.trade_id = cp.trade_id;
+  if (fill > 1) p.fill_seq = fill;
+  else delete p.fill_seq;
+  for (const k of ["corridor", "client_id", "client_name"]) if (cp[k]) p[k] = cp[k];
+  const usd = c3Economics(cp).usdOwed;
+  if (hasValue(p.usd_owed) && Math.abs(ngn(p.usd_owed) - usd) > 0.005) errors.push(`usd_owed ${fmtNum(ngn(p.usd_owed))} isn't the fill's USD owed (${c3.id}: ${fmtNum(usd)}): the beneficiary is owed the same; leave it out`);
+  p.usd_owed = usd;
+  const s = saleOf(sale);
+  if (!s.rate) errors.push(`${sale.id} (A2X) has no desk naira line to take the sale rate from`);
+  else Object.assign(p, { sale_rate: Math.round(s.rate * 1e8) / 1e8, proceeds_ngn: s.proceeds });
+  if (hasValue(p.route)) p.route = String(p.route).toUpperCase();
+  const again = live.find((j) => j.event_type === C3R && j.payload?.trade_id === cp.trade_id && fillOf(j) === fill);
+  if (again) errors.push(`${c3.id}${fill > 1 ? ` (fill ${fill})` : ""} is already re-routed by ${again.id}`);
   event.payload = p;
   return errors;
 }
@@ -729,8 +846,12 @@ export function trades(eventType, valueDate) {
   // (a B2-direct only on a route B fill), labelled with that fill, so the pick names the fill
   const perFill = (t) => {
     if (!t.c3s?.length) return []; // no conversion yet: nothing for a fill step to settle
+    const live = liveJournals();
     return t.c3s
-      .filter((c3) => fitsFill(eventType, c3.payload))
+      .filter((c3) => fitsFill(eventType, fillPayload(c3, live)))
+      // A2X: only a fill whose A2 is in and whose coin hasn't moved on; no route A step after a re-route
+      .filter((c3) => (eventType === ARB ? t.js.some((j) => j.event_type === "otc.desk_purchase" && fillOf(j) === fillOf(c3)) && !t.js.some((j) => PAST_A2.has(j.event_type) && fillOf(j) === fillOf(c3)) : true))
+      .filter((c3) => !(ROUTE_A_STEPS.has(eventType) && ![ARB, "otc.desk_maker_fee"].includes(eventType) && fillPayload(c3, live).reroute_id))
       .sort((a, b) => fillOf(a) - fillOf(b))
       .map((c3) => ({ c3, holding: fillHolding(t.js, fillOf(c3)) }))
       // One per fill, except the swap: its legs (A3a USDT→USDC, A3b USDC→OUSD) each post once
@@ -738,10 +859,11 @@ export function trades(eventType, valueDate) {
         eventType === "otc.stablecoin_conversion" ? !!nextSwap(holding, variantOf(c3.payload)) : !t.steps.some((s) => s.event_type === eventType && s.fill === fillOf(c3)),
       )
       .map(({ c3, holding }) => {
-        const cp = c3.payload || {};
+        const cp = fillPayload(c3, live);
         const e = c3Economics(cp);
         return {
           holding, // the coin the fill holds now (after A2 and any swaps): what its next step sends
+          rerouted_from: cp.rerouted_from || null,
           next_swap: nextSwap(holding, variantOf(cp)),
           ...t,
           route: cp.route || t.route,
@@ -812,6 +934,7 @@ const STEP_EVENT = {
   "otc.bank_offramp": "A3D", "otc.bank_payout": "A4B", "otc.lp_stablecoin_sent": "A3L",
   "otc.lp_funded": "B1", "otc.lp_confirmed": "B2D", "otc.ifx_received": "B2VR", "otc.ifx_payout": "B2VP", "otc.mercury_received": "B2IR", "otc.mercury_payout": "B2IP",
   "otc.margin_remitted": "C4", "otc.payout_returned": "R1", "otc.payout_resent": "R2",
+  [ARB]: "A2X", [C3R]: "C3R",
 };
 // What a fill needs after its C3, by route and route A variant (optional steps: A2B maker fee,
 // A3C off-ramp, an A3 swap on BANK / LP, R1 / R2)
@@ -912,7 +1035,16 @@ export function tradeTracker(query = {}) {
         const route = String(cp.route || "");
         const steps = all.filter((j) => STEP_EVENT[j.event_type] && fillOf(j) === fill).map((j) => ({ ...brief(j), code: STEP_EVENT[j.event_type] }));
         const variant = variantOf(cp);
-        const need = (FILL_PATH[variant && variant !== "BRIDGE" ? `A/${variant}` : route] || ["C4"]).filter((c) => !(prefunded && (c === "A1" || c === "B1")));
+        // Arbitrage: an A2X sale, and the re-route C3 (C3R) that moves the fill to a Route B LP. The
+        // fill then needs the new route's payout steps without B1 (C3R paid the LP), then C4.
+        const sale = ok.find((j) => j.event_type === ARB && fillOf(j) === fill) || null;
+        const reroute = ok.find((j) => j.event_type === C3R && fillOf(j) === fill) || null;
+        const newRoute = reroute ? String(reroute.payload?.route || "") : null;
+        const basePath = FILL_PATH[variant && variant !== "BRIDGE" ? `A/${variant}` : route] || ["C4"];
+        const need = (sale || reroute
+          ? ["A1", "A2", "A2X", "C3R", ...(FILL_PATH[newRoute] || []).filter((c) => c !== "B1" && c !== "C4"), "C4"]
+          : basePath
+        ).filter((c) => !(prefunded && (c === "A1" || c === "B1")));
         const done = (c) => steps.some((x) => x.code === c && x.status === "posted");
         const path = need.map((code) => {
           const s = steps.filter((x) => x.code === code);
@@ -932,6 +1064,9 @@ export function tradeTracker(query = {}) {
         // Charges on this fill: its C3 and the steps entered for it (staged, queued or posted), and
         // its share of the trade's cost of funds (by the naira it converted)
         const charges = chargeLines(ok.filter((j) => j.id === c3.id || (STEP_EVENT[j.event_type] && fillOf(j) === fill)), ar);
+        // Arbitrage gain: 40130 on the fill's re-route C3 (USD), valued in NGN at the fill's actual rate
+        const arbUsd = r2((reroute?.documents || []).flatMap((d) => (d.company === "STABYL-PAY" ? d.lines || [] : [])).filter((l) => l.account_no === "40130").reduce((t, l) => t + l.credit - l.debit, 0));
+        const arbNgn = r2(arbUsd * ar);
         const share = c3Total > 0 ? (ngn(cp.principal_ngn) + ngn(cp.fee_ngn)) / c3Total : 0;
         for (const i of cof) {
           const v = r2(i.ngn * share);
@@ -941,9 +1076,11 @@ export function tradeTracker(query = {}) {
         return {
           fill,
           c3: brief(c3),
-          route,
-          variant,
-          rail: cp.rail || null,
+          route: newRoute || route,
+          rerouted_from: reroute ? route : null,
+          reroute: reroute ? brief(reroute) : null,
+          variant: reroute ? null : variant,
+          rail: reroute ? reroute.payload?.lp_code || null : cp.rail || null,
           ngn: r2(ngn(cp.principal_ngn) + ngn(cp.fee_ngn)),
           usd_owed: e.usdOwed,
           client_sell_rate: Number(clientSell(cp)) || null, // the client's rate (the lock's)
@@ -955,15 +1092,23 @@ export function tradeTracker(query = {}) {
           fx_forward_usd: fwdUsd,
           charges_ngn: charges.total, // charges, fees & recharges (positive = a cost)
           charges: charges.items,
-          gross_pnl: r2(expectedSpread - e.variance + fwdNgn - charges.total),
+          arbitrage_gain_usd: arbUsd, // 40130 on the re-route C3 (positive = a gain)
+          arbitrage_gain_ngn: arbNgn,
+          gross_pnl: r2(expectedSpread - e.variance + fwdNgn + arbNgn - charges.total),
           path,
           extras,
           // The next step to enter: the first on the path not yet staged or posted (a staged C3
           // waits for its checker, but its A1 / B1 can already be entered)
           ...(() => {
             const code = path.find((x) => !ENTERED.has(x.status) && x.status !== "failed")?.code || null;
-            return { next: code, next_event: code ? CODE_EVENT[code] : null };
+            // The re-route C3 links to the arbitrage sale, not the C3
+            return { next: code, next_event: code ? CODE_EVENT[code] : null, ...(code === "C3R" && sale ? { next_sources: [sale.id] } : {}) };
           })(),
+          // Arbitrage can replace the route A steps after A2: the coin is bought and still on the desk
+          arbitrage_available:
+            route === "A" && !sale && !reroute && steps.some((x) => x.code === "A2" && ENTERED.has(x.status)) && !steps.some((x) => PAST_A2.has(x.event_type)),
+          // The coin the fill holds after A2 (and any swaps): what an arbitrage sale sells
+          holding: route === "A" ? fillHolding(ok, fill) : null,
           complete: c3.status === "posted" && need.every(done),
         };
       })
@@ -1060,6 +1205,7 @@ export function tradeTracker(query = {}) {
       expected_spread: total("expected_spread"),
       execution_variance: total("execution_variance"),
       fx_forward_ngn: total("fx_forward_ngn"),
+      arbitrage_gain_ngn: total("arbitrage_gain_ngn"),
       // Charges, fees & recharges: the fills' and the trade's own (P2, C2R, …)
       charges_ngn: fills.length ? r2(total("charges_ngn") + tradeCharges.total) : null,
       trade_charges: tradeCharges.items,
@@ -1077,6 +1223,81 @@ export function tradeTracker(query = {}) {
     .reverse();
   const counts = Object.fromEntries(TRACKER_STATES.map((s) => [s, rows.filter((r) => r.state === s).length]));
   return { as_of: now().slice(0, 10), counts, total: rows.length, rows: filtered };
+}
+
+// ── Route A arbitrage ──────────────────────────────────────────────────────────────────────────
+// POST /api/v1/trades/:trade_id/arbitrage: one form stages the arbitrage sale (A2X) and the re-route
+// C3 (C3R) together. dry_run previews the sale and works out the re-route's figures; a C3R that
+// fails validation rejects the A2X it was staged with, so nothing is left half done. direct
+// (technical user) approves and posts both, the sale first.
+const REROUTES = ["B-DIRECT", "B-VIA", "B-INC"];
+export async function stageArbitrage(tradeId, body = {}, actor, { dryRun = false, direct = false, source = "console" } = {}) {
+  const live = liveJournals();
+  const fill = Number(body.fill) || 1;
+  const c3 = fillC3(live, String(tradeId), fill);
+  if (!c3) throw new ApiError(404, `Trade ${tradeId} has no live C3${fill > 1 ? ` for fill ${fill}` : ""}`);
+  const valueDate = body.value_date || now().slice(0, 10);
+  const route = String(body.route || "").toUpperCase();
+  const lpCode = String(body.lp_code || "").toUpperCase();
+  const lpRate = ngn(body.lp_rate);
+  const base = String(body.external_id || `${tradeId}-${fill}-ARB-${Date.now()}`);
+  const saleEvent = {
+    event_type: ARB,
+    external_id: `${base}-A2X`,
+    value_date: valueDate,
+    payload: {
+      trade_id: c3.payload.trade_id,
+      ...(fill > 1 ? { fill_seq: fill } : {}),
+      funding_journal_id: c3.id,
+      ...(hasValue(body.asset) ? { asset: body.asset } : {}),
+      ...(hasValue(body.amount_sold) ? { amount_sold: ngn(body.amount_sold) } : {}),
+      proceeds_ngn: ngn(body.proceeds_ngn),
+    },
+  };
+  const rerouteEvent = (saleId) => ({
+    event_type: C3R,
+    external_id: `${base}-C3R`,
+    value_date: valueDate,
+    payload: { trade_id: c3.payload.trade_id, funding_journal_id: saleId, route, lp_code: lpCode, lp_rate: lpRate },
+  });
+  // The re-route's figures, as C3R will post them
+  const figures = (proceedsNgn, saleUsd) => {
+    const usd = c3Economics(c3.payload).usdOwed;
+    const ngnToLp = r2(usd * lpRate);
+    const saleRate = saleUsd ? proceedsNgn / saleUsd : null;
+    const gainUsd = saleRate ? r2(usd - r2(ngnToLp / saleRate)) : null;
+    const ar = Number(actualBuy(c3.payload)) || 0;
+    return { usd_owed: usd, sale_rate: saleRate ? Math.round(saleRate * 10000) / 10000 : null, ngn_to_lp: ngnToLp, ngn_left: r2(proceedsNgn - ngnToLp), gain_usd: gainUsd, gain_ngn: gainUsd != null ? r2(gainUsd * ar) : null };
+  };
+  const checks = [];
+  if (!REROUTES.includes(route)) checks.push(`route must be ${REROUTES.join(", ")}`);
+  if (!/^LP\d{2}$/.test(lpCode)) checks.push("lp_code must be the LP's code (LP01…LP99)");
+  if (!(lpRate > 0)) checks.push("lp_rate must be positive (NGN per USD the LP charges)");
+  if (dryRun) {
+    const sale = preview(saleEvent, { source });
+    const saleLine = (sale.documents || []).flatMap((d) => d.lines || []).find((l) => l.account_no === "10310" && l.debit > 0);
+    const f = figures(ngn(body.proceeds_ngn), saleLine ? saleLine.debit : null);
+    if (f.ngn_left < -0.005) checks.push(`The LP needs NGN ${fmtNum(f.ngn_to_lp)}, more than the NGN ${fmtNum(ngn(body.proceeds_ngn))} the sale raises`);
+    const warnings = f.gain_usd != null && f.gain_usd < 0 ? [`The arbitrage loses USD ${fmtNum(-f.gain_usd)}: the LP's rate is above the sale rate`] : [];
+    return { dry_run: true, valid: sale.valid && !checks.length, errors: [...sale.errors, ...checks], warnings: [...sale.warnings, ...warnings], trade_id: c3.payload.trade_id, fill, c3_id: c3.id, sale, reroute: { route, lp_code: lpCode, lp_rate: lpRate, ...f } };
+  }
+  if (checks.length) throw new ApiError(422, checks.join("; "));
+  const sale = submit(saleEvent, actor, { source });
+  if (sale.status !== "draft") return { trade_id: c3.payload.trade_id, fill, sale, reroute: null, errors: sale.errors || [] };
+  const reroute = submit(rerouteEvent(sale.id), actor, { source });
+  if (reroute.status !== "draft") {
+    reject(reroute.id, actor, "Arbitrage aborted: the re-route C3 failed validation; its sale is rejected with it");
+    reject(sale.id, actor, `Arbitrage aborted: the re-route C3 ${reroute.id} failed (${(reroute.errors || []).join("; ")})`);
+    return { trade_id: c3.payload.trade_id, fill, sale: find(sale.id), reroute: find(reroute.id), errors: reroute.errors || [] };
+  }
+  if (!direct) return { trade_id: c3.payload.trade_id, fill, sale, reroute, errors: [], figures: figures(ngn(sale.payload?.proceeds_ngn), saleOf(sale).usd) };
+  // direct: the sale first, so the re-route's link is posted when it is approved
+  approve(sale.id, actor, { self: true });
+  const postedSale = await post(sale.id, actor);
+  if (postedSale.status !== "posted") return { trade_id: c3.payload.trade_id, fill, sale: postedSale, reroute, errors: [`${sale.id} didn't post: the re-route ${reroute.id} stays staged`] };
+  approve(reroute.id, actor, { self: true });
+  const postedReroute = await post(reroute.id, actor);
+  return { trade_id: c3.payload.trade_id, fill, sale: postedSale, reroute: postedReroute, errors: [], figures: figures(ngn(sale.payload?.proceeds_ngn), saleOf(sale).usd) };
 }
 
 /**
@@ -1421,7 +1642,7 @@ export function fundingSources(eventType) {
   const lockOf = (tradeId) => tradeId && live.concat(S().journals.filter((j) => j.status === "recorded")).find((j) => j.event_type === "otc.rate_agreed" && j.payload?.trade_id === tradeId);
   // Deposits are read as their pot (depositPot): a deposit on its own is its own pot
   const deps = live.filter((j) => j.event_type === EV.C2);
-  const OPEN_ACCTS = [["21010", true], ["13013", false], ["11010", false]];
+  const OPEN_ACCTS = [["21010", true], ["13013", false], ["11010", false], ["10310", false]];
   const rows = [];
   for (const t of live.filter((j) => spec.targets.includes(j.event_type))) {
     const sources = t.event_type === EV.C3 ? t.funding?.sources || [] : [t.id];
@@ -1431,6 +1652,7 @@ export function fundingSources(eventType) {
     const open = {};
     const potOpen = {};
     for (const [acct, credit] of OPEN_ACCTS) {
+      if (acct === "10310" && eventType !== C3R) continue; // desk naira: only what a re-route C3 pays the LP from
       const b = book("STABYL-PAY", acct, "NGN");
       let amt = openIn(book, acct, credit);
       potOpen[acct] = amt;
@@ -1470,6 +1692,10 @@ export function fundingSources(eventType) {
           : !live.some((j) => j.event_type === EV.C3 && (j.funding?.sources || []).includes(t.id))
         : eventType === "otc.prefunded_client_paid"
           ? (open["11010"]?.ngn || 0) > 0.005
+          : eventType === ARB // a route A fill with its A2 in and the coin still on the desk
+          ? String(t.payload?.route || "") === "A" && live.some((j) => j.event_type === "otc.desk_purchase" && j.payload?.trade_id === t.payload?.trade_id && fillOf(j) === fillOf(t)) && !live.some((j) => (PAST_A2.has(j.event_type) || j.event_type === ARB) && j.payload?.trade_id === t.payload?.trade_id && fillOf(j) === fillOf(t))
+          : eventType === C3R // the sale's naira still on 10310, not yet re-routed
+          ? (open["10310"]?.ngn || 0) > 0.005 && !live.some((j) => j.event_type === C3R && (j.funding?.links || []).includes(t.id))
           : (open["13013"]?.ngn || 0) > 0.005 && !(prefunded && eventType !== "otc.margin_remitted");
     if (!usable) continue;
     // A C3 is one fill: A1 / A-route steps only for a route A fill, B1 / B-route steps only for a
@@ -1616,7 +1842,8 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const lockWarnings = resolveLock(event);
   resolveFill(event, excludeId);
   stampCharges(event);
-  const variantErrors = [...resolveFillDims(event, excludeId), ...resolveVariant(event, excludeId), ...resolveAccrual(event, excludeId)];
+  const arbErrors = resolveArbitrage(event, excludeId);
+  const variantErrors = [...arbErrors, ...resolveFillDims(event, excludeId), ...resolveVariant(event, excludeId), ...resolveAccrual(event, excludeId)];
   const repayment = resolveRepayment(event, excludeId);
   if (PAYOUTS.has(event.event_type)) resolvePayout(event, excludeId);
   const deposit = event.event_type === EV.C2 ? resolveDeposit(event, excludeId) : event.event_type === EV.P2 ? resolvePrefunding(event) : { errors: [], warnings: [] };
@@ -1630,6 +1857,11 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   built.funding = link.funding;
   built.assignedTradeId = started || link.assigned || null;
   built.derived = link.derived || null;
+  // Arbitrage: the fields the server set, shown read-only in the console (as FROM_C3's are)
+  if (event.event_type === C3R || event.event_type === ARB) {
+    const keys = event.event_type === C3R ? ["usd_owed", "sale_rate", "proceeds_ngn", "corridor"] : ["route", "corridor", "asset", "amount_sold"];
+    built.derived = { ...(built.derived || {}), ...Object.fromEntries(keys.filter((k) => hasValue(event.payload?.[k])).map((k) => [k, event.payload[k]])) };
+  }
   return built;
 }
 const assignedNote = (built) => built.assignedTradeId && { action: "trade_id", by: "engine", note: `Trade ID ${built.assignedTradeId} assigned (its steps post as ${built.assignedTradeId}-<fill><step>)` };

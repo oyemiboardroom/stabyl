@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ChevronDown, ChevronRight, Plus, RefreshCw, X } from "lucide-react";
-import { api } from "@/lib/api";
+import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, Plus, RefreshCw, X } from "lucide-react";
+import { api, arbitrage } from "@/lib/api";
+import { notify } from "@/lib/toast";
 import { formatDate, formatMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import StatusPill from "@/components/StatusPill";
@@ -107,7 +108,7 @@ export default function TradeTracker() {
       ) : data.rows.length ? (
         <div className="space-y-3">
           {data.rows.map((t) => (
-            <TradeCard key={t.trade_id} t={t} expanded={open[t.trade_id] ?? t.state === "partially_filled"} onToggle={() => setOpen((o) => ({ ...o, [t.trade_id]: !(o[t.trade_id] ?? t.state === "partially_filled") }))} />
+            <TradeCard key={t.trade_id} t={t} onChanged={load} expanded={open[t.trade_id] ?? t.state === "partially_filled"} onToggle={() => setOpen((o) => ({ ...o, [t.trade_id]: !(o[t.trade_id] ?? t.state === "partially_filled") }))} />
           ))}
         </div>
       ) : (
@@ -119,7 +120,8 @@ export default function TradeTracker() {
   );
 }
 
-function TradeCard({ t, expanded, onToggle }) {
+function TradeCard({ t, expanded, onToggle, onChanged }) {
+  const [arbFill, setArbFill] = useState(null);
   const st = STATES[t.state] || STATES.awaiting_deposit;
   const base = t.prefunded ? t.converted : t.deposited;
   return (
@@ -145,6 +147,17 @@ function TradeCard({ t, expanded, onToggle }) {
         </div>
       </button>
 
+      {arbFill && (
+        <ArbitrageModal
+          t={t}
+          f={arbFill}
+          onClose={() => setArbFill(null)}
+          onDone={() => {
+            setArbFill(null);
+            onChanged?.();
+          }}
+        />
+      )}
       {expanded && (
         <div className="border-t border-border">
           <Figures t={t} />
@@ -182,7 +195,14 @@ function TradeCard({ t, expanded, onToggle }) {
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">
-                      {f.route}
+                      {f.rerouted_from ? (
+                        <span title={`Re-routed from route ${f.rerouted_from} after an arbitrage sale (A2X → C3R)`}>
+                          <span className="text-muted-foreground">{f.rerouted_from} → </span>
+                          {f.route}
+                        </span>
+                      ) : (
+                        f.route
+                      )}
                       {f.rail ? <span className="text-muted-foreground"> · {f.rail}</span> : null}
                     </td>
                     <td className="px-3 py-3 text-right font-mono">{rate(f.client_sell_rate)}</td>
@@ -210,9 +230,16 @@ function TradeCard({ t, expanded, onToggle }) {
                       {f.complete ? (
                         <span className="text-[hsl(158_52%_21%)]">Done</span>
                       ) : f.next_event ? (
-                        <StepButton step={{ event_type: f.next_event, trade: t.trade_id, fill: f.fill, sources: [f.c3.id] }} title={`Enter ${f.next} for fill ${f.fill}`}>
-                          {f.next}
-                        </StepButton>
+                        <div className="flex items-center gap-1">
+                          <StepButton step={{ event_type: f.next_event, trade: t.trade_id, fill: f.fill, sources: f.next_sources || [f.c3.id] }} title={`Enter ${f.next} for fill ${f.fill}`}>
+                            {f.next}
+                          </StepButton>
+                          {f.arbitrage_available && (
+                            <button type="button" className="btn btn-ghost !px-2 !py-[3px] !text-[11px]" onClick={() => setArbFill(f)} title="Sell the A2 coin back for naira on Stabyl Pro and re-route this fill through a Route B LP (A2X + C3R)">
+                              <ArrowLeftRight className="h-3 w-3" /> Arbitrage
+                            </button>
+                          )}
+                        </div>
                       ) : (
                         <span title="Every step is entered: waiting for a checker">—</span>
                       )}
@@ -333,6 +360,7 @@ function PnlModal({ m, label, charges, onClose }) {
     ["Expected spread", m.expected_spread, "40110 at the lock day's market"],
     ["Execution variance", -m.execution_variance, "40190: executed vs quoted rate"],
     ["FX forward gain / (loss)", m.fx_forward_ngn, "79050"],
+    ...(m.arbitrage_gain_ngn ? [["Arbitrage gain / (loss)", m.arbitrage_gain_ngn, "40130 on the re-route C3 (C3R): naira left after the desk's coin was sold and the LP paid"]] : []),
     ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines, with the cost of funds P7 recharges (50160)"],
   ];
   return (
@@ -400,6 +428,146 @@ function PnlModal({ m, label, charges, onClose }) {
             </table>
           )}
           <p className="mt-3 text-[11px] text-muted-foreground">Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps. Cost of funds: each P6 accrual on the trade plus the console's cost-of-funds markup, as the monthly P7 recharges it to Stabyl Payments, shared across fills by the naira each converted.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Route A arbitrage: sell the coin A2 bought back for naira on Stabyl Pro (A2X), and re-route the fill
+// through a Route B LP paid from that naira (C3R) for the same USD owed. Both are staged together
+// (server: stageArbitrage); the figures come from a dry run as the form changes.
+const REROUTES = ["B-DIRECT", "B-VIA", "B-INC"];
+const todayIso = () => new Date().toISOString().slice(0, 10);
+function ArbitrageModal({ t, f, onClose, onDone }) {
+  const asset = f.holding?.asset || "USDT";
+  const [form, setForm] = useState({ amount_sold: f.holding?.amount ?? "", proceeds_ngn: "", lp_rate: "", route: "B-DIRECT", lp_code: "LP01", value_date: todayIso() });
+  const [check, setCheck] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(null);
+  const set = (k) => (e) => setForm((x) => ({ ...x, [k]: e.target.value }));
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  // Amounts may be typed with thousands separators (1,440 or 10 068 963)
+  const amount = (v) => Number(String(v ?? "").replace(/[,\s]/g, ""));
+  const body = { fill: f.fill, asset, amount_sold: amount(form.amount_sold), proceeds_ngn: amount(form.proceeds_ngn), lp_rate: amount(form.lp_rate), route: form.route, lp_code: form.lp_code.trim().toUpperCase(), value_date: form.value_date };
+  const ready = body.amount_sold > 0 && body.proceeds_ngn > 0 && body.lp_rate > 0 && /^LP\d{2}$/.test(body.lp_code);
+  // Dry run as the form changes
+  useEffect(() => {
+    if (!ready) return setCheck(null);
+    let live = true;
+    const timer = setTimeout(async () => {
+      try {
+        const r = await arbitrage(t.trade_id, body, { dryRun: true });
+        if (live) setCheck(r);
+      } catch (e) {
+        if (live) setCheck({ valid: false, errors: [e.data?.errors?.join("; ") || e.message], warnings: [] });
+      }
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [ready, form.amount_sold, form.proceeds_ngn, form.lp_rate, form.route, form.lp_code, form.value_date]);
+  async function submit() {
+    setBusy(true);
+    setFailed(null);
+    try {
+      const r = await arbitrage(t.trade_id, body);
+      notify(`Arbitrage staged for ${t.trade_id}: ${r.sale.id} (A2X) and ${r.reroute.id} (C3R), waiting for a checker`);
+      onDone();
+    } catch (e) {
+      setFailed(e.data?.errors?.join("; ") || e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const rr = check?.reroute;
+  const field = (label, k, props = {}) => (
+    <label className="block">
+      <span className="eyebrow">{label}</span>
+      <input value={form[k]} onChange={set(k)} className="field mt-1 w-full font-mono" {...props} />
+    </label>
+  );
+  const figures = rr
+    ? [
+        ["USD owed to the beneficiary (unchanged)", formatMoney(rr.usd_owed, "USD")],
+        ["Sale rate (NGN per USD)", rate(rr.sale_rate)],
+        [`Naira paid to ${body.lp_code} @ ${rate(body.lp_rate)}`, ngn(rr.ngn_to_lp)],
+        ["Naira left on 10310 (the desk's own)", ngn(rr.ngn_left)],
+        ["Arbitrage gain (40130)", `${formatMoney(rr.gain_usd, "USD")} · ${ngn(rr.gain_ngn)}`, rr.gain_usd < 0],
+      ]
+    : [];
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 text-left" role="dialog" aria-modal="true" aria-label="Route A arbitrage">
+      <div className="absolute inset-0 bg-foreground/20 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-md border border-border bg-card shadow-lg">
+        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
+          <div>
+            <p className="eyebrow">Arbitrage: re-route to Route B</p>
+            <p className="mt-1 font-mono text-[12.5px]">
+              {t.trade_id} · fill {f.fill}
+            </p>
+            <p className="mt-1 text-[11.5px] text-muted-foreground">
+              Sells the {asset} A2 bought on Stabyl Pro (A2X), then a re-route C3 (C3R) pays a Route B LP from that naira for the same USD owed. The original C3 and its revenue stay as booked; the naira left is the gain. The fill then pays out on the new route (no B1), then C4.
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-sm p-1 text-muted-foreground hover:text-foreground">
+            <X className="h-4 w-4" strokeWidth={1.6} />
+          </button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 px-5 py-4">
+          {field(`${asset} sold`, "amount_sold", { inputMode: "decimal" })}
+          {field("Naira received (NGN)", "proceeds_ngn", { inputMode: "decimal", placeholder: "from the Pro fill" })}
+          {field("LP rate (NGN per USD)", "lp_rate", { inputMode: "decimal" })}
+          <label className="block">
+            <span className="eyebrow">Route</span>
+            <select value={form.route} onChange={set("route")} className="field mt-1 w-full">
+              {REROUTES.map((r) => (
+                <option key={r}>{r}</option>
+              ))}
+            </select>
+          </label>
+          {field("LP code", "lp_code", { placeholder: "LP01" })}
+          {field("Value date", "value_date", { type: "date" })}
+        </div>
+        <div className="border-t border-border px-5 py-4">
+          {!ready ? (
+            <p className="text-[12px] text-muted-foreground">Enter the naira received, the LP's rate and its code (LP01…LP99) to see the figures. Amounts must be numbers.</p>
+          ) : !check ? (
+            <p className="text-[12px] text-muted-foreground">Working out the figures…</p>
+          ) : (
+            <>
+              <table className="w-full text-[12.5px]">
+                <tbody>
+                  {figures.map(([k, v, bad]) => (
+                    <tr key={k} className="border-b border-border/60 last:border-0">
+                      <td className="py-1.5 pr-2">{k}</td>
+                      <td className={cn("py-1.5 text-right font-mono", bad && "text-destructive")}>{v}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {[...(check.errors || [])].map((e) => (
+                <p key={e} className="mt-2 text-[12px] text-destructive">{e}</p>
+              ))}
+              {[...(check.warnings || [])].map((w) => (
+                <p key={w} className="mt-2 text-[12px] text-[hsl(32_60%_30%)]">{w}</p>
+              ))}
+            </>
+          )}
+          {failed && <p className="mt-2 text-[12px] text-destructive">{failed}</p>}
+        </div>
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-primary" disabled={!ready || !check?.valid || busy} onClick={submit}>
+            {busy ? "Staging…" : "Stage A2X + C3R"}
+          </button>
         </div>
       </div>
     </div>

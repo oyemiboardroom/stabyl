@@ -25,6 +25,22 @@ const EVENTS = [
   ["otc.bridge_offramp", "BRIDGE-OFR-20261208-77", "2026-12-08", { trade_id: "TRD-20261208-0051", ousd_sent: 34479.31, usd_received: 34479.31, gas_usd: 0.9, route: "A", corridor: "NGN-USD" }, "stage"],
   ["otc.bridge_payout", "BRIDGE-PO-20261208-77", "2026-12-08", { trade_id: "TRD-20261208-0051", usd_amount: 34482.76, swift: true, payments: 1, beneficiary: "Guangzhou Agri Machinery", route: "A", corridor: "NGN-USD" }, "stage"],
   ["otc.margin_remitted", "KPAY-STL-882030", "2026-12-08", { amount_ngn: 542239.4, corridor: "NGN-USD", trade_id: "TRD-20261208-0051" }, "stage"],
+  // OTC – Route A arbitrage: after A2 the desk sells the USDT back on Stabyl Pro at 1460 (A2X) and the
+  // fill is re-routed to LP01 at 1440 (C3R) for the same USD 6,896.55; NGN 137,931 is left on 10310
+  // (40130 gain USD 94.47). LP01 has confirmed the payout (B2-direct); the margin (C4) is staged.
+  ["otc.client_deposit", "KPAY-STL-882510", "2026-12-10", { trade_id: "TRD-20261210-0071", client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", amount_ngn: 10005000, corridor: "NGN-USD" }, "post"],
+  ["otc.conversion_executed", "TRD-20261210-0071", "2026-12-10", { trade_id: "TRD-20261210-0071", client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }, "post"],
+  ["otc.desk_funded", "KPAY-STL-882514", "2026-12-10", { trade_id: "TRD-20261210-0071", corridor: "NGN-USD" }, "post"],
+  ["otc.desk_purchase", "PRO-DESK-FILL-55301", "2026-12-10", { trade_id: "TRD-20261210-0071", amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, corridor: "NGN-USD", route: "A" }, "post"],
+  ["otc.desk_arbitrage_sale", "PRO-DESK-SELL-55302", "2026-12-10", { trade_id: "TRD-20261210-0071", asset: "USDT", amount_sold: 6896.55, proceeds_ngn: 10068963 }, "post"],
+  ["otc.conversion_rerouted", "TRD-20261210-0071-RR", "2026-12-10", { trade_id: "TRD-20261210-0071", route: "B-DIRECT", lp_code: "LP01", lp_rate: 1440 }, "post"],
+  ["otc.lp_confirmed", "LP01-CONF-20261210-0071", "2026-12-10", { trade_id: "TRD-20261210-0071", usd_amount: 6896.55 }, "post"],
+  ["otc.margin_remitted", "KPAY-STL-882530", "2026-12-10", { trade_id: "TRD-20261210-0071", corridor: "NGN-USD" }, "stage"],
+  // OTC – a Route A fill at A2, the coin still on the desk: the tracker offers A3 or Arbitrage
+  ["otc.client_deposit", "KPAY-STL-882540", "2026-12-10", { trade_id: "TRD-20261210-0072", client_id: "CL-1077", client_name: "Kanem Agro Exports", amount_ngn: 20010000, corridor: "NGN-USD" }, "post"],
+  ["otc.conversion_executed", "TRD-20261210-0072", "2026-12-10", { trade_id: "TRD-20261210-0072", client_id: "CL-1077", client_name: "Kanem Agro Exports", principal_ngn: 20000000, fee_ngn: 10000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }, "post"],
+  ["otc.desk_funded", "KPAY-STL-882544", "2026-12-10", { trade_id: "TRD-20261210-0072", corridor: "NGN-USD" }, "post"],
+  ["otc.desk_purchase", "PRO-DESK-FILL-55310", "2026-12-10", { trade_id: "TRD-20261210-0072", amount_ngn: 19793098.5, asset: "USDT", amount_received: 13793.1, corridor: "NGN-USD", route: "A" }, "post"],
   // OTC – today's new inflow, open until its own ticket settles
   ["otc.client_deposit", "KPAY-STL-882417", "2026-12-09", { trade_id: "TRD-20261209-0007", client_id: "CL-1090", client_name: "Benue Pharma Ltd", amount_ngn: 20010000, corridor: "NGN-USD" }, "post"],
   // OTC – Route B-via: the LP pays IFX, Stabyl Payments pays out from IFX (payout staged)

@@ -530,6 +530,43 @@ check("Route A variant BANK: USDC → Augustus 10450 → payout; 10310, 10322, 1
   assert.ok(build("otc.bank_offramp", { usdc_sent: 1, usd_received: 1, route: "A", corridor: "NGN-USD" }).errors.some((e) => e.includes("variant BANK")), "BRIDGE trade refused");
 });
 
+check("Route A arbitrage: USDT sold on Pro (A2X), re-routed to an LP (C3R); 40130 = the naira left; 21020 clears via B2D", () => {
+  const SP = "STABYL-PAY";
+  const a = { route: "A", corridor: "NGN-USD" };
+  const b = { route: "B-DIRECT", corridor: "NGN-USD" };
+  const js = chain([
+    ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }],
+    ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, rail: "STABYLPRO", ...a }],
+    ["otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, ...a }],
+    ["otc.desk_purchase", { amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, ...a }],
+    // Sold back at 1460: NGN 10,068,963
+    ["otc.desk_arbitrage_sale", { asset: "USDT", amount_sold: 6896.55, proceeds_ngn: 10068963, ...a }],
+    // The LP charges 1440 for the same USD 6,896.55: NGN 9,931,032; NGN 137,931 is left
+    ["otc.conversion_rerouted", { usd_owed: 6896.55, sale_rate: 1460, proceeds_ngn: 10068963, lp_rate: 1440, lp_code: "LP01", ...b }],
+    ["otc.lp_confirmed", { usd_amount: 6896.55, lp_code: "LP01", ...b }],
+    ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD" }],
+  ]);
+  for (const acct of ["10321", "11510", "21020", "21010", "13013"]) assert.deepEqual(netOf(js, SP, acct), [0, 0], acct);
+  assert.deepEqual(netOf(js, SP, "10310"), [137931, 94.47], "the naira left stays on the desk, carried at the sale rate");
+  assert.deepEqual(netOf(js, SP, "40130"), [-94.47, -94.47], "gain = USD owed − NGN to the LP ÷ sale rate");
+  const sale = js[4].documents[0];
+  assert.deepEqual([line(sale, "10310").debit, line(sale, "10321").credit, line(sale, "10310").rate_source], [6896.55, 6896.55, "sale rate"]);
+  assert.ok(!sale.lines.some((l) => /^[4-7]/.test(l.account_no)), "the sale itself has no P&L");
+  const rr = js[5].documents[0];
+  assert.deepEqual([line(rr, "11510").debit, line(rr, "11510").dims.RAIL, line(rr, "10310").amount_fcy, line(rr, "10310").credit], [6896.55, "LP01", 9931032, 6802.08]);
+  assert.deepEqual([line(rr, "40130").credit, line(rr, "40130").dims.ROUTE, line(rr, "40130").dims.RAIL], [94.47, "B-DIRECT", "LP01"]);
+  assert.equal(js[5].memo.rows.find((r) => r[0].startsWith("Naira left"))[1], 137931);
+  // An LP dearer than the sale: a loss, debited to 40130 with a warning
+  const loss = build("otc.conversion_rerouted", { usd_owed: 1000, sale_rate: 1440, lp_rate: 1450, lp_code: "LP02", ...b });
+  assert.deepEqual([line(loss.documents[0], "40130").debit, loss.warnings.some((w) => w.includes("loses"))], [6.94, true]);
+  // Refused: a route A re-route, no LP code, USDC that isn't what A2 can hold
+  assert.ok(build("otc.conversion_rerouted", { usd_owed: 1, sale_rate: 1460, lp_rate: 1440, lp_code: "LP01", ...a }).errors.some((e) => e.includes("B-DIRECT, B-VIA or B-INC")));
+  assert.ok(build("otc.conversion_rerouted", { usd_owed: 1, sale_rate: 1460, lp_rate: 1440, lp_code: "", ...b }).errors.some((e) => e.includes("lp_code")));
+  assert.ok(build("otc.desk_arbitrage_sale", { asset: "OUSD", amount_sold: 1, proceeds_ngn: 1460, ...a }).errors.some((e) => e.includes("USDT or USDC")));
+  assert.equal(stageCode(RULES.find((r) => r.code === "otc.desk_arbitrage_sale"), {}), "A2X");
+  assert.equal(stageCode(RULES.find((r) => r.code === "otc.conversion_rerouted"), {}), "C3R");
+});
+
 check("Route A variant LP: USDT → external LP (11510) → LP confirms payout; 10321, 11510 and 21020 clear", () => {
   const SP = "STABYL-PAY";
   const a = { route: "A", variant: "LP", corridor: "NGN-USD" };

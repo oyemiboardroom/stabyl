@@ -121,11 +121,26 @@ A route A trade settles one of three ways. The C3 carries `variant`; ROUTE stays
 
 The trade tracker expects A1, A2, A3D, A4B, C4 (BANK) or A1, A2, A3L, B2D, C4 (LP). R1 / R2 return to and pay from 10450 (fee 50110) or 11510 (fee 50120 / 21510), and the payout-liability control lists them under AUGUSTUS or the LP's code.
 
+## Route A arbitrage (re-route to B)
+
+After A2 the desk holds the USDT (USDC on BANK) it bought for the fill. When Stabyl Pro's bid is rich, the desk can sell that coin back for naira and pay a Route B LP from the naira for the **same USD owed**, keeping what's left as an arbitrage gain. In the trade tracker a route A fill whose A2 is in, with the coin still on the desk, shows **Arbitrage** beside its A3 button. The form takes the coin sold (default: what A2 bought), the naira received, the LP's rate, the route (B-DIRECT, B-VIA or B-INC) and the LP code. It previews the figures, then stages both journals for a checker.
+
+| Step | Event | Stabyl Payments |
+|---|---|---|
+| A2X | `otc.desk_arbitrage_sale` | Dr 10310 `proceeds_ngn` / Cr 10321 (or 10322), HOLDER OWN, at the coin's USD value. The naira is carried at proceeds ÷ that value (the sale rate), so A2X has no P&L. Links to the fill's C3 |
+| C3R | `otc.conversion_rerouted` | Dr 11510 `usd_owed` (RAIL = the LP) / Cr 10310 `usd_owed × lp_rate` at the sale rate / Cr **40130 OTC Arbitrage Gain** for the difference (a loss is a debit, with a warning). Links to the A2X |
+
+- **The original C3 stays as booked.** 21010, 21020 and its 40110 / 40120 / 40190 aren't touched, so the beneficiary is owed what the lock said and nothing is counted twice. C3R's `usd_owed` is the fill's C3's, set by the server (a different value is refused), as are the sale rate and proceeds from the A2X.
+- **The gain** is the naira left on 10310 at the sale rate. Worked example: USD 6,896.55 bought at 1435, sold at 1460 for NGN 10,068,963; the LP charges 1440, NGN 9,931,032; NGN 137,931 is left, a gain of USD 94.47. The leftover naira stays on 10310 as the desk's own. 40130 carries ROUTE = the new route and RAIL = the LP, and counts in route margin and in the tracker's Gross P&L (valued at the fill's actual rate).
+- **After C3R the fill is route B.** It needs that route's payout steps without B1 (C3R paid the LP): B2D, or B2VR + B2VP, or B2IR + B2IP, then C4 as usual (the original margin, linked to the original C3). Those steps, and R1 / R2, take the route and the LP's code from the C3R. Route A steps after A2 (A3…, A4, A3D, A4B, A3L) and B1 are refused on a re-routed fill, and the payout-liability control lists its 21020 under the LP, IFX or Mercury.
+- **Refused:** A2X before A2, after the coin moved on (a swap, off-ramp or LP leg), or twice on a fill; C3R on a route A leg, without an LP code, twice on a fill, or when the LP needs more naira than the sale raised. The C3R can be approved only once its A2X is posted.
+- **API:** `POST /api/v1/trades/{trade_id}/arbitrage` `{ fill?, amount_sold?, proceeds_ngn, lp_rate, route, lp_code, value_date?, external_id?, direct? }` stages both (external IDs `<external_id>-A2X` and `-C3R`); if the C3R fails, both are rejected and the call returns 422 with the reasons. `?dry_run=true` returns `reroute: { usd_owed, sale_rate, ngn_to_lp, ngn_left, gain_usd, gain_ngn }`. The two events can also be sent to `/events` one after the other (the C3R with `funding_journal_id` of the A2X, or its `trade_id`).
+
 ## Document numbers
 
 Every document posts under **Document No. = `STB-<Unix timestamp>-<fill><step code>`**, at most BC's 20 characters (e.g. `STB-1765843200-1C3`). The stamp is the 10-digit Unix time, in seconds, at which the document was staged; the stage is the fill number (1 unless the trade is filled in parts) followed by the step code.
 
-- **Trade steps share one stamp: the trade ID.** A trade's first step (the C1, or the C2 or P2 when there is no rate lock) gets a new trade ID, `STB-<stamp>`; every later step and fill posts under it: `STB-1765843200-1C1`, `-1C2`, `-1C3`, `-2C3`, `-1A1`, `-1A3A`, `-1A4A5`, `-2B1`, `-1C4`… Filter BC's General Ledger Entries on `STB-1765843200*` to see the whole trade. Step codes: C1, C2 (top-ups C2B, C2C…), C3, C4, A1, A2, A2B, A3A, A3B, A3C, A4A5, A3D, A4B, A3L, B1, B2D, B2VR, B2VP, B2IR, B2IP, P1, P2, P3 (P3B…), P4, P5, P6 (later accruals P6B, P6C…), C2R, R1, R2. A3a and A3b are told apart by the asset converted into (OUSD = A3B). The same step twice for one fill of a trade is refused at staging.
+- **Trade steps share one stamp: the trade ID.** A trade's first step (the C1, or the C2 or P2 when there is no rate lock) gets a new trade ID, `STB-<stamp>`; every later step and fill posts under it: `STB-1765843200-1C1`, `-1C2`, `-1C3`, `-2C3`, `-1A1`, `-1A3A`, `-1A4A5`, `-2B1`, `-1C4`… Filter BC's General Ledger Entries on `STB-1765843200*` to see the whole trade. Step codes: C1, C2 (top-ups C2B, C2C…), C3, C3R (re-route after arbitrage), C4, A1, A2, A2B, A2X (arbitrage sale), A3A, A3B, A3C, A4A5, A3D, A4B, A3L, B1, B2D, B2VR, B2VP, B2IR, B2IP, P1, P2, P3 (P3B…), P4, P5, P6 (later accruals P6B, P6C…), C2R, R1, R2. A3a and A3b are told apart by the asset converted into (OUSD = A3B). The same step twice for one fill of a trade is refused at staging.
 - **Every other document** (batch mode, C5, P7, treasury, rebalancing, manual journals) gets a stamp of its own, with its rule's step as the stage (`STB-1765843260-1T2`, `-1MJ`). A manual journal sent with its own `document_no`, and withdrawals posted under their withdrawal reference, keep that number.
 - **Stamps never repeat.** A new stamp is the current second, or one past the last stamp handed out, so two documents staged in the same second differ and one trade's filter never shows another's documents. A preview shows the next stamp without taking it. A correction keeps its document's stamp.
 - **Older numbers stay.** Documents already in BC keep their `TRD-…-C3` / `OTC-YYMMDD-nnnn` numbers, and a trade begun under `TRD-` numbers keeps posting under them until it is done, so its filter still works.
@@ -201,7 +216,7 @@ All 14 controls in the guide's table run from **OTC controls** in the console (`
 | Margin remittance | C3 margin (principal + fee − NGN paid) vs C4 by trade, and for the day | — |
 | Facility | 25010, 25020; 11010 open items each backed by a P2 | KongaPay facility statement (principal and interest) |
 | Execution variance | 40190 ÷ C3 USD volume by day, route and rail, in bps | — (alert above the threshold) |
-| Route margin | (40110 + 40120 − 40190 − 50110…50160) ÷ USD volume, month to date, by route, costs by rail | — (against the target per route) |
+| Route margin | (40110 + 40120 + 40130 − 40190 − 50110…50160) ÷ USD volume, month to date, by route, costs by rail | — (against the target per route) |
 | Fixed-cost allocation (monthly) | C5 and P7 posted with ROUTE and CORRIDOR on every line; a Stabyl, Inc. recharge (Cr 13016) posted | — |
 | FX sanity | 79010 with PRODUCT = OTC, per company | — |
 | Payout ageing | 21020 open items older than T+2 business days; payouts with no open liability | — |
@@ -326,6 +341,7 @@ In Stabyl Payments, 13013 clears at its book rate and the naira moves at the BC 
 ## Seeded scenario (Dec 2026)
 
 - OTC Route B-direct trade using the guide's per-transaction figures, fully settled (C2 → C3 → B1 → B2 → C4)
+- A Route A trade re-routed through LP01 after an arbitrage sale (A2X → C3R → B2D, C4 staged; 40130 gain USD 94.47), and a Route A fill at A2 where the tracker offers A3 or Arbitrage
 - OTC Route A trade using the guide's batch figures, part-way through settlement. The client-funds control flags NGN 542,239.40 of margin not yet remitted (C4 is staged)
 - A Blotter trade with no `route`, which fails validation ("ROUTE is mandatory": gap D12)
 - A late September accrual that BC rejects (outside the allowed posting dates, 1 Oct – 31 Dec 2026)
