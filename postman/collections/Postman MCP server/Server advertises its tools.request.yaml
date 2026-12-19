@@ -1,0 +1,26 @@
+$kind: mcp-request
+id: 77ded2a416f7e53bf038b71f
+description: Connects without calling anything and checks what the server advertises.
+order: 1000
+transport: sse
+url: '{{mcpUrl}}'
+settings:
+  version: auto
+scripts:
+  - type: afterConnect
+    code: |-
+      const tools = pm.response.tools || [];
+      const byName = Object.fromEntries(tools.map(t => [t.name, t]));
+
+      pm.test('offers tools', () => pm.expect(tools.length).to.be.above(0));
+      pm.test('offers the tools these checks call', () => {
+        pm.expect(byName).to.have.property('getAuthenticatedUser');
+        pm.expect(byName).to.have.property('getWorkspace');
+      });
+      pm.test('the tools these checks call are marked read-only', () => {
+        pm.expect(byName.getAuthenticatedUser.annotations.readOnlyHint).to.eql(true);
+        pm.expect(byName.getWorkspace.annotations.readOnlyHint).to.eql(true);
+      });
+      pm.test('getWorkspace requires workspaceId', () => {
+        pm.expect(byName.getWorkspace.inputSchema.required).to.include('workspaceId');
+      });

@@ -1,0 +1,17 @@
+$kind: mcp-request
+description: A workspace ID that doesn't exist comes back as isError with a "not found" message, not a crash.
+order: 4000
+transport: sse
+url: '{{mcpUrl}}'
+settings:
+  version: auto
+message: |-
+  {"method": "tools/call", "params": {"name": "getWorkspace", "arguments": {"workspaceId": "00000000-0000-0000-0000-000000000000"}}}
+scripts:
+  - type: afterResponse
+    code: |-
+      const result = pm.response.result || {};
+      pm.test('reported as a tool error', () => pm.expect(result.isError).to.eql(true));
+      pm.test('says the workspace was not found', () => {
+        pm.expect(result.content[0].text.toLowerCase()).to.include('not found');
+      });

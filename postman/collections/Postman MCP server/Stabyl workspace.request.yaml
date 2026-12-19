@@ -1,0 +1,21 @@
+$kind: mcp-request
+description: getWorkspace returns the workspace this repo is bound to.
+order: 3000
+transport: sse
+url: '{{mcpUrl}}'
+settings:
+  version: auto
+message: |-
+  {"method": "tools/call", "params": {"name": "getWorkspace", "arguments": {"workspaceId": "{{stabylWorkspaceId}}"}}}
+scripts:
+  - type: afterResponse
+    code: |-
+      const result = pm.response.result || {};
+      pm.test('tool succeeded', () => pm.expect(result.isError).to.not.eql(true));
+
+      const body = JSON.parse(result.content[0].text);
+      pm.test('returns the requested workspace', () => {
+        pm.expect(body.workspace.id).to.eql(pm.variables.get('stabylWorkspaceId'));
+        pm.expect(body.workspace.name).to.be.a('string').and.not.empty;
+        pm.expect(body.workspace.visibility).to.be.a('string');
+      });
