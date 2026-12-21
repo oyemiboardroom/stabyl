@@ -2,7 +2,7 @@
   "info": {
     "name": "Stabyl GL – technical user",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Tests the technical user (stabyl-platform) against the Stabyl GL staging API.\n\nSet up: an admin issues the key in the console (Users → stabyl-platform → Issue key). In Postman, create an environment with a variable `apiKey` (type: secret) holding it, and select that environment. Don't save the key in this collection.\n\nRun the folders in order. Folders 1–3 change nothing in Business Central. Folder 4 posts to Business Central on whatever environment `baseUrl` points at: 4a records a rate lock (C1, no G/L entry); 4b posts the client's deposit (C2) for that trade to BC."
+    "description": "Tests the technical user (stabyl-platform) against the Stabyl GL staging API.\n\nSet up: an admin issues the key in the console (Users → stabyl-platform → Issue key). In Postman, create an environment with a variable `apiKey` (type: secret) holding it, and select that environment. Don't save the key in this collection.\n\nRun the folders in order. Folders 1–3 change nothing in Business Central. Folder 4 posts to Business Central on whatever environment `baseUrl` points at: 4a records a rate lock (C1, no G/L entry); 4b posts the client's deposit (C2) for that trade to BC.\n\nFolder 7 posts the full treasury cycle (BR1, BR3, OS2–OS6) to Business Central and reconciles it: run it against a local server with BC_MODE=live (postman/environments/local)."
   },
   "auth": {
     "type": "bearer",
@@ -56,6 +56,14 @@
     },
     {
       "key": "arbProceeds",
+      "value": ""
+    },
+    {
+      "key": "runTag",
+      "value": ""
+    },
+    {
+      "key": "treasuryReconBefore",
       "value": ""
     }
   ],
@@ -804,6 +812,683 @@
               }
             },
             "description": "Stages both for a checker (add \"direct\": true to approve and post them to BC as well). If the C3R fails validation both are rejected and the call returns 422 with the reasons. The fill is then route B-DIRECT: its next step is B2D."
+          }
+        }
+      ]
+    },
+    {
+      "name": "7 Treasury cycle (posts to BC)",
+      "description": "Posts the Treasury Revenue guide's full cycle to Business Central, in order, as direct events: Bridge USDB rewards and the switch to OUSD (BR1, BR3, dated 31 Oct 2026, so BC must allow posting from 2026-10-31), the November Open Standard fee accrued, trued up, received and swept (OS2, OS4, OS3, OS5) and a USDC → OUSD conversion via Codex (OS6). Then reads the treasury control and the BC FX reconciliation.\n\nEvery run posts a new set to BC: external IDs carry {{runTag}}, set fresh by the first request. Run it against a local server (postman/environments/local) with BC_MODE=live, never production.\n\nThe reconciliation runs before and after: the run passes when it leaves every treasury account's console-vs-BC difference where it was (a sandbox whose console state was reset keeps older entries in BC, so a zero difference isn't expected).",
+      "item": [
+        {
+          "name": "Reconcile with BC (before)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"runTag\", String(Date.now()));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"live reconciliation, not skipped\", () => pm.expect(r.skipped).to.be.undefined);",
+                  "const ACCTS = [\"10322\", \"10323\", \"10325\", \"10326\"];",
+                  "const key = (x) => JSON.stringify({ lcy: x.lcy_difference, fcy: (x.currencies || []).map((f) => [f.currency, f.difference]).sort() });",
+                  "const snapshot = (r) => Object.fromEntries((r.rows || []).filter((x) => x.company === \"STABYL-PAY\" && ACCTS.includes(x.account_no)).map((x) => [x.account_no, key(x)]));",
+                  "pm.collectionVariables.set(\"treasuryReconBefore\", JSON.stringify(snapshot(r)));",
+                  "console.log(\"before\", pm.collectionVariables.get(\"treasuryReconBefore\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Records the console-vs-BC difference on the treasury accounts before posting. A sandbox whose state was reset keeps older entries in BC, so the run is judged on whether it changes the difference, not on a zero difference.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/bc-fx-reconciliation?as_of=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "bc-fx-reconciliation"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "2026-12-31"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "BR1 Bridge USDB rewards",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"BR1 posted to BC\", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || \"\")).to.eql(\"posted\"));",
+                  "pm.test(\"live, not simulated\", () => pm.expect(r.bc && r.bc.mode).to.eql(\"live\"));",
+                  "pm.test(\"TREASURY in Stabyl Payments\", () => { pm.expect(r.product).to.eql(\"TREASURY\"); pm.expect(r.documents.map((d) => d.company)).to.eql([\"STABYL-PAY\"]); });",
+                  "pm.test(\"BC G/L entry range for every document\", () => r.documents.forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an(\"object\"); pm.expect(e.gl_entry_from).to.be.a(\"number\"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));",
+                  "const acct = (no) => r.documents[0].lines.filter((l) => l.account_no === no);",
+                  "pm.test(\"10325 in USDB, 40320 credited $1,000\", () => { pm.expect(acct(\"10325\")[0].currency).to.eql(\"USDB\"); pm.expect(acct(\"40320\")[0].credit).to.eql(1000); });",
+                  "console.log(\"BR1\", r.id, r.status, r.document_no, JSON.stringify(r.bc && r.bc.entries));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Dr 10325 (USDB, HOLDER OWN) / Cr 40320 at fair value. The last day BR2 allows.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"treasury.bridge_rewards\",\n  \"external_id\": \"PM-TRS-BR1-{{runTag}}\",\n  \"value_date\": \"2026-10-31\",\n  \"payload\": {\n    \"period\": \"2026-10\",\n    \"usdb_amount\": 1000,\n    \"usdb_price\": 1\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "BR3 Bridge USDB switched to OUSD",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"BR3 posted to BC\", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || \"\")).to.eql(\"posted\"));",
+                  "pm.test(\"live, not simulated\", () => pm.expect(r.bc && r.bc.mode).to.eql(\"live\"));",
+                  "pm.test(\"TREASURY in Stabyl Payments\", () => { pm.expect(r.product).to.eql(\"TREASURY\"); pm.expect(r.documents.map((d) => d.company)).to.eql([\"STABYL-PAY\"]); });",
+                  "pm.test(\"BC G/L entry range for every document\", () => r.documents.forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an(\"object\"); pm.expect(e.gl_entry_from).to.be.a(\"number\"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));",
+                  "const acct = (no) => r.documents[0].lines.filter((l) => l.account_no === no);",
+                  "pm.test(\"two 10325 lines, OUSD in and USDB out\", () => pm.expect(acct(\"10325\").map((l) => l.currency).sort()).to.eql([\"OUSD\", \"USDB\"]));",
+                  "pm.test(\"$1 value difference to 79010\", () => pm.expect(acct(\"79010\")[0].debit).to.eql(1));",
+                  "console.log(\"BR3\", r.id, r.status, r.document_no, JSON.stringify(r.bc && r.bc.entries));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Dr 10325 OUSD at fair value ($999) / Cr 10325 USDB at carrying value ($1,000); $1 to 79010.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"treasury.bridge_usdb_to_ousd\",\n  \"external_id\": \"PM-TRS-BR3-{{runTag}}\",\n  \"value_date\": \"2026-10-31\",\n  \"payload\": {\n    \"usdb_amount\": 1000,\n    \"ousd_amount\": 1000,\n    \"ousd_price\": 0.999,\n    \"holder\": \"OWN\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "OS2 Open Standard fee accrued",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"OS2 posted to BC\", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || \"\")).to.eql(\"posted\"));",
+                  "pm.test(\"live, not simulated\", () => pm.expect(r.bc && r.bc.mode).to.eql(\"live\"));",
+                  "pm.test(\"TREASURY in Stabyl Payments\", () => { pm.expect(r.product).to.eql(\"TREASURY\"); pm.expect(r.documents.map((d) => d.company)).to.eql([\"STABYL-PAY\"]); });",
+                  "pm.test(\"BC G/L entry range for every document\", () => r.documents.forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an(\"object\"); pm.expect(e.gl_entry_from).to.be.a(\"number\"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));",
+                  "const acct = (no) => r.documents[0].lines.filter((l) => l.account_no === no);",
+                  "pm.test(\"Dr 11610 / Cr 40310 $34,000\", () => { pm.expect(acct(\"11610\")[0].debit).to.eql(34000); pm.expect(acct(\"40310\")[0].credit).to.eql(34000); });",
+                  "console.log(\"OS2\", r.id, r.status, r.document_no, JSON.stringify(r.bc && r.bc.entries));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Month-end accrual, net presentation: Dr 11610 / Cr 40310 $34,000.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"treasury.os_fee_accrual\",\n  \"external_id\": \"PM-TRS-OS2-{{runTag}}\",\n  \"value_date\": \"2026-11-30\",\n  \"payload\": {\n    \"period\": \"2026-11\",\n    \"amount_usd\": 34000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "OS4 Statement true-up",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"OS4 posted to BC\", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || \"\")).to.eql(\"posted\"));",
+                  "pm.test(\"live, not simulated\", () => pm.expect(r.bc && r.bc.mode).to.eql(\"live\"));",
+                  "pm.test(\"TREASURY in Stabyl Payments\", () => { pm.expect(r.product).to.eql(\"TREASURY\"); pm.expect(r.documents.map((d) => d.company)).to.eql([\"STABYL-PAY\"]); });",
+                  "pm.test(\"BC G/L entry range for every document\", () => r.documents.forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an(\"object\"); pm.expect(e.gl_entry_from).to.be.a(\"number\"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));",
+                  "const acct = (no) => r.documents[0].lines.filter((l) => l.account_no === no);",
+                  "pm.test(\"$120 true-up\", () => pm.expect(acct(\"40310\")[0].credit).to.eql(120));",
+                  "console.log(\"OS4\", r.id, r.status, r.document_no, JSON.stringify(r.bc && r.bc.entries));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Statement says $34,120: Dr 11610 / Cr 40310 $120.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"treasury.os_fee_trueup\",\n  \"external_id\": \"PM-TRS-OS4-{{runTag}}\",\n  \"value_date\": \"2026-12-09\",\n  \"payload\": {\n    \"period\": \"2026-11\",\n    \"statement_usd\": 34120,\n    \"accrued_usd\": 34000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "OS3 Fee received in OUSD",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"OS3 posted to BC\", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || \"\")).to.eql(\"posted\"));",
+                  "pm.test(\"live, not simulated\", () => pm.expect(r.bc && r.bc.mode).to.eql(\"live\"));",
+                  "pm.test(\"TREASURY in Stabyl Payments\", () => { pm.expect(r.product).to.eql(\"TREASURY\"); pm.expect(r.documents.map((d) => d.company)).to.eql([\"STABYL-PAY\"]); });",
+                  "pm.test(\"BC G/L entry range for every document\", () => r.documents.forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an(\"object\"); pm.expect(e.gl_entry_from).to.be.a(\"number\"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));",
+                  "const acct = (no) => r.documents[0].lines.filter((l) => l.account_no === no);",
+                  "pm.test(\"10326 in OUSD at fair value\", () => { pm.expect(acct(\"10326\")[0].currency).to.eql(\"OUSD\"); pm.expect(acct(\"10326\")[0].debit).to.eql(34051.76); });",
+                  "pm.test(\"11610 cleared $34,120\", () => pm.expect(acct(\"11610\")[0].credit).to.eql(34120));",
+                  "pm.test(\"$68.24 to 79010\", () => pm.expect(acct(\"79010\")[0].debit).to.eql(68.24));",
+                  "console.log(\"OS3\", r.id, r.status, r.document_no, JSON.stringify(r.bc && r.bc.entries));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "34,120 OUSD into the rewards wallet (10326) at $0.998 settles 11610 $34,120; the $68.24 value difference goes to 79010.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"treasury.os_fee_received\",\n  \"external_id\": \"PM-TRS-OS3-{{runTag}}\",\n  \"value_date\": \"2026-12-09\",\n  \"payload\": {\n    \"period\": \"2026-11\",\n    \"ousd_received\": 34120,\n    \"ousd_price\": 0.998,\n    \"accrued_usd\": 34120\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "OS5 Rewards swept to treasury",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"OS5 posted to BC\", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || \"\")).to.eql(\"posted\"));",
+                  "pm.test(\"live, not simulated\", () => pm.expect(r.bc && r.bc.mode).to.eql(\"live\"));",
+                  "pm.test(\"TREASURY in Stabyl Payments\", () => { pm.expect(r.product).to.eql(\"TREASURY\"); pm.expect(r.documents.map((d) => d.company)).to.eql([\"STABYL-PAY\"]); });",
+                  "pm.test(\"BC G/L entry range for every document\", () => r.documents.forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an(\"object\"); pm.expect(e.gl_entry_from).to.be.a(\"number\"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));",
+                  "const acct = (no) => r.documents[0].lines.filter((l) => l.account_no === no);",
+                  "pm.test(\"10326 → 10323, gas to 50140\", () => { pm.expect(acct(\"10323\")[0].amount_fcy).to.eql(34120); pm.expect(acct(\"10326\")[0].amount_fcy).to.eql(34120); pm.expect(acct(\"50140\")[0].debit).to.eql(0.9); });",
+                  "console.log(\"OS5\", r.id, r.status, r.document_no, JSON.stringify(r.bc && r.bc.entries));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "34,120 OUSD from 10326 to the DFNS treasury wallet 10323; gas $0.90 to 50140.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"treasury.rewards_transfer\",\n  \"external_id\": \"PM-TRS-OS5-{{runTag}}\",\n  \"value_date\": \"2026-12-10\",\n  \"payload\": {\n    \"amount_ousd\": 34120,\n    \"to_account\": \"10323\",\n    \"gas_usd\": 0.9\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "OS6 USDC converted into OUSD (Codex)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"OS6 posted to BC\", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || \"\")).to.eql(\"posted\"));",
+                  "pm.test(\"live, not simulated\", () => pm.expect(r.bc && r.bc.mode).to.eql(\"live\"));",
+                  "pm.test(\"TREASURY in Stabyl Payments\", () => { pm.expect(r.product).to.eql(\"TREASURY\"); pm.expect(r.documents.map((d) => d.company)).to.eql([\"STABYL-PAY\"]); });",
+                  "pm.test(\"BC G/L entry range for every document\", () => r.documents.forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an(\"object\"); pm.expect(e.gl_entry_from).to.be.a(\"number\"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));",
+                  "const acct = (no) => r.documents[0].lines.filter((l) => l.account_no === no);",
+                  "pm.test(\"$40 spread to 50135\", () => pm.expect(acct(\"50135\")[0].debit).to.eql(40));",
+                  "console.log(\"OS6\", r.id, r.status, r.document_no, JSON.stringify(r.bc && r.bc.entries));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Dr 10323 100,000 OUSD / Cr 10322 100,040 USDC; $40 spread to 50135, gas $1.20 to 50140.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"treasury.ousd_conversion\",\n  \"external_id\": \"PM-TRS-OS6-{{runTag}}\",\n  \"value_date\": \"2026-12-11\",\n  \"payload\": {\n    \"from_asset\": \"USDC\",\n    \"amount_sent\": 100040,\n    \"ousd_received\": 100000,\n    \"rail\": \"CODEX\",\n    \"gas_usd\": 1.2,\n    \"holder\": \"OWN\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Treasury control",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "console.log(JSON.stringify(r).slice(0, 2000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Treasury guide §7: accrual vs receipt by period, OUSD wallet registration, conversion spread and gas by partner, Bridge cut-off.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/treasury",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "treasury"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Reconcile with BC (after): the run moved BC and the console alike",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const ACCTS = [\"10322\", \"10323\", \"10325\", \"10326\"];",
+                  "const key = (x) => JSON.stringify({ lcy: x.lcy_difference, fcy: (x.currencies || []).map((f) => [f.currency, f.difference]).sort() });",
+                  "const snapshot = (r) => Object.fromEntries((r.rows || []).filter((x) => x.company === \"STABYL-PAY\" && ACCTS.includes(x.account_no)).map((x) => [x.account_no, key(x)]));",
+                  "const was = JSON.parse(pm.collectionVariables.get(\"treasuryReconBefore\") || \"{}\");",
+                  "const now = snapshot(r);",
+                  "pm.test(\"10325 is reconciled (multi-asset account)\", () => pm.expect(now).to.have.property(\"10325\"));",
+                  "for (const a of ACCTS) pm.test(`${a}: console-vs-BC difference unchanged by the run`, () => pm.expect(now[a] || \"none\").to.eql(was[a] || \"none\"));",
+                  "const zero = (r.rows || []).filter((x) => x.company === \"STABYL-PAY\" && ACCTS.includes(x.account_no) && !x.ok);",
+                  "if (zero.length) console.log(\"Differences that were there before the run:\", JSON.stringify(zero.map((x) => [x.account_no, x.issues])));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Same reconciliation after the 7 postings. Every treasury account's difference must be what it was before: what the console booked, BC booked, in LCY and in each coin.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/bc-fx-reconciliation?as_of=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "bc-fx-reconciliation"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "2026-12-31"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "8 Bridge invoices (reads and a dry run)",
+      "item": [
+        {
+          "name": "Invoices keyed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"each invoice adds up\", () => pm.response.json().data.forEach((i) => pm.expect(Math.abs(i.lines.reduce((s, l) => s + l.amount, 0) - i.total)).to.be.below(0.011)));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Bridge's monthly invoices as keyed (Statements → Bridge invoices).",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bridge/invoices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "bridge",
+                "invoices"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Transaction history, November",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"every row tagged\", () => pm.response.json().data.forEach((r) => pm.expect([\"EXCLUDED\", \"DISCOUNTED\", \"STANDARD\"]).to.include(r.bucket)));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Imported rows, tagged with their orchestration bucket and the invoice line they drive.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bridge/activity?period=2026-11",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "bridge",
+                "activity"
+              ],
+              "query": [
+                {
+                  "key": "period",
+                  "value": "2026-11"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Recon October (INV23477)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const v = (line, cat) => (pm.response.json().variances.find((x) => x.line === line && x.category === cat) || {}).amount;",
+                  "pm.test(\"orchestration billed at 7.5 bps after the 13 Oct amendment: 205.16\", () => pm.expect(v(\"Orchestration\", \"RATE\")).to.eql(205.16));",
+                  "pm.test(\"OUSD → GBP payouts billed as standard: 369.83\", () => pm.expect(v(\"Orchestration\", \"CLASSIFICATION\")).to.eql(369.83));",
+                  "pm.test(\"to dispute 575.49\", () => pm.expect(pm.response.json().dispute_total).to.eql(575.49));",
+                  "pm.test(\"minimum not billed 2,563.15 (pro-rated 17,096.77)\", () => { const r = pm.response.json(); pm.expect(r.minimum).to.eql(17096.77); pm.expect(r.minimum_shortfall).to.eql(2563.15); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "The br2 workpaper for October, from the seeded history and invoice. On data other than the seed the figures differ.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bridge/invoices/2026-10/recon",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "bridge",
+                "invoices",
+                "2026-10",
+                "recon"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Recon November (INV25757)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const v = (line, cat) => (pm.response.json().variances.find((x) => x.line === line && x.category === cat) || {}).amount;",
+                  "pm.test(\"orchestration rate: 35.88 to dispute\", () => pm.expect(v(\"Orchestration\", \"RATE\")).to.eql(35.88));",
+                  "pm.test(\"VA volume billed at 0.05% not 0.10%: 59.27 in Stabyl's favour\", () => pm.expect(v(\"Virtual Account Volume Fee\", \"RATE\")).to.eql(-59.27));",
+                  "pm.test(\"minimum not billed 19,044.30\", () => pm.expect(pm.response.json().minimum_shortfall).to.eql(19044.3));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "The br2 workpaper for November.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bridge/invoices/2026-11/recon",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "bridge",
+                "invoices",
+                "2026-11",
+                "recon"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Preview an invoice journal (BI), dry run",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"valid\", () => pm.expect(r.errors).to.eql([]));",
+                  "const lines = r.documents[0].lines;",
+                  "pm.test(\"Cr 20110 AP the invoice total\", () => pm.expect(lines.find((l) => l.account_no === \"20110\").credit).to.eql(10));",
+                  "pm.test(\"server filled the month's accruals\", () => pm.expect(r.payload).to.have.property(\"accrued_usd\"));",
+                  "pm.test(\"warns that the September minimum wasn't billed\", () => pm.expect(r.warnings.join(\" \")).to.include(\"minimum\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Builds BI without staging it. September is used so it doesn't clash with a month that already has a BI.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.bridge_invoice\",\n  \"external_id\": \"PM-BI-{{$timestamp}}\",\n  \"value_date\": \"2026-10-01\",\n  \"payload\": {\n    \"invoice_no\": \"PM-PREVIEW\",\n    \"period\": \"2026-09\",\n    \"lines\": [\n      {\n        \"name\": \"Wire Fee\",\n        \"qty\": 1,\n        \"rate\": 10,\n        \"amount\": 10\n      }\n    ],\n    \"total\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         }
       ]

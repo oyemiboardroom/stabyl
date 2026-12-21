@@ -129,6 +129,7 @@ route("GET", "/api/v1/rules/:code", ({ params }) => svc.rulesCatalog().find((r) 
 // ── events (the staging API the Stabyl platform calls) ──
 route("GET", "/api/v1/trades", ({ query }) => svc.trades(query.event_type, query.value_date));
 route("GET", "/api/v1/trade-tracker", ({ query }) => svc.tradeTracker(query));
+route("GET", "/api/v1/pro-tracker", ({ query }) => svc.proTracker(query));
 // Route A arbitrage: stage the arbitrage sale (A2X) and the re-route C3 (C3R) together; ?dry_run=true
 // previews them. direct: true (technical user) also approves and posts both.
 route("POST", "/api/v1/trades/:trade_id/arbitrage", async ({ params, body, query, actor, user, via, res }) => {
@@ -267,6 +268,25 @@ route("POST", "/api/v1/matches", ({ body, actor, res }) => {
 });
 route("DELETE", "/api/v1/matches/:id", ({ params }) => svc.unmatch(params.id));
 route("DELETE", "/api/v1/statement-imports/:id", ({ params }) => svc.deleteStatementImport(params.id));
+// Bridge invoices: Bridge's transaction history and monthly invoices, reconciled against each other
+// and the order form; the invoice journal (BI) is staged from a keyed invoice
+route("GET", "/api/v1/bridge/activity", ({ query }) => svc.bridgeActivity(query));
+route("POST", "/api/v1/bridge/activity", ({ body, actor, res }) => {
+  res.statusCode = 201;
+  return svc.importBridgeActivity(body, actor);
+});
+route("DELETE", "/api/v1/bridge/activity", ({ query }) => svc.deleteBridgeActivity(query));
+route("GET", "/api/v1/bridge/invoices", () => svc.bridgeInvoices());
+route("POST", "/api/v1/bridge/invoices", ({ body, actor, res }) => {
+  res.statusCode = 201;
+  return svc.addBridgeInvoice(body, actor);
+});
+route("DELETE", "/api/v1/bridge/invoices/:invoice_no", ({ params }) => svc.deleteBridgeInvoice(params.invoice_no));
+route("GET", "/api/v1/bridge/invoices/:period/recon", ({ params, query }) => svc.bridgeInvoiceRecon(params.period, query.as_of || undefined));
+route("POST", "/api/v1/bridge/invoices/:invoice_no/stage", ({ params, body, actor, via, res }) => {
+  res.statusCode = 201;
+  return svc.stageBridgeInvoice(params.invoice_no, body, actor, { source: via === "key" ? "api" : "console" });
+});
 route("GET", "/api/v1/stats", () => svc.stats());
 
 // ── Business Central (simulated) ──

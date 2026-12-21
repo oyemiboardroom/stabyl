@@ -10,6 +10,12 @@
 //   npm run bc:setup -- --rates oxr        today's rates from Open Exchange Rates
 //   npm run bc:setup -- --fix-reval        turn off Source Currency Revaluation on Stabyl accounts
 //
+// Financial statements: assigns every Stabyl posting account to its statement line (a G/L Account
+// Category, STATEMENT_LINES in domain.js), adds the Stabyl lines that BC's standard category tree
+// lacks, then regenerates BC's Balance Sheet, Income Statement, Cash Flow and Retained Earnings
+// reports from them and sets those reports to ACTIVE (BC creates them as DRAFT, a blocked status).
+// Needs extension 1.0.0.13, which also creates the accounting periods the reports need.
+//
 // Fails when BC would revalue a Stabyl account itself (Source Currency Revaluation on, or
 // Exch. Rate Adjustment entries already posted): the console's fx.revaluation does that, and
 // BC's adjustment doesn't reverse, so the two would double-count (docs/BC-SETUP.md).
@@ -17,10 +23,11 @@
 // Also reports whether Binary Stream MEM is installed and whether COMPANY is Global
 // Dimension 1 (a hard failure when BC_REQUIRE_MEM=true).
 //
-// Never changes or deletes existing records; it only adds missing ones (and, when asked,
-// sets the LCY code and the allowed posting dates in General Ledger Setup).
+// Never deletes records. It adds missing ones, sets the statement line of Stabyl's own accounts
+// and the status of the four standard financial reports (and, when asked, the LCY code and the
+// allowed posting dates in General Ledger Setup).
 import fs from "node:fs";
-import { ACCOUNTS, COMPANIES, DEFAULT_RATES, DIMENSIONS } from "./domain.js";
+import { ACCOUNTS, COMPANIES, DEFAULT_RATES, DIMENSIONS, STATEMENT_LINES } from "./domain.js";
 import { ALL_BATCHES } from "./bc.js";
 import { bcConfig, customApiPath, missingLiveSettings } from "./bcConfig.js";
 import { dateRange, fetchOxrRates, NGN_PEGGED } from "./oxr.js";
@@ -225,6 +232,9 @@ async function setUpCompany(company, guid) {
 
   await checkBcRevaluation(base, accounts, existingAccounts, revalFields, summary);
 
+  await setUpStatements(base, gls.id, accounts, summary);
+  await setUpFiscalYears(base, gls.id, guid, summary);
+
   // Dimensions and values
   const existingDims = new Set((await all(`${base}/dimensions?$select=code`)).map((d) => d.code));
   for (const d of DIMENSIONS) {
@@ -287,6 +297,203 @@ async function setUpCompany(company, guid) {
   }
   ok(`${ALL_BATCHES.length} journal batches checked`);
   return summary;
+}
+
+// Financial statements (G/L Account Categories → BC's standard financial reports)
+const STATEMENT_REPORTS = [
+  ["balanceSheetReport", "Balance Sheet"],
+  ["incomeStatementReport", "Income Statement"],
+  ["cashFlowReport", "Cash Flow"],
+  ["retainedEarningsReport", "Retained Earnings"],
+];
+
+async function setUpStatements(base, glsId, accounts, summary) {
+  const missing = (m) => {
+    summary.missing++;
+    warn(m);
+  };
+  let cats;
+  try {
+    cats = await all(`${base}/accountCategories`);
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    summary.problems++;
+    return bad("financial statement lines need extension 1.0.0.13: npm run bc:publish (docs/BC-SETUP.md step 4)");
+  }
+  const action = (name) => bcCall(`${base}/generalLedgerSetups(${glsId})/Microsoft.NAV.${name}`, { method: "POST" });
+  if (!cats.length) {
+    if (!write) return missing("no G/L account categories: run setup to create BC's standard tree and the Stabyl lines");
+    await action("initializeAccountCategories");
+    cats = await all(`${base}/accountCategories`);
+    add(`BC's standard G/L account categories (${cats.length})`);
+  }
+
+  // Index categories by their path of descriptions from the top level ("Assets / Current Assets / Cash")
+  const byEntry = new Map(cats.map((c) => [c.entryNo, c]));
+  const pathOf = (c) => (c.parentEntryNo && byEntry.has(c.parentEntryNo) ? [...pathOf(byEntry.get(c.parentEntryNo)), c.description] : [c.description]);
+  const byPath = new Map(cats.map((c) => [pathOf(c).join(" / "), c]));
+  let changed = 0;
+
+  const lineEntry = new Map(); // line name → entryNo
+  const placed = new Map(); // parent entryNo → Stabyl lines under it, in declared order
+  const held = new Set(accounts.map((a) => a.no));
+  for (const line of STATEMENT_LINES) {
+    if (!line.accounts.some((no) => held.has(no))) continue; // no account of this company is on the line
+    const parentKey = line.parent.join(" / ");
+    const parent = byPath.get(parentKey);
+    if (!parent) {
+      summary.problems++;
+      bad(`G/L account category "${parentKey}" is missing: restore it on the G/L Account Categories page (BC's standard tree)`);
+      continue;
+    }
+    const key = `${parentKey} / ${line.name}`;
+    let cat = byPath.get(key);
+    if (!cat) {
+      if (!write) {
+        missing(`statement line ${key}`);
+        continue;
+      }
+      const after = line.after ? byPath.get(`${parentKey} / ${line.after}`) : null;
+      cat = await bcCall(`${base}/accountCategories`, { method: "POST", body: { parentEntryNo: parent.entryNo, description: line.name, cashFlow: line.cashFlow || "none", insertAfterEntryNo: after?.entryNo || 0 } });
+      byPath.set(key, cat);
+      byEntry.set(cat.entryNo, cat);
+      changed++;
+      summary.added++;
+      add(`statement line ${key}${line.cashFlow ? ` (cash flow: ${line.cashFlow})` : ""}`);
+    } else if (line.cashFlow && cat.cashFlow !== line.cashFlow) {
+      if (!write) missing(`statement line ${key} has cash flow ${cat.cashFlow}, Stabyl expects ${line.cashFlow}`);
+      else {
+        await bcCall(`${base}/accountCategories(${cat.id})`, { method: "PATCH", body: { cashFlow: line.cashFlow }, headers: { "If-Match": "*" } });
+        changed++;
+        summary.added++;
+        add(`statement line ${key}: cash flow ${cat.cashFlow} → ${line.cashFlow}`);
+      }
+    }
+    lineEntry.set(line.name, cat.entryNo);
+    if (!line.standard) {
+      if (!placed.has(parent.entryNo)) placed.set(parent.entryNo, []);
+      placed.get(parent.entryNo).push({ line, entryNo: cat.entryNo });
+    }
+  }
+
+  // Order the lines under each parent: the report prints them in this order. Stabyl lines go
+  // first (or right after `after`), BC's standard ones keep their relative order after them.
+  if (placed.size) {
+    const fresh = await all(`${base}/accountCategories?$select=id,entryNo,parentEntryNo,description,sequenceNo`);
+    let moved = 0;
+    for (const [parentNo, ours] of placed) {
+      const kids = fresh.filter((c) => c.parentEntryNo === parentNo).sort((a, b) => a.sequenceNo - b.sequenceNo);
+      const mine = new Set(ours.map((o) => o.entryNo));
+      const order = kids.filter((c) => !mine.has(c.entryNo));
+      let front = 0;
+      for (const { line, entryNo } of ours) {
+        const cat = kids.find((c) => c.entryNo === entryNo);
+        // `after` may be a line this company doesn't have: fall back along its own `after`
+        let after = line.after;
+        let at = -1;
+        while (after && (at = order.findIndex((c) => c.description === after)) < 0) after = STATEMENT_LINES.find((l) => l.name === after)?.after;
+        if (at >= 0) order.splice(at + 1, 0, cat);
+        else order.splice(front++, 0, cat);
+      }
+      for (const [i, c] of order.entries()) {
+        const seq = (i + 1) * 10000;
+        if (c.sequenceNo === seq) continue;
+        moved++;
+        if (write) await bcCall(`${base}/accountCategories(${c.id})`, { method: "PATCH", body: { sequenceNo: seq }, headers: { "If-Match": "*" } });
+      }
+    }
+    if (moved && write) {
+      changed++;
+      summary.added++;
+      add(`${moved} statement line(s) put in report order`);
+    } else if (moved) missing(`${moved} statement line(s) out of report order`);
+  }
+
+  // Assign each Stabyl posting account to its line (re-read: setup may just have created accounts)
+  const glRows = new Map((await all(`${base}/glAccounts?$select=id,number,accountType,accountSubcategoryEntryNo,accountSubcategory`)).map((a) => [a.number, a]));
+  let assigned = 0;
+  let unassigned = 0;
+  for (const a of accounts) {
+    if (a.type !== "Posting") continue;
+    const line = STATEMENT_LINES.find((l) => l.accounts.includes(a.no));
+    if (!line) {
+      summary.problems++;
+      bad(`G/L account ${a.no} ${a.name} is on no statement line: add it to STATEMENT_LINES in server/domain.js`);
+      continue;
+    }
+    const want = lineEntry.get(line.name);
+    const hit = glRows.get(a.no);
+    if (!hit || !want) continue; // missing account or line: already reported
+    if (hit.accountSubcategoryEntryNo === want) continue;
+    if (!write) {
+      unassigned++;
+      continue;
+    }
+    await bcCall(`${base}/glAccounts(${hit.id})`, { method: "PATCH", body: { accountSubcategoryEntryNo: want }, headers: { "If-Match": "*" } });
+    assigned++;
+    changed++;
+  }
+  if (unassigned) missing(`${unassigned} G/L account(s) not on their statement line`);
+  if (assigned) {
+    summary.added += assigned;
+    add(`${assigned} G/L account(s) assigned to their statement line`);
+  }
+  ok(`${accounts.filter((a) => a.type === "Posting").length} G/L accounts checked against ${STATEMENT_LINES.length} statement lines`);
+
+  // The four standard reports: regenerate their rows from the categories and set them ACTIVE
+  const reportState = async () => {
+    const [setup] = await all(`${base}/generalLedgerSetups`);
+    const reports = new Map((await all(`${base}/financialReports`)).map((r) => [r.name, r]));
+    return STATEMENT_REPORTS.map(([field, label]) => ({ label, name: setup[field], report: reports.get(setup[field]) }));
+  };
+  const notActive = (s) => !s.report || s.report.status !== "ACTIVE" || s.report.rowDefinitionStatus !== "ACTIVE" || s.report.columnDefinitionStatus !== "ACTIVE";
+  // With View by = Default, a report shows the period type in General Ledger Setup. BC's initial
+  // value is Day, so Net Change covers only the work date and the Income Statement looks empty.
+  const [glsNow] = await all(`${base}/generalLedgerSetups`);
+  if (glsNow.financialReportPeriodType === "Month") ok("financial reports show a month by default");
+  else if (!write) missing(`financial reports show a ${glsNow.financialReportPeriodType} by default (Net Change covers only that): run setup to make it Month`);
+  else {
+    await bcCall(`${base}/generalLedgerSetups(${glsId})`, { method: "PATCH", body: { financialReportPeriodType: "Month" }, headers: { "If-Match": "*" } });
+    summary.added++;
+    add(`financial reports show a month by default (was ${glsNow.financialReportPeriodType})`);
+  }
+
+  let state = await reportState();
+  if (write && (changed || state.some(notActive))) {
+    await action("generateFinancialReports");
+    add("financial reports regenerated from the statement lines");
+    state = await reportState();
+  }
+  for (const s of state) {
+    if (!s.report) missing(`${s.label} financial report not created yet`);
+    else if (notActive(s)) {
+      const st = `${s.report.status || "no status"}; rows ${s.report.rowDefinitionStatus || "none"}, columns ${s.report.columnDefinitionStatus || "none"}`;
+      if (write) {
+        summary.problems++;
+        bad(`${s.label} report ${s.name} is not ACTIVE (${st})`);
+      } else missing(`${s.label} report ${s.name} is not ACTIVE (${st}): run setup`);
+    } else ok(`${s.label} report ${s.name} is ACTIVE (rows ${s.report.rowDefinition}, columns ${s.report.columnDefinition})`);
+  }
+}
+
+// Accounting periods: the financial reports' Net Change columns take their period from them, so
+// with none every Income Statement line shows nothing. Calendar years of 12 monthly periods,
+// through the end of next year (as BC's Create Fiscal Year).
+async function setUpFiscalYears(base, glsId, guid, summary) {
+  const periods = await all(`api/v2.0/companies(${guid})/accountingPeriods?$select=startingDate,newFiscalYear,closed`);
+  const target = `${new Date().getUTCFullYear() + 1}-12-31`;
+  const last = periods.map((p) => p.startingDate).sort().at(-1);
+  const years = () => periods.filter((p) => p.newFiscalYear).map((p) => p.startingDate.slice(0, 4));
+  if (last && last > target) return ok(`accounting periods: fiscal years ${years().join(", ")}`);
+  const what = periods.length ? `accounting periods end ${last}` : "no accounting periods: financial reports show no net change";
+  if (!write) {
+    summary.missing++;
+    return warn(`${what}; run setup to create calendar fiscal years through ${target}`);
+  }
+  await bcCall(`${base}/generalLedgerSetups(${glsId})/Microsoft.NAV.createFiscalYears`, { method: "POST" });
+  periods.splice(0, periods.length, ...(await all(`api/v2.0/companies(${guid})/accountingPeriods?$select=startingDate,newFiscalYear,closed`)));
+  summary.added++;
+  add(`calendar fiscal years with monthly periods: ${years().join(", ")}`);
 }
 
 // Binary Stream MEM is an environment-level extension; read it through the automation API.

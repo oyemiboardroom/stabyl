@@ -1,6 +1,7 @@
 // Demo scenario: the worked examples from the posting guides, in every workflow state.
 import * as store from "./store.js";
 import * as svc from "./service.js";
+import { BRIDGE_ACTIVITY_2026_10_11, BRIDGE_INVOICE_NOV_2026, BRIDGE_INVOICE_OCT_2026 } from "./fixtures/bridge-2026-10-11.js";
 
 const PLATFORM = "stabyl-platform";
 const CHECKER = "tunde.bakare";
@@ -60,6 +61,14 @@ const EVENTS = [
   ["otc.mercury_payout", "MERC-PO-20261209-0038", "2026-12-09", { usd_amount: 3448.27, beneficiary: "Medline Industries LP", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0038" }, "approve"],
   // OTC – a rate locked today that settles in 7 days: not regular-way, listed in open locked quotes (D3)
   ["otc.rate_agreed", "BLT-LOCK-20261209-0063", "2026-12-09", { trade_id: "TRD-20261209-0063", client_id: "CL-1131", client_name: "Kaduna Agro Processing", principal_ngn: 15000000, fee_ngn: 7500, client_sell_rate: 1448, quoted_buy_rate: 1429, expected_settlement_date: "2026-12-16", route: "A", corridor: "NGN-USD" }, "record"],
+  // USD-NGN (reversed corridor): the client pays $10,000 into its Bridge virtual account, on-ramped to USDT (C2),
+  // sold on Stabyl Pro for naira (U1), the naira moved to Settyl and paid out (U2, U3); the margin remit is staged (U4)
+  ["otc.rate_agreed", "BLT-LOCK-20261210-0080", "2026-12-10", { trade_id: "TRD-20261210-0080", client_id: "CL-1145", client_name: "Lekki Freight Services", source_amount: 10000, fee_ngn: 5000, client_sell_rate: 1430, quoted_buy_rate: 1448, expected_settlement_date: "2026-12-10", route: "A", corridor: "USD-NGN" }, "record"],
+  ["otc.client_deposit", "BRIDGE-VA-DEP-20261210-0080", "2026-12-10", { trade_id: "TRD-20261210-0080", client_id: "CL-1145", client_name: "Lekki Freight Services", amount_usd: 10000, asset: "USDT", developer_fee: 0, payment_rail: "FEDNOW", va_reference: "VA-DEP-0080", corridor: "USD-NGN" }, "post"],
+  ["otc.reverse_conversion", "PRO-DESK-SELL-55340", "2026-12-10", { trade_id: "TRD-20261210-0080", proceeds_ngn: 14485000, corridor: "USD-NGN", route: "A" }, "post"],
+  ["otc.reverse_naira_to_settyl", "KPAY-STL-882560", "2026-12-10", { trade_id: "TRD-20261210-0080", corridor: "USD-NGN" }, "post"],
+  ["otc.reverse_naira_payout", "KPAY-PO-882566", "2026-12-10", { trade_id: "TRD-20261210-0080", corridor: "USD-NGN" }, "post"],
+  ["otc.reverse_margin_remitted", "KPAY-STL-882570", "2026-12-10", { trade_id: "TRD-20261210-0080", corridor: "USD-NGN", route: "A" }, "stage"],
   // OTC – rejected by validation: the Blotter sent no route (gap D12)
   ["otc.conversion_executed", "TRD-20261209-0007", "2026-12-09", { trade_id: "TRD-20261209-0007", client_id: "CL-1090", client_name: "Benue Pharma Ltd", principal_ngn: 20000000, fee_ngn: 10000, client_sell_rate: 1452, quoted_buy_rate: 1433, actual_buy_rate: 1436, rail: "LP02", corridor: "NGN-USD" }, "stage"],
   // OTC – pre-funded trade (section 8): rate locked, Settyl pays the LP from the facility on 8 Dec,
@@ -85,9 +94,11 @@ const EVENTS = [
   ["pro.ngn_withdrawal", "KPAY-PO-771340", "2026-12-08", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 1000000, stabyl_fee_ngn: 100, presentation: "GROSS" }, "post"],
   ["pro.stablecoin_withdrawal", "WD-77120", "2026-12-08", { withdrawal_ref: "WD-77120", client_id: "CL-2207", client_name: "Lagoon Capital", asset: "USDT", amount: 100000, mtm_charge: 50, network_fee: 1.5, gas_usd: 1.1 }, "post"],
   ["pro.fee_sweep", "TB-SWEEP-20261208-NGN", "2026-12-08", { asset: "NGN", amount: 34641.38 }, "approve"],
-  // Stabyl Pro – USD in and out through Bridge (D2, W2); Bridge's charges not recovered from the client (P7 open)
+  // Stabyl Pro – USD in and out through Bridge (D2, W2); Bridge's fee accrued to 20120, not recovered from the client (P7 open)
   ["pro.usd_deposit", "BRIDGE-DEP-30311", "2026-12-09", { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 50000, account: "BRIDGE" }, "post"],
-  ["pro.usd_withdrawal", "WD-USD-40118", "2026-12-10", { withdrawal_ref: "WD-USD-40118", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, swift: false }, "post"],
+  ["pro.usd_withdrawal", "WD-USD-40118", "2026-12-10", { withdrawal_ref: "WD-USD-40118", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, payment_rail: "WIRE" }, "post"],
+  // USD-NGN corridor: USD into the client's Bridge virtual account, on-ramped to USDC with Stabyl's 0.15% developer fee (D6)
+  ["pro.bridge_va_onramp", "BRIDGE-VA-ONR-120301", "2026-12-03", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 20000, asset: "USDC", amount_credited: 19970, developer_fee: 30, payment_rail: "FEDNOW", va_reference: "VA-ONR-120301" }, "post"],
   // Stabyl Pro – credit-backed trades: Atrium funds the next day (T5 → T6); another credit client defaults and is closed out (T5 → T7)
   ["pro.credit_trade", "PRO-CR-88213", "2026-12-09", { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", asset: "NGN", amount: 15000000 }, "post"],
   ["pro.credit_trade_funded", "KPAY-VA-551190", "2026-12-10", { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 }, "post"],
@@ -163,20 +174,42 @@ export function seed() {
     if (log) log.at = j.history.at(-1).at;
   }
 
-  // A finance-keyed manual journal waiting for a checker
+  seedBridgeInvoices();
+
+  // A finance-keyed manual journal waiting for a checker: October's transactions Bridge didn't bill
+  // (the 13 Oct SWIFT and one FedNow), accrued in case Bridge catches up
   svc.submit({ event_type: "manual.journal", external_id: "MJ-2026-12-001", value_date: "2026-12-09", payload: {
     company: "STABYL-PAY",
     product: "OTC",
-    narration: "Bridge December minimum-fee shortfall accrual (D14)",
+    narration: "Bridge Oct 2026 fees not yet billed (INV23477: SWIFT 1, FedNow 1)",
     lines: [
-      { account_no: "50130", debit: 12500, credit: 0, currency: "USD", description: "Bridge $20k monthly minimum – shortfall", dims: { PRODUCT: "OTC", ROUTE: "A", CORRIDOR: "NGN-USD", RAIL: "BRIDGE" } },
-      { account_no: "20110", debit: 0, credit: 12500, currency: "USD", description: "AP – Bridge", dims: {} },
+      { account_no: "50130", debit: 20.5, credit: 0, currency: "USD", description: "Bridge SWIFT 1 × $20 + FedNow 1 × $0.50 not billed", dims: { PRODUCT: "OTC", ROUTE: "A", CORRIDOR: "NGN-USD", RAIL: "BRIDGE" } },
+      { account_no: "20120", debit: 0, credit: 20.5, currency: "USD", description: "Accrued Bridge fees", dims: {} },
     ],
   } }, MAKER, { source: "console" });
 
   seedStatements(state);
   store.save();
   return state;
+}
+
+// Bridge's October and November: the transaction history and both invoices keyed, so the invoice
+// reconciliation shows the br2 variances. October is closed (minimum accrued, invoice posted and
+// debited from 10330); November's minimum is accrued and its invoice is staged for a checker.
+function seedBridgeInvoices() {
+  svc.importBridgeActivity({ rows: BRIDGE_ACTIVITY_2026_10_11 }, MAKER);
+  svc.addBridgeInvoice(BRIDGE_INVOICE_OCT_2026, MAKER);
+  svc.addBridgeInvoice(BRIDGE_INVOICE_NOV_2026, MAKER);
+  const run = (j, action) => {
+    if (j.status === "draft" && (action === "approve" || action === "post")) svc.approve(j.id, CHECKER);
+    if (j.status === "queued" && action === "post") svc.postSimulated(j.id, CHECKER);
+    return j;
+  };
+  run(svc.submit({ event_type: "otc.bridge_minimum_accrual", external_id: "BRIDGE-MIN-2026-10", value_date: "2026-10-31", payload: { period: "2026-10" } }, MAKER, { source: "seed" }), "post");
+  run(svc.stageBridgeInvoice(BRIDGE_INVOICE_OCT_2026.invoice_no, {}, MAKER, { source: "seed" }), "post");
+  run(svc.submit({ event_type: "otc.bridge_invoice_paid", external_id: BRIDGE_INVOICE_OCT_2026.invoice_no, value_date: "2026-11-30", payload: { invoice_no: BRIDGE_INVOICE_OCT_2026.invoice_no } }, MAKER, { source: "seed" }), "post");
+  run(svc.submit({ event_type: "otc.bridge_minimum_accrual", external_id: "BRIDGE-MIN-2026-11", value_date: "2026-11-30", payload: { period: "2026-11" } }, MAKER, { source: "seed" }), "post");
+  run(svc.stageBridgeInvoice(BRIDGE_INVOICE_NOV_2026.invoice_no, {}, MAKER, { source: "seed" }), "stage");
 }
 
 // Outside balances for today, as ops would key them: agreeing with the ledger except two breaks,
@@ -218,7 +251,8 @@ const nextBusinessDay = (d) => {
 };
 
 // Statement lines as Bridge and KongaPay would export them, built from the posted ledger so they
-// match, with two differences: Bridge's monthly account fee isn't posted yet (NOT_POSTED), and
+// match, with two differences: Bridge has debited its November invoice, whose journals are still
+// waiting for a checker (NOT_POSTED), and
 // KongaPay's last client deposit reached the ledger before the statement (IN_TRANSIT).
 function seedStatementLines(asOf) {
   const posted = (company, account) =>
@@ -240,12 +274,12 @@ function seedStatementLines(asOf) {
     svc.autoMatch(company, account, asOf, MAKER);
   };
 
-  // Bridge: one statement line per transaction (a payout and its fee arrive as one debit)
+  // Bridge: one statement line per transaction (fees come on the monthly invoice, debited in one line)
   const bridge = posted("STABYL-PAY", "10330");
   const byJournal = new Map();
   for (const x of bridge) byJournal.set(x.journal_id, { date: x.value_date, ref: x.reference, description: x.description, amount: Math.round(((byJournal.get(x.journal_id)?.amount || 0) + x.amount) * 100) / 100 });
   const bridgeLines = [...byJournal.values()].filter((l) => l.amount);
-  if (bridgeLines.length) bridgeLines.push({ date: bridgeLines.at(-1).date, ref: "BRIDGE-FEE-2026-12", description: "Bridge monthly account fee", amount: -20 });
+  if (bridgeLines.length) bridgeLines.push({ date: "2026-12-04", ref: BRIDGE_INVOICE_NOV_2026.invoice_no, description: `Bridge invoice ${BRIDGE_INVOICE_NOV_2026.invoice_no} debited`, amount: -BRIDGE_INVOICE_NOV_2026.total });
   load("STABYL-PAY", "10330", bridgeLines, bridge);
 
   // KongaPay settlement (10130) and manual settlement (10131): one line per posting

@@ -4,3 +4,6 @@ server/data/
 .env
 bc-extension/.alpackages/
 bc-extension/*.app
+
+# Scratch from the launch-video build (frames, node_modules, audio)
+brag-output/work/

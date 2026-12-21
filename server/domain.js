@@ -92,8 +92,11 @@ export const ACCOUNTS = [
   A("13016", "Due To – Stabyl, Inc.", ["STABYL-PAY", "SETTYL"], null, [], { intercompany: true, counterparty: "STABYL-INC", indentation: 1, category: "liability" }),
   // Liabilities
   A("20110", "Accounts Payable – Trade", ALL, null),
+  A("20120", "Accrued Bridge Fees", SP, "USD", [], { purpose: "Bridge fees accrued per transaction and the monthly minimum, until Bridge's monthly invoice moves them to 20110" }),
   A("21010", "Customer Funds Payable – NGN", SP, "NGN"),
+  A("21011", "Customer Funds Payable – USD", SP, null, ["ASSET"], { purpose: "USD-NGN: the client's USD on-ramped at Bridge (C2), held as USDT / USDC until sold on Stabyl Pro for its naira" }),
   A("21020", "Beneficiary Payout Payable – USD", SP, "USD"),
+  A("21021", "Client Payout Payable – NGN", SP, "NGN", [], { purpose: "USD-NGN: the naira owed to the client once its coin is sold on Stabyl Pro (U1), until Settyl pays it out (U3)" }),
   A("21110", "Client Balances Payable", SP, null, ["ASSET"]),
   A("21510", "LP Payable", SP, "USD", ["RAIL"]),
   A("25010", "Borrowings – KongaPay (related party)", ST, "NGN"),
@@ -110,6 +113,7 @@ export const ACCOUNTS = [
   A("40230", "NGN Withdrawal Fee Revenue", SP, null),
   A("40240", "Withdrawal Charges Recovered", SP, null),
   A("40250", "Payout Fee Recovery", SP, null),
+  A("40260", "On-ramp Developer Fee Revenue", SP, null, [], { purpose: "Developer fee kept from a client's USD paid into its Bridge virtual account (USD-NGN corridor, D6)" }),
   A("40310", "Treasury Revenue – Open Standard Fee", SP, null, ["ASSET"]),
   A("40320", "Treasury Revenue – Bridge USDB Rewards", SP, null, ["ASSET"]),
   A("40410", "cNGN Revenue – Vantage Incentive", SP, null),
@@ -159,14 +163,59 @@ export const accountByNo = (no) => ACCOUNTS.find((a) => a.no === no);
 
 // Accounts where ROUTE is mandatory when PRODUCT = OTC (OTC guide, section 3)
 export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40130", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160"];
-export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21020", "11010"];
+export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21011", "21020", "21021", "11010"];
+
+// Financial statement lines in BC: G/L Account Categories, from which BC generates the Balance
+// Sheet, Income Statement, Cash Flow and Retained Earnings reports (bc:setup assigns them and
+// regenerates the reports). `parent` is the standard BC category the line sits under (path of
+// descriptions from the top level). `standard` lines are BC's own (Cash, Accounts Receivable, ...)
+// and keep their place; the Stabyl lines are created and ordered right after `after`, or first
+// under their parent. `cashFlow` places a balance sheet line in the cash flow statement. Every
+// posting account is on exactly one line.
+export const STATEMENT_LINES = [
+  // Balance sheet: assets
+  { parent: ["Assets", "Current Assets"], name: "Cash", standard: true, cashFlow: "cash", accounts: ["10130", "10131", "10140", "10141", "10210", "10220", "10510"] },
+  { parent: ["Assets", "Current Assets"], name: "Exchange and Partner Balances", after: "Cash", cashFlow: "cash", accounts: ["10310", "10330", "10350", "10440"] },
+  { parent: ["Assets", "Current Assets"], name: "Client Money Accounts", after: "Exchange and Partner Balances", cashFlow: "operating", accounts: ["10410", "10450"] },
+  { parent: ["Assets", "Current Assets"], name: "Digital Assets (Stablecoins)", after: "Client Money Accounts", cashFlow: "operating", accounts: ["10321", "10322", "10323", "10324", "10325", "10326", "10340", "10411"] },
+  { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11110", "11510", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
+  { parent: ["Assets", "Current Assets"], name: "Derivative Assets", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11910"] },
+  { parent: ["Assets", "Current Assets"], name: "Intercompany Receivables", after: "Derivative Assets", cashFlow: "operating", accounts: ["13011", "13013", "13015"] },
+  // Balance sheet: liabilities
+  { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "21510", "25020"] },
+  { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21110"] },
+  { parent: ["Liabilities"], name: "Intercompany Payables", after: "Client Funds Payable", cashFlow: "operating", accounts: ["13012", "13014", "13016"] },
+  { parent: ["Liabilities"], name: "Related-Party Borrowings", after: "Intercompany Payables", cashFlow: "financing", accounts: ["25010"] },
+  // Balance sheet: equity (Retained Earnings picks up the unclosed income statement by itself)
+  { parent: ["Equity"], name: "Common Stock", standard: true, accounts: ["30010"] },
+  // Income statement: revenue
+  { parent: ["Income"], name: "OTC Revenue", accounts: ["40110", "40120", "40130", "40190"] },
+  { parent: ["Income"], name: "Stabyl Pro Trading Fees", after: "OTC Revenue", accounts: ["40210"] },
+  { parent: ["Income"], name: "Deposit and Withdrawal Fees", after: "Stabyl Pro Trading Fees", accounts: ["40220", "40230", "40240", "40250", "40260"] },
+  { parent: ["Income"], name: "Treasury Revenue", after: "Deposit and Withdrawal Fees", accounts: ["40310", "40320"] },
+  { parent: ["Income"], name: "cNGN Revenue", after: "Treasury Revenue", accounts: ["40410", "40420", "40430"] },
+  { parent: ["Income"], name: "Rebalancing Revenue", after: "cNGN Revenue", accounts: ["40610"] },
+  { parent: ["Income"], name: "Intercompany Service Income", after: "Rebalancing Revenue", accounts: ["40510", "40520"] },
+  // Income statement: cost of sales
+  { parent: ["Cost of Goods Sold"], name: "Payment Rail and Liquidity Costs", accounts: ["50110", "50120", "50125", "50130", "50135", "50140", "50170"] },
+  { parent: ["Cost of Goods Sold"], name: "Cost of Funds", after: "Payment Rail and Liquidity Costs", accounts: ["50160"] },
+  { parent: ["Cost of Goods Sold"], name: "Intercompany Settlement Fees", after: "Cost of Funds", accounts: ["50150"] },
+  { parent: ["Cost of Goods Sold"], name: "Programme Fees", after: "Intercompany Settlement Fees", accounts: ["50310"] },
+  // Income statement: operating and other expenses
+  { parent: ["Expense"], name: "Bad Debt Expense", standard: true, accounts: ["60110"] },
+  { parent: ["Expense"], name: "Interest Expense", standard: true, accounts: ["70110"] },
+  { parent: ["Expense"], name: "Foreign Exchange Gains and Losses", after: "Other Income & Expenses", accounts: ["79010", "79020", "79030", "79050"] },
+  { parent: ["Expense"], name: "Other Income & Expenses", standard: true, accounts: ["79040"] },
+];
+
+export const statementLineOf = (no) => STATEMENT_LINES.find((l) => l.accounts.includes(no));
 
 export const COMPANY_DIM = "COMPANY"; // Global Dimension 1 in BC
 
 export const DIMENSIONS = [
   { code: "COMPANY", name: "Company", global: 1, values: COMPANIES.map((c) => c.dimCode), mandatory: "Every line (Global Dimension 1, set from the posting company)" },
   { code: "PRODUCT", name: "Product", values: ["OTC", "TREASURY", "CNGN", "PRO", "REBALANCING"], mandatory: "All P&L accounts" },
-  { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"], mandatory: "OTC P&L lines, 21010, 21020, 11010" },
+  { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"], mandatory: "OTC P&L lines, 21010, 21011, 21020, 21021, 11010" },
   { code: "ROUTE", name: "Route", values: ["A", "B-DIRECT", "B-VIA", "B-INC"], mandatory: "OTC: 40110, 40120, 40130, 40190, 50110–50160" },
   {
     code: "RAIL",

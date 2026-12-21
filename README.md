@@ -187,6 +187,28 @@ The **Clients** page lists OTC clients. Each client has an ID (`CL-nnnn`, assign
 
 C1 (memo only, recorded with no G/L entry; open locks at `GET /api/v1/controls/locked-quotes`), C2–C5, A1, A2, A2b (maker fee, PRODUCT = PRO), A3a–A5, B1, B2-direct, B2-via (receipt, payout), B2-Inc (receipt, payout), P1 (a portion of the KongaPay facility, already disbursed to Settyl, applied to one rate-locked trade: 10131 / 25010, sent with its `trade_id`), P2 (pays the P1 naira out: pre-funded A1/B1 from 10131; send `prefunded: true` on C3), P3 (client naira arrives, CLIENT), P4 (settled naira moves to own funds, 10131), P5 (facility repaid from 10131) and P6 (interest accrued daily), both sent with the trade's `trade_id`, and P7 (monthly cost-of-funds recharge). On a pre-funded trade C4 takes `prefunded: true` and pays the margin from 10131. **P6 posts itself** at the facility rate set under Accounts → Rates & BC → OTC charges (default 27% a year, actual/365; each accrual saves the `rate_pa` it used, so a rate change applies from the next day on): posting a trade's P2 enrols the trade and posts its first accrual at once; then one P6 per day (each on its own value date, numbered `-1P6`, `-1P602`, `-1P603`…) until the facility is repaid (P5, whose day isn't accrued). The schedule stages, approves (`system:interest-schedule`, no checker: each is a formula on the posted P2) and posts them: hourly on a local server, on the first API request of each hour on Vercel (the daily `/api/health` cron guarantees one a day). A day already accrued is refused. P5 (from the tracker) starts from the facility applied (P1) and the interest owed to its value date: the P6s accrued plus the days still to accrue, and warns when either differs. Pro and cNGN fees (Multigate pay-in and payout, cNGN deposit and withdrawal fees, the Vantage rate, the Polytope rebate) are set on the Pro and cNGN charges panel beside the OTC charges; each journal saves the rate it used. `POST /api/v1/jobs/facility-interest` runs it now; with `{ "trade_id" }` it enrols a pre-funded trade whose P2 was posted before the schedule existed and accrues it from its P2 day. C5 and P7 take optional `allocations: [{ route, corridor, amount }]`.
 
+### USD-NGN (the reversed corridor)
+
+The client pays USD in and is paid naira.
+
+- **C1** is entered by `source_amount` (USD). `principal_ngn` = source × `client_sell_rate` (the naira the client gets per USD), rounded down to the kobo. `quoted_buy_rate` is the desk's quote for the coin on Stabyl Pro, and the memo shows the expected spread (source × quote − principal).
+- **C2** is the Bridge on-ramp. The client pays `amount_usd` into its Bridge virtual account, and Bridge converts it to USDT (`asset`, or USDC) in Stabyl's wallet. It posts in Stabyl Payments only:
+  - Dr 10321 / 10322 (CLIENT) / Cr **21011 Customer Funds Payable – USD**
+  - any `developer_fee`: Dr the wallet (OWN) / Cr 40260
+  - Bridge's virtual-account, rail (`payment_rail`, FedNow by default) and orchestration fees: Dr 50130 / Cr 20120
+- **Due and top-ups** are counted in USD against the lock's source amount.
+- **U1 `otc.reverse_conversion`**: the desk sells the client's coin on Stabyl Pro for `proceeds_ngn`. This is the revenue step, as C3 is on NGN-USD. Stabyl Payments:
+  - Dr 10310 / Cr the wallet (CLIENT)
+  - Dr 21011 / Cr **21021 Client Payout Payable – NGN** (principal − fee)
+  - Cr 40110 spread (amount_sold × quote − principal), Cr 40120 fee, and 40190 execution variance (proceeds − amount_sold × quote; a credit when favourable), all at the sale rate
+
+  The server takes the coin, rates and fee from C2 and the lock. The margin stays on the desk's naira.
+- **U2 `otc.reverse_naira_to_settyl`**: the naira owed moves from the desk to Settyl's 10130 (CLIENT). Intercompany through 13013 / 13012.
+- **U3 `otc.reverse_naira_payout`**: Settyl pays the client from 10130. Dr 21021 / Cr 13013, with KongaPay's payout fee recharged as on A1.
+- **U4 `otc.reverse_margin_remitted`**: the margin U1 left on the desk (proceeds − the naira owed to the client) moves to Stabyl's own naira, as C4 does on NGN-USD. Dr 10210 (OWN) / Cr 10310 at its carrying rate, the difference to 79010. An optional `kongapay_fee_ngn` posts Dr 50110 / Cr 10210. It can be entered any time after U1, beside U2–U3.
+- **One of each per trade.** U1 → U2 → U3 run in order. The amounts default to what the previous step left open.
+- **The tracker** shows Deposit → Sell on Stabyl Pro → Naira to Settyl → Pay the client, with Remit margin offered once the sale is in. The trade is complete once U3 and U4 are posted. Its Gross P&L is spread + fee + variance, less Bridge's on-ramp fee (at the sale rate) and the KongaPay recharge.
+
 ### Exceptions (guide §10)
 
 | Step | Event | When | Entry |
@@ -212,7 +234,8 @@ All 14 controls in the guide's table run from **OTC controls** in the console (`
 | Payout liability | 21020 open by trade, grouped by who pays it out (A Bridge, B-via IFX, B-Inc Mercury, B-direct the LP) | Pending-payout lists, matched by trade ID |
 | LP | 11510 and 21510 by LP (RAIL); open tickets on 11510 | LP confirmation or statement, matched by ticket |
 | Desk and wallets | 10310; 10321–10323 and 10340 (with opening balances) | Stabyl Pro desk ledger; on-chain balance per wallet |
-| Bridge | 10330; 50130 on each payout vs the fee schedule (0.05%, + 0.05% and $20 on SWIFT) | Bridge statement |
+| Bridge | 10330; 50130 accrued on each payout, return and VA deposit vs the order form on its date; 20120 by month (alerts when a month has no invoice journal 10 days after month end) | Bridge statement |
+| Bridge invoice (monthly) | History imported, invoice keyed, invoice vs history vs order form (fails on amounts to dispute), BI posted, minimum accrued | Bridge's transaction history and invoice |
 | Margin remittance | C3 margin (principal + fee − NGN paid) vs C4 by trade, and for the day | — |
 | Facility | 25010, 25020; 11010 open items each backed by a P2 | KongaPay facility statement (principal and interest) |
 | Execution variance | 40190 ÷ C3 USD volume by day, route and rail, in bps | — (alert above the threshold) |
@@ -223,7 +246,7 @@ All 14 controls in the guide's table run from **OTC controls** in the console (`
 
 - **A reconciliation passes only against a statement dated the same day.** A missing or older statement fails, and says which date the latest one is. A second statement for the same source and date replaces the first. Lists of items (pending payouts, LP tickets) can be pasted as CSV `ref,amount`.
 - **Run and save** records the day's results (`CTL-…`). **Sign-off** is by someone other than the person who ran it (maker-checker), and needs a note when there are exceptions.
-- **Thresholds the guide leaves open** are settings, not code (`GET/PUT /api/v1/controls/settings`): tolerances, the execution-variance alert (default 25 bps), route-margin targets (none set), payout ageing (T+2) and the Bridge fee schedule.
+- **Thresholds the guide leaves open** are settings, not code (`GET/PUT /api/v1/controls/settings`): tolerances, the execution-variance alert (default 25 bps), route-margin targets (none set), payout ageing (T+2) and the Bridge order form (`bridge_fee_schedule`, set under Accounts → OTC charges).
 - **11520 is not in the chart of accounts.** The LP control reconciles 11510 and 21510, and picks up 11520 once it is added to `domain.js`.
 - **The seed keys today's statements** to agree with the ledger, with two breaks: IFX shows the B-via payout as paid (the ledger has it staged), and one gas wallet is 2.15 below 10340.
 
@@ -234,13 +257,30 @@ Each outside-source row is a reconciliation workpaper: **statement + items in th
 - **Reconciling items** (`/api/v1/recon-items`) are raised against one reconciliation, e.g. `BRIDGE_BALANCE`, `PENDING_PAYOUTS:IFX`, `LP_STATEMENT:LP01`, `WALLET:10321`, `KONGAPAY:10130` or `FACILITY:principal`. Each has a category: in transit, not posted, timing, counterparty error, or under investigation. Every item needs a reason. An item is open from its `raised_on` date until it is cleared, so it carries forward day to day. A cleared item, or one a signed-off run relied on, stays as evidence. Payout and LP rows offer an item for each unmatched ticket, so it can be raised in one click.
 - **Transaction matching** (`/matching`) covers Bridge 10330, KongaPay 10130 and 10131, and wallets 10321–10323 and 10340.
   - **Importing.** Paste the statement CSV and map its columns. Opening + lines must equal closing, or nothing is imported. A line imported twice is refused. The closing balance is keyed as that day's statement.
-  - **Auto-matching** pairs lines by reference first: the platform reference, document no. or trade ID. One statement line can match several lines of the same journal, such as a Bridge payout and its fee. It then pairs lines by amount within `match_date_window_days` (2), and only where there is a single candidate. Anything else is matched by hand, and the two sides must add up.
+  - **Auto-matching** pairs lines by reference first: the platform reference, document no. or trade ID. One statement line can match several lines of the same journal. Bridge's fees aren't on 10330 at payout (they're invoiced monthly), so a payout matches its principal and the invoice debit matches BP by invoice number. It then pairs lines by amount within `match_date_window_days` (2), and only where there is a single candidate. Anything else is matched by hand, and the two sides must add up.
   - **What stays unmatched** becomes the reconciliation's items. Ledger lines not on the statement are *in transit*; statement lines not in the ledger are *not posted*.
 - **The seed** imports Bridge and KongaPay statement lines built from the ledger, with two differences:
-  - Bridge's $20 monthly fee isn't posted yet.
+  - Bridge has debited its November invoice (INV25757), whose journal (BI) is staged and whose payment (BP) isn't posted yet.
   - The last KongaPay client deposit isn't on the statement yet.
 
   It also raises a timing item for the IFX payout. All three reconcile with nothing unexplained. The gas wallet's 2.15 is left unexplained, to show a failing rec.
+
+## Bridge fees and invoices
+
+Bridge bills monthly in arrears (net 30) and collects from Stabyl's own USD at Bridge; nothing is taken out of a payout. The order form is a dated schedule (Accounts → OTC charges → Bridge order form; `bridgeFeeSchedule` on `PUT /api/v1/settings/otc-charges`), one row per amendment:
+
+| From | Change |
+|---|---|
+| 27 Mar 2026 | Orchestration 0.075%, OUSD volume credited in full; VA deposits 0.10%; wire $10, ACH / FedNow / Faster Payments $0.50, wire return $50; minimum $8,000 a month |
+| 27 Sep 2026 | Minimum $12,500 |
+| 13 Oct 2026 | Orchestration 0.05%; SWIFT $20 + 0.05%; minimum $20,000 |
+| 20 Oct 2026 | GBP exchange 0.25% over mid (in the rate, not invoiced) |
+
+- **Accrued as it happens.** A4–A5, W2, R1 (return fee), R2, D2 with `virtual_account` and D6 post their fee Dr 50130 (RAIL = BRIDGE) / Cr **20120 Accrued Bridge Fees**. A payout from OUSD pays only its rail fee; one from USDC/USDT (`source_asset`) also pays orchestration. `payment_rail` is WIRE, SWIFT, ACH, FEDNOW or FPS.
+- **BI `otc.bridge_invoice`** (monthly): Dr 20120 the month's accrued fees / Cr 20110 AP the invoice total; the difference is a true-up to 50130. The server fills `accrued_usd` and `minimum_accrued_usd` from the ledger, and refuses a second BI for the month. The minimum's shortfall stays accrued until Bridge bills it, or is reversed with `release_minimum: true` once Bridge waives it.
+- **BM `otc.bridge_minimum_accrual`** (month end): the minimum (pro-rated by day across amendments) less the month's fees (the invoice once BI is in), Dr 50130 / Cr 20120. Optional `allocations: [{ route, corridor, amount_usd }]`.
+- **BP `otc.bridge_invoice_paid`**: Dr 20110 / Cr 10330 (OWN). Send the invoice number as `external_id` so the statement line matches it.
+- **Invoice reconciliation** (Statements → Bridge invoices; `POST /api/v1/bridge/activity`, `POST /api/v1/bridge/invoices`, `GET /api/v1/bridge/invoices/:period/recon`, `POST /api/v1/bridge/invoices/:invoice_no/stage`): Bridge's transaction-history CSV is tagged excluded / OUSD-discounted / standard with the invoice line each row drives, then each invoice line is checked for count, rate, classification (OUSD paid out in GBP billed as standard) and the minimum. Each variance is marked *dispute* or *in Stabyl's favour*.
 
 ## Stabyl Pro events
 
@@ -249,9 +289,10 @@ All post in Stabyl Payments (LCY USD) with PRODUCT = PRO, following the Stabyl P
 | Step | event_type | Posting |
 |---|---|---|
 | D1 | `pro.ngn_deposit` | Dr 10410 (CLIENT) / Cr 21110 (NGN) |
-| D2 | `pro.usd_deposit` | Dr 10330 (CLIENT) / Cr 21110 (USD). `account: "AUGUSTUS"` posts to 10450 Augustus FBO (warns before Q1 2027) |
+| D2 | `pro.usd_deposit` | Dr 10330 (CLIENT) / Cr 21110 (USD). `account: "AUGUSTUS"` posts to 10450 Augustus FBO (warns before Q1 2027). `virtual_account: true` accrues Bridge's VA fee (Dr 50130 / Cr 20120) |
 | D3 | `pro.stablecoin_deposit` | Dr 10321–10323 (CLIENT) / Cr 21110; sweep gas Dr 50140 / Cr 10340 |
 | D4 | – | cNGN deposits: `cngn.client_deposit` (cNGN tab) |
+| D6 | `pro.bridge_va_onramp` | Stabyl Pro clients (an OTC USD-NGN trade uses C2): USD into the client's Bridge virtual account, credited as USDC/USDT. Dr 10321–10322 (CLIENT) / Cr 21110 `amount_credited`; `developer_fee` Dr wallet (OWN) / Cr 40260; Bridge's VA volume, rail (`payment_rail`, FedNow default) and orchestration fees Dr 50130 / Cr 20120. CORRIDOR = USD-NGN on every line. The client then sells the coin on Stabyl Pro (T2) and withdraws naira (W1) |
 | D5 | `pro.multigate_deposit` | GHS / XOF, in development. Dr 10440 / Cr 21110 gross; pay-in fee (GHS 0.3%, XOF 0.25%, or `payin_fee`) Dr 50170 / Cr 10440 (OWN); optional `deposit_fee` Dr 21110 / Cr 40220 |
 | T1 | – | No entry: a trade between clients moves balances in TigerBeetle only |
 | T2 | `pro.trading_fee` | Daily summary by asset: Dr 21110 / Cr 40210, COUNTERPARTY mandatory |
@@ -261,7 +302,7 @@ All post in Stabyl Payments (LCY USD) with PRODUCT = PRO, following the Stabyl P
 | T6 | `pro.credit_trade_funded` | Dr the asset's client-money account (CLIENT) / Cr 11710 at carrying value; a rate move to 79010 |
 | T7 | `pro.credit_trade_closeout` | Dr 21110 `recovered` (position unwound at market); `written_off` Dr 60110; Cr 11710 at carrying value; the rest to 79040. The unrecovered part is funded into client money from own funds (10210 → 10410, 10220 → 10330, else OWN → CLIENT in the wallet) unless `fund_shortfall: false` |
 | W1 | `pro.ngn_withdrawal` | Gross (P1): Dr 21110; Dr 50110 / Cr 10410; Cr 40250; Cr 40230. KongaPay fee NGN 50, NGN 250 from 1 Jan 2027. `presentation: "NET"` drops 50110 and 40250 |
-| W2 | `pro.usd_withdrawal` | Dr 21110 / Cr 10330. Bridge charges (0.05%; `swift: true` adds 0.05% and $20; or `bridge_fee_usd`) Dr 50130 / Cr 10330. `client_charge_usd` (P7) Dr 21110 / Cr 40240 and comes out of client money; the rest of the fee comes out of Stabyl's own USD at Bridge (OWN) |
+| W2 | `pro.usd_withdrawal` | Dr 21110 / Cr 10330 (CLIENT). Bridge's fee for the `payment_rail` (WIRE $10, SWIFT $20 + 0.05%, ACH / FedNow $0.50; `swift: true` still means SWIFT; or `bridge_fee_usd`) accrues Dr 50130 / Cr 20120: Bridge invoices it monthly. `client_charge_usd` Dr 21110 / Cr 40240, and moves from CLIENT to OWN inside 10330 |
 | W3 | `pro.stablecoin_withdrawal` | Dr 21110 (amount + charges) / Cr hot wallet; Cr 40610 MTM charge (REBALANCING); Cr 40240 network fee; gas Dr 50140 / Cr 10340 |
 | W4 | `pro.multigate_payout` | GHS / XOF, in development. Dr 21110 / Cr 10440; payout fee (GHS 10, XOF 1,100, or `payout_fee`) Dr 50110 / Cr 10440 (OWN) |
 
@@ -297,6 +338,8 @@ All post in Stabyl Payments (LCY USD) with PRODUCT = TREASURY and RAIL = the par
 - The Bridge cut-off.
 
 The client / own split test is in the client-funds control: client OUSD covers 10323 and 10325.
+
+**Live Business Central.** Treasury journals go to the `GENERAL/TREASURY` batch in Stabyl Payments: wallet lines in their coin (`currencyCode` OUSD, USDB or USDC, with the fair-value `amountLCY`), everything else in USD. `npm run test:engine` checks that request for every treasury event. Folder *7 Treasury cycle* of the Postman collection (`postman/Stabyl-technical-user.postman_collection.json`, environment `postman/environments/local.postman_environment.json`) posts BR1, BR3, OS2, OS4, OS3, OS5 and OS6 to BC and asserts each one has G/L entries. It runs the BC FX reconciliation before and after, and passes when the run leaves every wallet account's console-vs-BC difference unchanged. 10325 has no fixed currency in BC; the reconciliation still lists it (and the other multi-asset accounts) so a USDB or OUSD balance that only BC holds shows up.
 
 Not implemented, because the guide names no account: BR1's month-end accrual of unpaid reward days. Open decisions T1 (revenue on client balances) and T3 (stablecoin measurement) are unchanged.
 
@@ -350,6 +393,7 @@ In Stabyl Payments, 13013 clears at its book rate and the naira moves at the BC 
 - An open rate lock settling at T+7, listed by the locked-quotes control as not regular-way (D3)
 - A third-party maker's fee on the Route A desk fill (A2b) and Settyl's November settlement service fee (C5), split by route
 - Stabyl Pro deposits, fees and withdrawals with unswept fees showing in the client-money test; USD in and out through Bridge (D2, W2); an Atrium credit trade funded the next day (T5 → T6) and a defaulted one closed out at a $300 loss (T5 → T7); cNGN minting and redemption, a client deposit and withdrawal, Vantage accruals with the Friday payment staged, a Polytope rebate accrued and paid in USDT; Rebalancing flows; a manual journal waiting for a checker
+- Bridge October and November 2026: the transaction history and both invoices (INV23477, INV25757) keyed. October is closed (BM, BI, BP posted; $575.49 to dispute, $2,563.15 of minimum not billed); November's BM is posted and its BI staged ($35.88 to dispute, $19,044.30 of minimum not billed). Also a USD-NGN virtual-account on-ramp (D6) and a manual journal accruing October's unbilled SWIFT and FedNow fees
 - Treasury: October Bridge USDB rewards and the switch to OUSD (BR1, BR3); the guide's October Open Standard example (OS2 $34,000 → OS4 $120 true-up → OS3 34,120 OUSD on 9 Nov → OS5 to treasury); November accrued with its 9 Dec receipt staged; a USDC → OUSD conversion via Codex (OS6)
 
 ## Code map
@@ -358,10 +402,13 @@ In Stabyl Payments, 13013 clears at its book rate and the naira moves at the BC 
 server/
   domain.js    companies, chart of accounts, dimensions, rates
   rules.js     one posting rule per guide step: event payload → documents per company
+  bridgeFees.js Bridge's order form by date, fee per transaction, history tagging and the invoice reconciliation
   engine.js    LCY translation (deal rate, BC daily rate, or book rate when relieving an NGN balance), mandatory dimensions, balance + 79030 rounding
   service.js   staging workflow, idempotency, maker-checker, ledgers, trial balance, client-funds controls
   controls/    OTC daily controls (guide §13): lib.js helpers, otc.js one function per control, recon.js reconciling items,
-               matching.js statement-line import and matching, index.js registry, statements, runs and sign-off
+               matching.js statement-line import and matching, bridgeInvoice.js Bridge history, invoices and their control,
+               index.js registry, statements, runs and sign-off
+  fixtures/    anonymised Bridge history and invoices (Oct–Nov 2026) for the seed and self-test
   bc.js        builds the BC OData $batch request; simulates posting and the posting-date lock
   index.js     HTTP API (no framework) + static hosting of the built console
 src/           React + TanStack Router + Tailwind console (reuses the existing Stably components)

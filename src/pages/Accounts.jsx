@@ -431,7 +431,7 @@ function ProCharges({ initial, className }) {
   const [c, setC] = useState(initial);
   const [saving, setSaving] = useState(false);
   if (!c) return null;
-  const KEYS = ["cngnDepositFeeBps", "cngnWithdrawalFeeBps", "vantageRatePct", "polytopeRebateBps"];
+  const KEYS = ["cngnDepositFeeBps", "cngnWithdrawalFeeBps", "vantageRatePct", "polytopeRebateBps", "onrampDeveloperFeeBps"];
   const mg = c.multigate || {};
   const setMg = (asset, k, v) => setC({ ...c, multigate: { ...mg, [asset]: { ...(mg[asset] || {}), [k]: v } } });
 
@@ -499,6 +499,7 @@ function ProCharges({ initial, className }) {
           {field({ k: "cngnWithdrawalFeeBps", label: "cNGN withdrawal fee (CD3)", suffix: "bps", hint: "Leave at 0 until open decision C4 confirms a withdrawal fee." })}
           {field({ k: "vantageRatePct", label: "Vantage incentive rate (V2)", suffix: "% p.a.", hint: "On the end-of-day cNGN balance, actual/365 (11620 / 40410). Each accrual keeps the rate it was posted at." })}
           {field({ k: "polytopeRebateBps", label: "Polytope rebate (PR1)", suffix: "bps", hint: "On qualifying cNGN deposit and withdrawal volume (11630 / 40420)." })}
+          {field({ k: "onrampDeveloperFeeBps", label: "On-ramp developer fee (D6)", suffix: "bps", hint: "Kept from the USD a client pays into its Bridge virtual account (40260). New entry fills developer_fee and amount_credited from it." })}
         </div>
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
@@ -508,6 +509,109 @@ function ProCharges({ initial, className }) {
         </button>
       </div>
     </Panel>
+  );
+}
+
+// Bridge's order form by amendment date. A row sets only the terms its amendment changed; a blank
+// cell carries the earlier row's value forward. The first row needs every term.
+const BRIDGE_COLS = [
+  ["orchestrationBps", "Orchestration", "bps"],
+  ["swiftBps", "SWIFT volume", "bps"],
+  ["swiftFlatUsd", "SWIFT", "USD"],
+  ["rail.WIRE", "Wire", "USD"],
+  ["rail.ACH", "ACH / FedNow / FPS", "USD"],
+  ["returnFlatUsd", "Wire return", "USD"],
+  ["vaDepositBps", "VA deposit", "bps"],
+  ["ousdOnrampBps", "OUSD on-ramp", "bps"],
+  ["ousdOnrampCapUsd", "OUSD on-ramp cap", "USD"],
+  ["monthlyMinimumUsd", "Monthly minimum", "USD"],
+];
+const bridgeCell = (r, k) => (k.startsWith("rail.") ? r.railFlatUsd?.[k.slice(5)] : r[k]) ?? "";
+function setBridgeCell(r, k, v) {
+  if (!k.startsWith("rail.")) {
+    const next = { ...r, [k]: v };
+    if (v === "") delete next[k];
+    return next;
+  }
+  // ACH, FedNow and Faster Payments are one third-party price on the invoices
+  const keys = k === "rail.ACH" ? ["ACH", "FEDNOW", "FPS"] : [k.slice(5)];
+  const rail = { ...(r.railFlatUsd || {}) };
+  for (const x of keys) if (v === "") delete rail[x]; else rail[x] = v;
+  return { ...r, railFlatUsd: rail };
+}
+
+function BridgeSchedule({ rows, onChange, className }) {
+  const set = (i, next) => onChange(rows.map((r, j) => (j === i ? next : r)));
+  return (
+    <div className={className}>
+      <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
+        Bridge order form (A4–A5, W2, R1–R2, D2 virtual account, D6)
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[12px]">
+          <thead>
+            <tr className="text-left text-[11px] text-muted-foreground">
+              <th className="pb-1 pr-2 font-normal">From</th>
+              {BRIDGE_COLS.map(([k, label, unit]) => (
+                <th key={k} className="pb-1 pr-2 text-right font-normal">
+                  {label} <span className="text-[10px]">({unit})</span>
+                </th>
+              ))}
+              <th className="pb-1 pr-2 text-center font-normal">OUSD credit</th>
+              <th className="pb-1 pr-2 font-normal">Amendment</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i} className="align-top">
+                <td className="py-1 pr-2">
+                  <input type="date" value={r.from || ""} onChange={(e) => set(i, { ...r, from: e.target.value })} className="field w-[140px]" />
+                </td>
+                {BRIDGE_COLS.map(([k]) => (
+                  <td key={k} className="py-1 pr-2">
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={bridgeCell(r, k)}
+                      placeholder={i ? "—" : "0"}
+                      onChange={(e) => set(i, setBridgeCell(r, k, e.target.value))}
+                      className="field w-[88px] text-right font-mono"
+                    />
+                  </td>
+                ))}
+                <td className="py-1 pr-2 text-center">
+                  <input
+                    type="checkbox"
+                    checked={r.ousdCredit ?? (i === 0 ? false : rows.slice(0, i).reduce((x, p) => p.ousdCredit ?? x, false))}
+                    onChange={(e) => set(i, { ...r, ousdCredit: e.target.checked })}
+                  />
+                </td>
+                <td className="py-1 pr-2">
+                  <input value={r.note || ""} onChange={(e) => set(i, { ...r, note: e.target.value })} className="field w-[220px]" />
+                </td>
+                <td className="py-1 text-right">
+                  <button type="button" disabled={rows.length === 1} onClick={() => onChange(rows.filter((_, j) => j !== i))} className="btn btn-ghost !py-1 !text-[11px]">
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <button type="button" onClick={() => onChange([...rows, { from: "", note: "" }])} className="btn btn-ghost mt-2 !py-1 !text-[11px]">
+        Add an amendment
+      </button>
+      <p className="mt-2 text-[11.5px] text-muted-foreground">
+        Each journal uses the terms in force on its value date; a blank cell keeps the earlier row's value. Volume
+        paid from or into OUSD earns the full orchestration credit, so a Route A payout costs only its rail fee.
+        Fees accrue to 50130 / 20120 as they happen; Bridge's monthly invoice (BI) trues them up, and the monthly
+        minimum's shortfall is accrued at month end (BM). Statements → Bridge invoices checks each invoice against
+        these terms.
+      </p>
+    </div>
   );
 }
 
@@ -529,7 +633,7 @@ function OtcCharges({ initial, className }) {
         body: {
           // Only this panel's fields: the Pro and cNGN panel saves its own
           ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "facilityRatePct"].map((k) => [k, c[k]])),
-          bridgeFee: Object.fromEntries(Object.entries(c.bridgeFee || {}).map(([k, v]) => [k, Number(v)])),
+          bridgeFeeSchedule: c.bridgeFeeSchedule || [],
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
       });
@@ -543,7 +647,6 @@ function OtcCharges({ initial, className }) {
     }
   }
 
-  const setBridge = (k, v) => setC({ ...c, bridgeFee: { ...(c.bridgeFee || {}), [k]: v } });
   const field = ({ k, label, suffix, hint }) => (
     <label key={k} className="block">
       <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
@@ -624,26 +727,6 @@ function OtcCharges({ initial, className }) {
             A1, B1, P2 and C2R and recharges it to Stabyl Payments; Pro withdrawals
             and cNGN minting use it too.
           </p>
-          <div className="mt-6">
-            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
-              Bridge payout fee (A4–A5, Pro USD withdrawals)
-            </span>
-            <div className="grid grid-cols-3 gap-3">
-              {[["rampBps", "Per ramp", "bps"], ["swiftBps", "SWIFT, extra", "bps"], ["swiftFlatUsd", "SWIFT, per payment", "USD"]].map(([k, label, suffix]) => (
-                <label key={k} className="block">
-                  <span className="mb-1 block text-[11.5px] text-muted-foreground">{label}</span>
-                  <div className="flex items-center gap-2">
-                    <input type="number" min="0" step="any" value={c.bridgeFee?.[k] ?? ""} onChange={(e) => setBridge(k, e.target.value)} className="field w-full text-right font-mono" />
-                    <span className="text-[11.5px] text-muted-foreground">{suffix}</span>
-                  </div>
-                </label>
-              ))}
-            </div>
-            <p className="mt-2 text-[11.5px] text-muted-foreground">
-              From the Bridge order form (5 bps = 0.05%). Posted to 50130, and the
-              Bridge-fee control checks each payout against it.
-            </p>
-          </div>
         </div>
         <div className="grid content-start gap-4">
           {field({ k: "kongapayFeeMarkupPct", label: "Markup on the KongaPay fee recharge", suffix: "%", hint: "Settyl's markup when it recharges the fee (to 40510). 0 recharges at cost." })}
@@ -651,6 +734,7 @@ function OtcCharges({ initial, className }) {
           {field({ k: "costOfFundsMarkupPct", label: "Cost-of-funds markup (P7)", suffix: "%", hint: "Added to the facility interest Settyl recharges each month (to 40520)." })}
           {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn; split by the allocations." })}
         </div>
+        <BridgeSchedule rows={c.bridgeFeeSchedule || []} onChange={(rows) => setC({ ...c, bridgeFeeSchedule: rows })} className="md:col-span-2" />
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
         <span>A value sent in an event's payload overrides these for that event.</span>

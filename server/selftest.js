@@ -1,7 +1,7 @@
 // Checks the engine against the worked figures in the posting guides.
 // Run: npm run test:engine
 import assert from "node:assert/strict";
-import { DEFAULT_RATES } from "./domain.js";
+import { ACCOUNTS, DEFAULT_RATES, STATEMENT_LINES } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode, stbDocumentNo } from "./engine.js";
 import { makeDocNoFactory, nextStamp } from "./docno.js";
 import { buildBcRequest, sameDocument } from "./bc.js";
@@ -12,6 +12,8 @@ import { reconcileFxAccounts } from "./service.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
 import { datesToFetch } from "./rateHistory.js";
+import { bridgeFeeFor, bridgeMinimumFor, normaliseBridgeRow, reconcileBridgeInvoice } from "./bridgeFees.js";
+import { BRIDGE_ACTIVITY_2026_10_11, BRIDGE_INVOICE_NOV_2026, BRIDGE_INVOICE_OCT_2026 } from "./fixtures/bridge-2026-10-11.js";
 
 // A trade step takes the trade's stamp (fixed here); anything else a placeholder
 const STAMP = "1765843200";
@@ -19,6 +21,8 @@ const DOCNO = ({ tradeId, stage, fill }) => (tradeId ? stbDocumentNo(STAMP, stag
 const ctx = { rates: DEFAULT_RATES, docNoFactory: DOCNO };
 const build = (event_type, payload, value_date = "2026-12-09") => buildJournal({ event_type, external_id: "T", value_date, payload }, ctx);
 const line = (doc, acct) => doc.lines.find((l) => l.account_no === acct);
+// An account's lines in a document added up (a Bridge fee posts one line per component)
+const sumOf = (doc, acct) => Math.round(doc.lines.filter((l) => l.account_no === acct).reduce((t, l) => t + l.amount_fcy, 0) * 100) / 100;
 // Build events in order, each seeing the ledger of the ones before it (as the service does).
 // Each step is [event_type, payload, BC daily NGN rate on that day].
 const chain = (steps) => {
@@ -53,6 +57,20 @@ const check = (name, fn) => {
 };
 
 console.log("Posting engine self-test");
+
+check("every posting account is on exactly one financial statement line, on the right side", () => {
+  const seen = new Map();
+  for (const l of STATEMENT_LINES)
+    for (const no of l.accounts) {
+      assert.ok(!seen.has(no), `${no} is on both ${seen.get(no)} and ${l.name}`);
+      seen.set(no, l.name);
+      const a = ACCOUNTS.find((x) => x.no === no);
+      assert.ok(a && a.type === "Posting", `${no} on ${l.name} is not a Stabyl posting account`);
+      const incomeLine = ["Income", "Cost of Goods Sold", "Expense"].includes(l.parent[0]);
+      assert.equal(incomeLine, Number(no[0]) >= 4, `${no} (${a.name}) is on the wrong statement for ${l.name}`);
+    }
+  for (const a of ACCOUNTS.filter((x) => x.type === "Posting")) assert.ok(seen.has(a.no), `${a.no} ${a.name} is on no statement line`);
+});
 
 check("every rule's sample payload builds a valid, balanced journal", () => {
   for (const r of RULES) {
@@ -184,16 +202,19 @@ check("OTC charges from the console: KongaPay fee schedule and markup, P7 markup
   assert.deepEqual(c5.errors, []);
   assert.deepEqual(lines(c5, "STABYL-PAY").filter((l) => l.account_no === "50150").map((l) => l.amount_fcy), [666666.67, 1333333.33], "C5 uses the console's monthly fee, split by principal");
   // P6: the console's facility rate; rate_pa on the accrual wins
-  const withRate = { ...opts, charges: { ...charges, facilityRatePct: 36.5, bridgeFee: { rampBps: 10, swiftBps: 20, swiftFlatUsd: 30 } } };
+  const withRate = { ...opts, charges: { ...charges, facilityRatePct: 36.5, bridgeFeeSchedule: [{ from: "2026-01-01", orchestrationBps: 10, ousdCredit: true, swiftBps: 20, swiftFlatUsd: 30, railFlatUsd: { WIRE: 7 } }] } };
   const p6 = (payload) => buildJournal({ event_type: "otc.facility_interest", external_id: "T", value_date: "2026-12-09", payload: { principal_ngn: 1000000, days: 1, corridor: "NGN-USD", ...payload } }, withRate);
   assert.equal(lines(p6({}), "SETTYL").find((l) => l.account_no === "70110").amount_fcy, 1000, "36.5% a year on NGN 1m is NGN 1,000 a day");
   assert.equal(lines(p6({ rate_pa: 0.073 }), "SETTYL").find((l) => l.account_no === "70110").amount_fcy, 200, "rate_pa overrides the console");
   assert.equal(lines(run("otc.facility_interest", { principal_ngn: 365000, corridor: "NGN-USD" }), "SETTYL").find((l) => l.account_no === "70110").amount_fcy, 270, "default 27%");
-  // Bridge: the console's order-form fee on A4–A5 (10 bps; SWIFT +20 bps and USD 30 a payment)
-  const a45 = (swift) => buildJournal({ event_type: "otc.bridge_payout", external_id: "T", value_date: "2026-12-09", payload: { usd_amount: 10000, swift, payments: 2, route: "A", corridor: "NGN-USD" } }, withRate);
+  // Bridge: the console's order form on A4–A5 (wire USD 7 a payment; SWIFT 20 bps + USD 30 a payment;
+  // orchestration 10 bps unless paid from OUSD), accrued to 20120
+  const a45 = (extra) => buildJournal({ event_type: "otc.bridge_payout", external_id: "T", value_date: "2026-12-09", payload: { usd_amount: 10000, payments: 2, route: "A", corridor: "NGN-USD", ...extra } }, withRate);
   const bridge = (j) => lines(j, "STABYL-PAY").filter((l) => l.account_no === "50130").reduce((t, l) => t + l.amount_fcy, 0);
-  assert.equal(bridge(a45(false)), 10);
-  assert.equal(bridge(a45(true)), 90);
+  assert.equal(bridge(a45({ swift: false })), 14, "wire from OUSD: 2 × USD 7, orchestration credited");
+  assert.equal(bridge(a45({ swift: true })), 80, "SWIFT: 20 bps + 2 × USD 30");
+  assert.equal(bridge(a45({ source_asset: "USDC" })), 24, "wire from USDC: 2 × USD 7 + 10 bps orchestration");
+  assert.equal(lines(a45({}), "STABYL-PAY").find((l) => l.account_no === "20120").amount_fcy, 14, "accrued to 20120, not out of 10330");
   // Pro and cNGN: Multigate fees, cNGN deposit fee, Vantage rate, Polytope rebate from the console
   const pro = { ...opts, charges: { ...charges, multigate: { GHS: { payinPct: 1, payoutFee: 25 } }, cngnDepositFeeBps: 5, vantageRatePct: 36.5, polytopeRebateBps: 3 } };
   const one = (event_type, payload, acct) => {
@@ -667,17 +688,228 @@ check("D5 Multigate GHS deposit: gross to 21110, 0.3% pay-in fee from OWN to 501
   assert.ok(build("pro.multigate_deposit", { asset: "NGN", amount: 1 }).errors.some((e) => e.includes("GHS or XOF")));
 });
 
-check("W2 USD withdrawal: Bridge 0.05% (SWIFT +0.05% and $20); fees Stabyl pays come from OWN, fees the client pays from CLIENT", () => {
+check("D6 on-ramp: developer_fee defaults to the console's 0.15% of the USD deposited, amount_credited to the rest", () => {
+  const doc = build("pro.bridge_va_onramp", { client_id: "CL-2230", usd_deposited: 30000, asset: "USDC", payment_rail: "FEDNOW" }).documents[0];
+  assert.equal(line(doc, "40260").amount_fcy, 45, "0.15% of 30,000");
+  assert.equal(doc.lines.find((l) => l.account_no === "10322" && l.dims.HOLDER === "CLIENT").amount_fcy, 29955);
+  assert.equal(line(doc, "21110").amount_fcy, 29955);
+  assert.equal(line(build("pro.bridge_va_onramp", { usd_deposited: 30000, asset: "USDC", developer_fee_bps: 20 }).documents[0], "40260").amount_fcy, 60, "developer_fee_bps overrides the console");
+  assert.equal(build("pro.bridge_va_onramp", { usd_deposited: 30000, asset: "USDC", developer_fee: 0 }).documents[0].lines.some((l) => l.account_no === "40260" && l.amount_fcy > 0), false, "an explicit 0 is kept");
+  // D6 only: a USD-NGN deposit (C2) sent without a developer_fee has none
+  const c2 = build("otc.client_deposit", { corridor: "USD-NGN", trade_id: "TRD-X", client_id: "CL-1", amount_usd: 30000, asset: "USDT", payment_rail: "FEDNOW" }, "2026-12-21");
+  assert.deepEqual(c2.errors, []);
+  assert.equal(c2.documents[0].lines.some((l) => l.account_no === "40260" && l.amount_fcy > 0), false, "no default developer fee on C2");
+});
+
+check("Bridge fee: the total in one 50130 line, the accrual split on 20120 by invoice line", () => {
+  const onramp = (asset, extra = {}) => build("pro.bridge_va_onramp", { client_id: "CL-2230", usd_deposited: 23526, asset, amount_credited: 23490.71, developer_fee: 35.29, payment_rail: "FEDNOW", ...extra }).documents[0];
+  const doc = onramp("USDC");
+  const dr = doc.lines.filter((l) => l.account_no === "50130"), cr = doc.lines.filter((l) => l.account_no === "20120");
+  assert.deepEqual(dr.map((l) => l.amount_fcy), [35.79], "one 50130 line for the total");
+  assert.equal(dr[0].dims.RAIL, "BRIDGE");
+  assert.deepEqual(cr.map((l) => l.amount_fcy), [11.76, 23.53, 0.5]);
+  assert.ok(cr[0].description.startsWith("Orchestration Volume Fee % (0.05%) accrued"), cr[0].description);
+  assert.ok(cr[1].description.startsWith("Virtual Account Volume Fee (0.1%) accrued"), cr[1].description);
+  assert.ok(cr[2].description.startsWith("FedNow fee accrued"), cr[2].description);
+  assert.ok([...dr, ...cr].every((l) => l.description.length <= 100), "within BC's 100-character Description");
+  // USDT on-ramps pay the orchestration rate as USDC does; OUSD 0.5% capped at USD 0.01
+  assert.equal(onramp("USDT").lines.filter((l) => l.account_no === "20120")[0].amount_fcy, 11.76);
+  const ousd = onramp("OUSD");
+  assert.deepEqual(ousd.lines.filter((l) => l.account_no === "20120").map((l) => l.amount_fcy), [0.01, 23.53, 0.5], "OUSD orchestration capped at USD 0.01");
+  assert.equal(sumOf(ousd, "50130"), 24.04);
+  assert.equal(ousd.lines.find((l) => l.account_no === "10323" && l.dims.HOLDER === "CLIENT").amount_fcy, 23490.71, "OUSD to the client in 10323");
+  assert.equal(bridgeFeeFor("2026-11-02", { kind: "VA_DEPOSIT", rail: "FEDNOW", usd: 1, sourceAsset: "OUSD" }).orchestration, 0.01, "0.5% of USD 1 is USD 0.005: rounds to the cap");
+  assert.equal(bridgeFeeFor("2026-11-02", { kind: "VA_DEPOSIT", rail: "FEDNOW", usd: 1.5, sourceAsset: "OUSD" }).orchestration, 0.01);
+  // A schedule saved before the OUSD terms existed still gets them
+  assert.equal(bridgeFeeFor("2026-11-02", { kind: "VA_DEPOSIT", rail: "FEDNOW", usd: 23526, sourceAsset: "OUSD" }, [{ from: "2026-01-01", orchestrationBps: 5, vaDepositBps: 10, railFlatUsd: { FEDNOW: 0.5 } }]).orchestration, 0.01);
+  // bridge_fee_usd has no components: one line each side
+  const sent = onramp("USDC", { bridge_fee_usd: 40 });
+  assert.deepEqual(sent.lines.filter((l) => ["50130", "20120"].includes(l.account_no)).map((l) => l.amount_fcy), [40, 40]);
+});
+
+check("W2 USD withdrawal: Bridge's rail fee accrued to 20120 (wire $10; SWIFT $20 + 0.05%), not out of 10330; the client's charge moves CLIENT → OWN", () => {
   const plain = build("pro.usd_withdrawal", { amount_usd: 20000 }).documents[0];
-  assert.equal(line(plain, "50130").amount_fcy, 10);
-  assert.equal(plain.lines.find((l) => l.account_no === "10330" && l.dims.HOLDER === "OWN").amount_fcy, 10);
+  assert.equal(sumOf(plain, "50130"), 10);
+  assert.equal(line(plain, "50130").dims.RAIL, "BRIDGE");
+  assert.equal(sumOf(plain, "20120"), 10);
+  assert.equal(plain.lines.filter((l) => l.account_no === "10330" && l.dims.HOLDER === "OWN").length, 0, "Bridge bills monthly: nothing leaves 10330 at payout");
   assert.equal(line(plain, "21110").amount_fcy, 20000);
-  const swift = build("pro.usd_withdrawal", { amount_usd: 20000, swift: true, client_charge_usd: 40 }).documents[0];
-  assert.equal(line(swift, "50130").amount_fcy, 40);
+  const swift = build("pro.usd_withdrawal", { amount_usd: 20000, payment_rail: "SWIFT", client_charge_usd: 40 }).documents[0];
+  assert.equal(sumOf(swift, "50130"), 30, "SWIFT $20 + 0.05% of 20,000");
+  assert.deepEqual(swift.lines.filter((l) => l.account_no === "20120").map((l) => l.amount_fcy), [10, 20], "SWIFT Volume Fee and SWIFT Fee accrue separately");
   assert.equal(line(swift, "21110").amount_fcy, 20040);
   assert.equal(line(swift, "40240").amount_fcy, 40);
-  assert.equal(swift.lines.filter((l) => l.account_no === "10330" && l.dims.HOLDER === "OWN").length, 0);
-  assert.equal(netOf([build("pro.usd_withdrawal", { amount_usd: 20000, swift: true, client_charge_usd: 40 })], "STABYL-PAY", "10330")[0], -20040);
+  assert.equal(swift.lines.find((l) => l.account_no === "10330" && l.dims.HOLDER === "OWN").debit, 40, "the client's charge becomes Stabyl's own USD");
+  assert.equal(sumOf(build("pro.usd_withdrawal", { amount_usd: 20000, swift: true }).documents[0], "50130"), 30, "legacy swift: true is the SWIFT rail");
+  assert.equal(netOf([build("pro.usd_withdrawal", { amount_usd: 20000, payment_rail: "SWIFT", client_charge_usd: 40 })], "STABYL-PAY", "10330")[0], -20000);
+});
+
+// ── Bridge fees: the order form by date and rail, accrued to 20120; invoice (BI), payment (BP), minimum (BM) ──
+check("Bridge order form: wire $10, SWIFT $20 + 0.05% from 13 Oct, orchestration only off OUSD (7.5 bps → 5 bps on 13 Oct)", () => {
+  assert.equal(bridgeFeeFor("2026-11-02", { rail: "WIRE", usd: 25000 }).total, 10, "OUSD-sourced wire: rail fee only");
+  assert.equal(bridgeFeeFor("2026-11-02", { rail: "SWIFT", usd: 5000000 }).total, 2520, "SWIFT $20 + 0.05% of 5m");
+  assert.equal(bridgeFeeFor("2026-11-02", { rail: "WIRE", usd: 25000, sourceAsset: "USDC" }).total, 22.5, "USDC-sourced: $10 + 5 bps");
+  assert.equal(bridgeFeeFor("2026-10-12", { rail: "WIRE", usd: 100000, sourceAsset: "USDC" }).total, 85, "12 Oct: 7.5 bps");
+  assert.equal(bridgeFeeFor("2026-10-13", { rail: "WIRE", usd: 100000, sourceAsset: "USDC" }).total, 60, "13 Oct: 5 bps");
+  assert.equal(bridgeFeeFor("2026-10-12", { rail: "SWIFT", usd: 100000 }).total, 0, "no SWIFT fee before the 13 Oct amendment");
+  assert.equal(bridgeFeeFor("2026-11-02", { kind: "RETURN", rail: "WIRE", usd: 1 }).total, 50);
+  assert.equal(bridgeFeeFor("2026-11-02", { kind: "VA_DEPOSIT", rail: "FEDNOW", usd: 23526, sourceAsset: "USD" }).total, 35.79, "VA 0.10% + FedNow + 5 bps orchestration");
+  assert.equal(bridgeMinimumFor("2026-10"), 17096.77, "Oct: $12,500 to the 12th, $20,000 from the 13th, by day");
+  assert.equal(bridgeMinimumFor("2026-11"), 20000);
+  assert.equal(bridgeMinimumFor("2026-09"), 8600, "Sep: $8,000 for 26 days, $12,500 from the 27th");
+});
+
+check("USD-NGN (reversed corridor): C1 is entered by source_amount (USD); C2 is the client's USD on-ramped to USDT at Bridge", () => {
+  const c1 = build("otc.rate_agreed", { client_id: "CL-1", corridor: "USD-NGN", source_amount: 10000, client_sell_rate: 1430, quoted_buy_rate: 1448 }, "2026-12-21");
+  assert.deepEqual(c1.errors, []);
+  assert.equal(c1.memo.rows.find((r) => r[0].startsWith("Principal"))[1], 14300000, "10,000 × 1,430");
+  assert.equal(c1.memo.rows.find((r) => r[0].startsWith("Expected spread"))[1], 180000, "10,000 × 1,448 − principal");
+  assert.equal(c1.headline.currency, "USD");
+  assert.equal(build("otc.rate_agreed", { corridor: "USD-NGN", source_amount: 3, client_sell_rate: 1430.0755 }, "2026-12-21").memo.rows[1][1], 4290.22, "4,290.2265 rounded down to the kobo");
+  const c2 = build("otc.client_deposit", { client_id: "CL-1", corridor: "USD-NGN", amount_usd: 10000, developer_fee: 15 }, "2026-12-21");
+  assert.deepEqual(c2.errors, []);
+  const d = c2.documents;
+  assert.equal(d.length, 1, "Stabyl Payments only: nothing in Settyl until the naira is paid out");
+  assert.equal(d[0].company, "STABYL-PAY");
+  const at = (acct, holder) => d[0].lines.find((l) => l.account_no === acct && (!holder || l.dims.HOLDER === holder));
+  assert.equal(at("10321", "CLIENT").debit, 9985, "USDT in the wallet for the client");
+  assert.equal(at("21011").credit, 9985);
+  assert.equal(at("21011").dims.CORRIDOR, "USD-NGN");
+  assert.equal(at("40260").credit, 15);
+  assert.equal(sumOf(d[0], "50130"), 15.5, "VA 0.10% + FedNow 0.50 + orchestration 0.05%");
+  assert.equal(at("50130").dims.ROUTE, "A");
+  assert.equal(Math.round(d[0].lines.filter((l) => l.account_no === "20120").reduce((t, l) => t + l.credit, 0) * 100) / 100, 15.5);
+  assert.ok(build("otc.client_deposit", { corridor: "USD-NGN", amount_ngn: 1 }, "2026-12-21").errors.some((e) => e.includes("amount_usd")));
+  assert.ok(build("otc.client_deposit", { corridor: "NGN-USD" }, "2026-12-21").errors.some((e) => e.includes("amount_ngn")));
+});
+
+check("USD-NGN U1–U3: the desk sells the client's coin on Stabyl Pro (revenue at the sale rate), the naira goes to Settyl and is paid out", () => {
+  const base = { client_id: "CL-1", corridor: "USD-NGN", route: "A" };
+  const u1 = build("otc.reverse_conversion", { ...base, asset: "USDT", amount_sold: 10000, proceeds_ngn: 14485000, client_sell_rate: 1430, quoted_buy_rate: 1448, fee_ngn: 5000 }, "2026-12-21");
+  assert.deepEqual(u1.errors, []);
+  const d = u1.documents[0];
+  const row = (k) => u1.memo.rows.find((r) => r[0].startsWith(k))[1];
+  assert.equal(row("Naira owed"), 14295000, "10,000 × 1,430 − fee 5,000");
+  assert.equal(row("Expected spread"), 180000, "10,000 × 1,448 − 14,300,000");
+  assert.equal(row("Execution variance"), 5000, "sold 5,000 above the quote");
+  assert.equal(row("Margin before rail costs (stays"), 190000);
+  assert.equal(line(d, "10321").dims.HOLDER, "CLIENT", "the client's coin leaves the wallet");
+  assert.equal(line(d, "21011").amount_fcy, 10000);
+  assert.equal(line(d, "21021").amount_fcy, 14295000);
+  assert.equal(line(d, "40190").credit > 0, true, "favourable variance is a credit");
+  assert.ok(d.lines.filter((l) => ["40110", "40120", "40190"].includes(l.account_no)).every((l) => l.dims.ROUTE === "A" && l.dims.CORRIDOR === "USD-NGN"));
+  assert.ok(build("otc.reverse_conversion", { ...base, corridor: "NGN-USD", amount_sold: 1, proceeds_ngn: 1, client_sell_rate: 1 }).errors.some((e) => e.includes("reversed corridor")));
+  const u2 = build("otc.reverse_naira_to_settyl", { ...base, amount_ngn: 14295000 }, "2026-12-21");
+  assert.deepEqual(u2.errors, []);
+  assert.equal(u2.documents.find((x) => x.company === "SETTYL").lines.find((l) => l.account_no === "10130").dims.HOLDER, "CLIENT");
+  const u3 = build("otc.reverse_naira_payout", { ...base, amount_ngn: 14295000 }, "2026-12-21");
+  assert.deepEqual(u3.errors, []);
+  const settyl = u3.documents.find((x) => x.company === "SETTYL").lines;
+  assert.equal(settyl.find((l) => l.account_no === "10130").credit > 0, true);
+  assert.equal(u3.documents.find((x) => x.company === "STABYL-PAY").lines.find((l) => l.account_no === "50110").dims.RAIL, "KONGAPAY", "KongaPay payout fee recharged");
+  const u4 = build("otc.reverse_margin_remitted", { ...base, amount_ngn: 190000 }, "2026-12-21");
+  assert.deepEqual(u4.errors, []);
+  assert.equal(u4.documents.length, 1, "Stabyl Payments only");
+  assert.equal(u4.documents[0].lines.find((l) => l.account_no === "10210").dims.HOLDER, "OWN");
+  assert.equal(u4.documents[0].lines.find((l) => l.account_no === "10310").credit > 0, true);
+  const u4fee = build("otc.reverse_margin_remitted", { ...base, amount_ngn: 190000, kongapay_fee_ngn: 50 }, "2026-12-21").documents[0].lines;
+  assert.equal(u4fee.find((l) => l.account_no === "50110").amount_fcy, 50);
+  assert.ok(build("otc.reverse_margin_remitted", { ...base, corridor: "NGN-USD", amount_ngn: 1 }).errors.some((e) => e.includes("C4")));
+});
+
+check("A4–A5 Bridge payout: the rail fee accrues Dr 50130 (RAIL BRIDGE) / Cr 20120; 10330 moves by the principal only", () => {
+  const j = build("otc.bridge_payout", { trade_id: "TRD-X", usd_amount: 25000, payment_rail: "WIRE", route: "A", corridor: "NGN-USD" });
+  assert.deepEqual(j.errors, []);
+  const d = j.documents[0];
+  assert.equal(sumOf(d, "50130"), 10);
+  assert.equal(line(d, "50130").dims.RAIL, "BRIDGE");
+  assert.equal(sumOf(d, "20120"), 10);
+  assert.equal(netOf([j], "STABYL-PAY", "10330")[0], -25000);
+  const usdc = build("otc.bridge_payout", { trade_id: "TRD-X", usd_amount: 25000, payment_rail: "WIRE", source_asset: "USDC", route: "A", corridor: "NGN-USD" });
+  assert.equal(sumOf(usdc.documents[0], "50130"), 22.5);
+  const fixed = build("otc.bridge_payout", { trade_id: "TRD-X", usd_amount: 25000, payment_rail: "WIRE", bridge_fee_usd: 12, route: "A", corridor: "NGN-USD" });
+  assert.equal(sumOf(fixed.documents[0], "20120"), 12, "bridge_fee_usd overrides the order form");
+});
+
+check("D6 Bridge VA on-ramp (USD-NGN corridor): coin to the client, developer fee to 40260, Bridge's VA, rail and orchestration fees accrued", () => {
+  const j = build("pro.bridge_va_onramp", { client_id: "CL-1", usd_deposited: 23526, asset: "USDC", amount_credited: 23490.71, developer_fee: 35.29, payment_rail: "FEDNOW" }, "2026-11-02");
+  assert.deepEqual(j.errors, []);
+  const d = j.documents[0];
+  assert.equal(line(d, "21110").credit, 23490.71);
+  assert.equal(line(d, "40260").credit, 35.29);
+  assert.equal(sumOf(d, "50130"), 35.79);
+  assert.equal(sumOf(d, "20120"), 35.79);
+  assert.ok(d.lines.every((l) => l.dims.CORRIDOR === "USD-NGN"), "every line on the USD-NGN corridor");
+  assert.ok(d.lines.filter((l) => ["40260", "50130"].includes(l.account_no)).every((l) => l.dims.PRODUCT === "PRO"));
+});
+
+check("BI Bridge invoice: Dr 20120 the month's accruals / Cr 20110 the invoice, true-up to 50130; BM accrues the minimum's shortfall; BP pays from 10330 OWN", () => {
+  const lines = [{ name: "Wire Fee", qty: 10, rate: 10, amount: 100 }, { name: "Orchestration", qty: 1, rate: 855.7, amount: 855.7 }];
+  const bi = build("otc.bridge_invoice", { invoice_no: "INV-T", period: "2026-11", lines, total: 955.7, accrued_usd: 979.58, minimum_accrued_usd: 19044.3 }, "2026-12-01");
+  assert.deepEqual(bi.errors, []);
+  const d = bi.documents[0];
+  assert.equal(line(d, "20110").credit, 955.7);
+  assert.equal(Math.round(d.lines.filter((l) => l.account_no === "20120").reduce((t, l) => t + l.debit - l.credit, 0) * 100) / 100, 979.58, "minimum already accrued by BM: only the month's fees clear");
+  assert.equal(d.lines.find((l) => l.account_no === "50130").credit, 23.88, "accrued 979.58, billed 955.70: true-up 23.88 back to 50130");
+  assert.ok(bi.warnings.some((w) => w.includes("didn't bill the 2026-11 minimum")));
+  const noBm = build("otc.bridge_invoice", { invoice_no: "INV-T", period: "2026-11", lines, total: 955.7, accrued_usd: 979.58, minimum_accrued_usd: 0 }, "2026-12-01").documents[0];
+  assert.equal(Math.round(noBm.lines.filter((l) => l.account_no === "20120").reduce((t, l) => t + l.credit - l.debit, 0) * 100) / 100, 18064.72, "no BM: the invoice accrues the shortfall itself");
+  const waived = build("otc.bridge_invoice", { invoice_no: "INV-T", period: "2026-11", lines, total: 955.7, accrued_usd: 979.58, minimum_accrued_usd: 19044.3, release_minimum: true }, "2026-12-01").documents[0];
+  assert.equal(Math.round(waived.lines.filter((l) => l.account_no === "20120").reduce((t, l) => t + l.debit - l.credit, 0) * 100) / 100, 20023.88, "waiver releases the minimum");
+  assert.ok(bi.errors.length === 0 && build("otc.bridge_invoice", { invoice_no: "INV-T", period: "2026-11", lines, total: 1000, accrued_usd: 0 }, "2026-12-01").errors.some((e) => /add up|total/i.test(e)), "lines must add up to the total");
+  const bm = build("otc.bridge_minimum_accrual", { period: "2026-11", fees_usd: 955.7 }, "2026-11-30");
+  assert.deepEqual(bm.errors, []);
+  assert.equal(sumOf(bm.documents[0], "20120"), 19044.3);
+  assert.equal(line(bm.documents[0], "50130").dims.RAIL, "BRIDGE");
+  const oct = build("otc.bridge_minimum_accrual", { period: "2026-10", fees_usd: 14533.62 }, "2026-10-31");
+  assert.equal(sumOf(oct.documents[0], "20120"), 2563.15, "Oct pro-rated minimum 17,096.77 less 14,533.62 billed");
+  const bp = build("otc.bridge_invoice_paid", { invoice_no: "INV-T", period: "2026-11", amount_usd: 955.7 }, "2026-12-04");
+  assert.equal(line(bp.documents[0], "20110").debit, 955.7);
+  assert.equal(bp.documents[0].lines.find((l) => l.account_no === "10330").dims.HOLDER, "OWN");
+});
+
+check("Bridge invoice recon reproduces the br2 workpaper: Oct (INV23477) and Nov (INV25757)", () => {
+  const act = BRIDGE_ACTIVITY_2026_10_11.map((r, i) => normaliseBridgeRow(r, i));
+  const v = (r, line, cat) => r.variances.find((x) => x.line === line && x.category === cat)?.amount;
+  const oct = reconcileBridgeInvoice({ invoice: BRIDGE_INVOICE_OCT_2026, activity: act });
+  assert.equal(v(oct, "Orchestration", "RATE"), 205.16, "billed 7.5 bps after the 13 Oct amendment's 5 bps");
+  assert.equal(v(oct, "Orchestration", "CLASSIFICATION"), 369.83, "OUSD → GBP payouts billed Standard");
+  assert.equal(v(oct, "SWIFT Fee", "COUNT"), -20, "the 13 Oct SWIFT not billed (12 Oct's had no fee)");
+  assert.equal(v(oct, "FedNow fee", "COUNT"), -0.5);
+  assert.equal(v(oct, "Virtual Account Volume Fee", "RATE"), -40.5, "VA volume billed at 0.05%, contract 0.10%");
+  assert.equal(oct.dispute_total, 575.49);
+  assert.equal(oct.minimum, 17096.77);
+  assert.equal(oct.minimum_shortfall, 2563.15);
+  const nov = reconcileBridgeInvoice({ invoice: BRIDGE_INVOICE_NOV_2026, activity: act });
+  assert.equal(v(nov, "Orchestration", "RATE"), 35.88);
+  assert.equal(v(nov, "Next Day ACH Fee", "COUNT"), -0.5);
+  assert.equal(nov.dispute_total, 35.88);
+  assert.equal(nov.minimum_shortfall, 19044.3);
+});
+
+check("Bridge invoice recon: OUSD on-ramps at 0.5% capped at $0.01, on their own invoice line or inside orchestration", () => {
+  const onramp = (id, coin, usd) => normaliseBridgeRow({ "Transaction ID": id, "Txn date": "2026-12-03", Type: "On-ramp", Product: "Virtual account", Status: "payment_processed", "Source currency": "USD", "Source rail": "fednow", "Source amount": usd, "Destination currency": coin, "Destination rail": "ethereum", "Destination amount": usd });
+  const act = [onramp("ONR-OUSD", "OUSD", 23526), onramp("ONR-USDC", "USDC", 10000)];
+  assert.equal(act[0].bucket, "OUSD_ONRAMP");
+  assert.equal(act[1].bucket, "STANDARD");
+  const v = (r, line, cat) => r.variances.find((x) => x.line === line && x.category === cat)?.amount;
+  const common = [{ name: "Virtual Account Volume Fee", qty: 33526, rate: 0.1, amount: 33.53 }, { name: "FedNow fee", qty: 2, rate: 0.5, amount: 1 }];
+  // Billed inside Orchestration Volume Fee % at 0.05% on both: the OUSD one should have been $0.01
+  const inside = reconcileBridgeInvoice({ invoice: { invoice_no: "INV-T1", period: "2026-12", lines: [{ name: "Orchestration Volume Fee %", qty: 33526, rate: 0.05, amount: 16.76 }, ...common] }, activity: act });
+  assert.equal(v(inside, "OUSD on-ramp orchestration", "CLASSIFICATION"), 11.75, "23,526 × 0.05% = 11.76 billed vs 0.01 under the order form");
+  assert.equal(v(inside, "Orchestration", "RATE"), undefined, "the USDC on-ramp is at the contract rate");
+  assert.equal(v(inside, "Orchestration", "COUNT"), undefined, "nothing left unexplained");
+  assert.equal(inside.lines.find((l) => l.key === "ORCH_NET").expected, 5.01, "USDC 10,000 × 0.05% + OUSD capped 0.01");
+  assert.equal(inside.dispute_total, 11.75);
+  assert.equal(inside.expected_fees, 39.54, "the on-ramp line is in the net orchestration, not counted twice");
+  assert.deepEqual(inside.transactions.ousd_onramp, ["ONR-OUSD"]);
+  // On its own invoice line: checked there, and out of the orchestration volume
+  const own = (amount) => reconcileBridgeInvoice({ invoice: { invoice_no: "INV-T2", period: "2026-12", lines: [{ name: "Orchestration Volume Fee %", qty: 10000, rate: 0.05, amount: 5 }, { name: "OUSD On-ramp Orchestration", qty: 1, rate: 0.01, amount }, ...common] }, activity: act });
+  const ok = own(0.01);
+  assert.deepEqual(ok.variances.filter((x) => x.category !== "MINIMUM"), [], "billed as the order form says");
+  assert.equal(ok.lines.find((l) => l.key === "ORCH_OUSD_ONRAMP").expected, 0.01);
+  assert.equal(ok.lines.find((l) => l.key === "ORCH").schedule_qty, 10000, "the OUSD on-ramp is not in the orchestration volume");
+  assert.equal(v(own(117.63), "OUSD On-ramp Orchestration", "RATE"), 117.62, "billed 0.5% without the cap");
 });
 
 check("W4 Multigate payout: GHS 10 / XOF 1,100 fee to 50110 (RAIL = MULTIGATE) from OWN", () => {
@@ -882,6 +1114,36 @@ check("BR3 switches 10325 from USDB to OUSD at carrying value; a value differenc
   assert.equal(line(done[1].documents[0], "79010").debit, 1);
   assert.equal(usdb[1], 999, "10325 now carries 1,000 OUSD at $999");
 });
+
+// What Business Central receives for each treasury event (bc.js buildBcRequest), checked offline
+const TREASURY_RAIL = { "treasury.rewards_transfer": "BRIDGE", "treasury.ousd_conversion": "CODEX", "treasury.bridge_rewards": "BRIDGE", "treasury.bridge_usdb_to_ousd": "BRIDGE" };
+const ASSET_TAGGED = ["10323", "10325", "10326", "40310", "40320", "50135", "50140"];
+for (const rule of RULES.filter((r) => r.product === "TREASURY")) {
+  check(`BC request for ${rule.step} (${rule.code}): TREASURY batch, coin currencies, dimensions, balanced in LCY`, () => {
+    const j = build(rule.code, rule.sample, rule.sampleDate || "2026-12-09");
+    assert.deepEqual(j.errors, []);
+    assert.deepEqual(j.documents.map((d) => d.company), ["STABYL-PAY"]);
+    const lines = buildBcRequest(j, { tenant: "t" }).body.requests.filter((r) => r.url.endsWith("/journalLines")).map((r) => r.body);
+    assert.ok(lines.length >= 2);
+    let lcy = 0;
+    for (const b of lines) {
+      const dims = Object.fromEntries(b.dimensionSetLines.map((d) => [d.code, d.valueCode]));
+      assert.equal(b.journalBatchName, "TREASURY");
+      assert.equal(Math.sign(b.amount), Math.sign(b.amountLCY), `${b.accountNumber} amount and amountLCY share a sign`);
+      assert.equal(dims.COMPANY, "STABYL-PAY");
+      assert.equal(dims.PRODUCT, "TREASURY");
+      assert.equal(dims.RAIL, TREASURY_RAIL[rule.code] || "OPENSTANDARD");
+      if (ASSET_TAGGED.includes(b.accountNumber)) assert.ok(dims.ASSET, `${b.accountNumber} carries ASSET`);
+      // a wallet line goes in its coin, everything else in USD (LCY, sent as "")
+      if (["10322", "10323", "10325", "10326"].includes(b.accountNumber)) assert.ok(["OUSD", "USDB", "USDC"].includes(b.currencyCode), `${b.accountNumber} in ${b.currencyCode}`);
+      else assert.equal(b.currencyCode, "", `${b.accountNumber} in USD`);
+      lcy += b.amountLCY;
+    }
+    assert.ok(Math.abs(lcy) < 0.005, `LCY nets to ${lcy}`);
+    if (rule.code === "treasury.bridge_usdb_to_ousd")
+      assert.deepEqual(lines.filter((b) => b.accountNumber === "10325").map((b) => b.currencyCode).sort(), ["OUSD", "USDB"]);
+  });
+}
 
 // ── Funding lots: a linked step relieves at its own trade's rate, not the pooled average ──
 // Steps are [id, event_type, payload, BC daily NGN rate, lot sources | null]; null = pooled book.
@@ -1543,13 +1805,18 @@ check("auto-match leaves ambiguous lines alone; a manual match must add up, and 
   assert.equal(ctl.matchingView(s, "SETTYL", "10130", { asOf: "2026-12-09" }).unmatched_ledger.length, v.unmatched_ledger.length);
 });
 
-check("auto-match groups a Bridge payout and its fee against one statement line by reference", () => {
-  const js = posted([["otc.bridge_payout", { trade_id: "TRD-B", usd_amount: 1000, swift: true, payments: 1, route: "A", corridor: "NGN-USD" }]]);
+check("auto-match: a Bridge payout is the principal alone on 10330 (the fee is accrued), and the invoice's debit matches BP by reference", () => {
+  const js = posted([
+    ["otc.bridge_payout", { trade_id: "TRD-B", usd_amount: 1000, swift: true, payments: 1, route: "A", corridor: "NGN-USD" }],
+    ["otc.bridge_invoice_paid", { invoice_no: "INV-T1", period: "2026-11", amount_usd: 955.7 }],
+  ]);
   js[0].reference = "BRIDGE-PO-1";
+  js[1].reference = "INV-T1";
   const s = ledgerState(js);
-  ctl.importStatementLines(s, { company: "STABYL-PAY", account: "10330", lines: [{ date: "2026-12-09", ref: "BRIDGE-PO-1", amount: -1021 }] }, "ops");
+  ctl.importStatementLines(s, { company: "STABYL-PAY", account: "10330", lines: [{ date: "2026-12-09", ref: "BRIDGE-PO-1", amount: -1000 }, { date: "2026-12-09", ref: "INV-T1", amount: -955.7 }] }, "ops");
   const out = ctl.autoMatch(s, "STABYL-PAY", "10330", { asOf: "2026-12-09", actor: "ops" });
-  assert.equal(out.matches[0].ledger_keys.length, 2, "payout 1,000 + fee 21 = one 1,021 debit");
+  assert.equal(out.matches.length, 2, "payout 1,000 and invoice 955.70, one line each");
+  assert.ok(out.matches.every((m) => m.ledger_keys.length === 1));
 });
 
 check("a run with an unexplained difference can't be signed off without a note", () => {

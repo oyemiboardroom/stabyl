@@ -17,6 +17,7 @@ const Controls = lazyRouteComponent(() => import("@/pages/Controls"));
 const Statements = lazyRouteComponent(() => import("@/pages/Statements"));
 const Matching = lazyRouteComponent(() => import("@/pages/Matching"));
 const TradeTracker = lazyRouteComponent(() => import("@/pages/TradeTracker"));
+const ProTracker = lazyRouteComponent(() => import("@/pages/ProTracker"));
 const Users = lazyRouteComponent(() => import("@/pages/Users"));
 
 function NotFound() {
@@ -52,6 +53,7 @@ const routeTree = rootRoute.addChildren([
   r("/ledger/$accountNo", AccountHistory),
   r("/trial-balance", TrialBalance),
   r("/trades", TradeTracker),
+  r("/pro", ProTracker),
   r("/clients", Clients),
   r("/controls", Controls),
   r("/statements", Statements),

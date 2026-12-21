@@ -3,6 +3,7 @@
 // the keyed-in statements, rates on as_of and the control settings. Controls never write.
 import { accountByNo, companyById } from "../domain.js";
 import { ratesOn } from "../rateHistory.js";
+import { BRIDGE_FEE_SCHEDULE } from "../bridgeFees.js";
 
 export const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100 + 0; // + 0: no -0
 export const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
@@ -26,17 +27,15 @@ export const DEFAULT_CONTROL_SETTINGS = {
   route_margin_target_bps: {}, // { A: 60, "B-DIRECT": 45, … }: the pricing model, per route
   fx_sanity_tolerance_usd: 100, // |79010| with PRODUCT = OTC, per company in USD
   payout_ageing_business_days: 2, // 21020 items older than T+2
-  bridge_fee: { ramp_bps: 5, swift_bps: 5, swift_flat_usd: 20 }, // Bridge order form
   recon_item_alert_days: 5, // an unmatched line, or an item under investigation, older than this alerts
   match_date_window_days: 2, // auto-match by amount: statement and ledger dates this close
 };
 
 export function controlSettings(state) {
-  const s = state.settings?.controls || {};
-  // The Bridge fee is set with the OTC charges (Accounts → Rates & BC), which the postings use too
-  const b = state.settings?.otcCharges?.bridgeFee || {};
-  const fromCharges = Object.fromEntries([["ramp_bps", b.rampBps], ["swift_bps", b.swiftBps], ["swift_flat_usd", b.swiftFlatUsd]].filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, Number(v)]));
-  return { ...DEFAULT_CONTROL_SETTINGS, ...s, bridge_fee: { ...DEFAULT_CONTROL_SETTINGS.bridge_fee, ...(s.bridge_fee || {}), ...fromCharges } };
+  const { bridge_fee, ...s } = state.settings?.controls || {}; // bridge_fee: the flat schedule before the dated order form
+  // The Bridge order form is set with the OTC charges (Accounts → Rates & BC), which the postings use too
+  const sched = state.settings?.otcCharges?.bridgeFeeSchedule;
+  return { ...DEFAULT_CONTROL_SETTINGS, ...s, bridge_fee_schedule: Array.isArray(sched) && sched.length ? sched : BRIDGE_FEE_SCHEDULE };
 }
 
 /**

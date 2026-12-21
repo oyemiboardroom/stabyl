@@ -127,7 +127,40 @@ export function sameDocument(journal, doc, entries) {
  * Returns { ok, status, body, entries, request }. Throws BcError only for set-up problems
  * (no token, company or batch not found) before anything is written.
  */
-export async function livePost(journal, settings) {
+// CUSTOMER dimension values carry the client's name. The extension creates an unknown value on
+// first use named after its code, so before a document goes to BC its customers are created (or
+// renamed, while still named after the code) with the name from the console's client list.
+// Best effort: a failure here never stops a posting.
+const namedCustomers = new Set(); // "<company guid>|<code>" already checked by this process
+async function nameCustomers(companyGuid, doc, nameOf) {
+  const codes = [...new Set(doc.lines.map((l) => l.dims?.CUSTOMER).filter(Boolean))].filter((c) => !namedCustomers.has(`${companyGuid}|${c}`));
+  const base = `${customApiPath()}/companies(${companyGuid})`;
+  for (const code of codes) {
+    const name = String(nameOf(code) || "").trim().slice(0, 50);
+    try {
+      const { value = [] } = await bcCall(`${base}/dimensionValues?${filter(`${eq("dimensionCode", "CUSTOMER")} and ${eq("code", code)}`)}&$select=id,code,name`);
+      if (!value.length) await bcCall(`${base}/dimensionValues`, { method: "POST", body: { dimensionCode: "CUSTOMER", code, name: name || code } });
+      else if (name && value[0].name !== name && (!value[0].name || value[0].name === code))
+        await bcCall(`${base}/dimensionValues(${value[0].id})`, { method: "PATCH", body: { name }, headers: { "If-Match": "*" } });
+      namedCustomers.add(`${companyGuid}|${code}`);
+    } catch (e) {
+      console.warn(`BC: couldn't name CUSTOMER ${code}: ${e.message}`);
+    }
+  }
+}
+
+// A client renamed in the console: rename its CUSTOMER dimension value in every company that has it
+export async function renameCustomer(code, name) {
+  const companyIds = await resolveCompanies();
+  for (const guid of Object.values(companyIds)) {
+    const base = `${customApiPath()}/companies(${guid})`;
+    const { value = [] } = await bcCall(`${base}/dimensionValues?${filter(`${eq("dimensionCode", "CUSTOMER")} and ${eq("code", code)}`)}&$select=id,name`);
+    if (value.length && value[0].name !== name.slice(0, 50))
+      await bcCall(`${base}/dimensionValues(${value[0].id})`, { method: "PATCH", body: { name: name.slice(0, 50) }, headers: { "If-Match": "*" } });
+  }
+}
+
+export async function livePost(journal, settings, { customerName = () => null } = {}) {
   const companyIds = await resolveCompanies();
 
   // Idempotency: if BC already holds G/L entries for these document numbers (e.g. an earlier
@@ -174,6 +207,7 @@ export async function livePost(journal, settings) {
   for (const doc of todo) {
     const part = buildBcRequest({ ...journal, documents: [doc] }, settings, { companyIds, batchIds });
     await clearLeftoverLines(companyIds[doc.company], batch, doc.document_no);
+    await nameCustomers(companyIds[doc.company], doc, customerName);
     const res = await bcFetch(`${customApiPath()}/$batch`, {
       method: "POST",
       body: part.body,

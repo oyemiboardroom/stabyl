@@ -33,6 +33,26 @@
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Table Stabyl Dim. Line Buffer - Field Journal Template Name - Property Caption</note>
         </trans-unit>
+        <trans-unit id="Codeunit 3510547788 - NamedType 3288029559" maxwidth="100" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Definition has been tested and is available to users</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Codeunit Stabyl Fin. Statements - NamedType ActiveDescTxt</note>
+        </trans-unit>
+        <trans-unit id="Codeunit 3510547788 - NamedType 991200349" maxwidth="50" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Active</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Codeunit Stabyl Fin. Statements - NamedType ActiveNameTxt</note>
+        </trans-unit>
+        <trans-unit id="Codeunit 3510547788 - NamedType 3902549164" size-unit="char" translate="yes" xml:space="preserve">
+          <source>parentEntryNo must name an existing G/L account category.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Codeunit Stabyl Fin. Statements - NamedType ParentRequiredErr</note>
+        </trans-unit>
+        <trans-unit id="Codeunit 3510547788 - NamedType 3767514746" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Unknown cashFlow "%1". Use one of: none, operating, investing, financing, cash, retainedEarnings, distribution.</source>
+          <note from="Developer" annotates="general" priority="2">%1 = value sent</note>
+          <note from="Xliff Generator" annotates="general" priority="3">Codeunit Stabyl Fin. Statements - NamedType UnknownCashFlowErr</note>
+        </trans-unit>
         <trans-unit id="Codeunit 799740443 - NamedType 4055040349" size-unit="char" translate="yes" xml:space="preserve">
           <source>accountType must be "G/L Account" (got "%1").</source>
           <note from="Developer" annotates="general" priority="2">%1 = account type sent</note>
@@ -198,6 +218,126 @@
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Exchange Rate API - Control startingDate - Property Caption</note>
         </trans-unit>
+        <trans-unit id="Page 3261145738 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Financial Report</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Financial Reports</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 224347205 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Column Definition</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control columnDefinition - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 3768365017 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Column Definition Status</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control columnDefinitionStatus - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 4232699882 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Description</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control description - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 3558812865 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Name</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control name - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 1899702681 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Row Definition</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control rowDefinition - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 767206933 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Row Definition Status</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control rowDefinitionStatus - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 998393528 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Status</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control status - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3261145738 - Control 3997619016 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Status Blocked</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Financial Report API - Control statusBlocked - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>G/L Account Category</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>G/L Account Categories</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 2642785491 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Account Category (assets | liabilities | equity | income | costOfGoodsSold | expense)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control accountCategory - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 1204013757 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Cash flow (none | operating | investing | financing | cash | retainedEarnings | distribution)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control cashFlow - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 4232699882 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Description</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control description - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 2683860767 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Entry No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control entryNo - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 4224352675 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Indentation</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control indentation - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 2097692426 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Insert After Entry No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control insertAfterEntryNo - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 2521742523 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Parent Entry No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control parentEntryNo - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 1916074388 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Presentation Order</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control presentationOrder - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 1036595610 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Sibling Sequence No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control sequenceNo - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 131087950 - Control 2665006165 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Standard (system generated)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Acc. Category API - Control standard - Property Caption</note>
+        </trans-unit>
         <trans-unit id="Page 3761273800 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
           <source>G/L Account</source>
           <note from="Developer" annotates="general" priority="2"></note>
@@ -207,6 +347,21 @@
           <source>G/L Accounts</source>
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Account API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 3761273800 - Control 2642785491 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Account Category</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Account API - Control accountCategory - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3761273800 - Control 3750047159 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Account Subcategory</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Account API - Control accountSubcategory - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3761273800 - Control 603149300 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Account Subcategory Entry No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Account API - Control accountSubcategoryEntryNo - Property Caption</note>
         </trans-unit>
         <trans-unit id="Page 3761273800 - Control 1486462331 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
           <source>Account Type (Posting | Total | ...)</source>
@@ -363,6 +518,21 @@
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control allowPostingTo - Property Caption</note>
         </trans-unit>
+        <trans-unit id="Page 1928954862 - Control 3839911081 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Fin. Rep. for Balance Sheet</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control balanceSheetReport - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 1928954862 - Control 1340434479 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Fin. Rep. for Cash Flow Stmt</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control cashFlowReport - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 1928954862 - Control 3648150334 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Financial Report Period Type</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control financialReportPeriodType - Property Caption</note>
+        </trans-unit>
         <trans-unit id="Page 1928954862 - Control 2895345465 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
           <source>Global Dimension 1 Code</source>
           <note from="Developer" annotates="general" priority="2"></note>
@@ -378,10 +548,20 @@
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control id - Property Caption</note>
         </trans-unit>
+        <trans-unit id="Page 1928954862 - Control 2370322972 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Fin. Rep. for Income Stmt.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control incomeStatementReport - Property Caption</note>
+        </trans-unit>
         <trans-unit id="Page 1928954862 - Control 2256407773 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
           <source>LCY Code</source>
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control lcyCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 1928954862 - Control 2089562499 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Fin. Rep. for Retained Earn.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl G/L Setup API - Control retainedEarningsReport - Property Caption</note>
         </trans-unit>
         <trans-unit id="Page 4087095352 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
           <source>Journal Batch</source>

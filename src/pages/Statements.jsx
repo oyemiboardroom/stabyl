@@ -6,7 +6,8 @@ import { useApi } from "@/lib/useApi";
 import { api } from "@/lib/api";
 import { notify } from "@/lib/toast";
 import { formatDateTime, formatNumber } from "@/lib/format";
-import { Panel, PageHeader, Loading, ErrorNote } from "@/components/Panel";
+import { Panel, PageHeader, Loading, ErrorNote, Tabs } from "@/components/Panel";
+import BridgeInvoices from "./BridgeInvoices";
 import { StatusBadge } from "@/components/ControlRow";
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -27,6 +28,7 @@ function parseItems(text) {
 export default function Statements() {
   const search = useSearch({ strict: false });
   const [asOf, setAsOf] = useState(search?.as_of || today());
+  const [tab, setTab] = useState(search?.tab === "bridge" ? "bridge" : "daily");
   const types = useApi("/statements/types");
   const needed = useApi(`/statements/needed?as_of=${asOf}`);
   const list = useApi(`/statements?as_of=${asOf}`);
@@ -96,6 +98,13 @@ export default function Statements() {
         }
       />
 
+      <div className="mb-5">
+        <Tabs value={tab} onChange={setTab} options={[{ value: "daily", label: "Daily balances" }, { value: "bridge", label: "Bridge invoices" }]} />
+      </div>
+
+      {tab === "bridge" ? (
+        <BridgeInvoices />
+      ) : (
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-6">
           <Panel eyebrow={asOf} title="Needed for the reconciliations" bodyClassName="divide-y divide-border">
@@ -222,6 +231,7 @@ export default function Statements() {
           </form>
         </Panel>
       </div>
+      )}
     </div>
   );
 }

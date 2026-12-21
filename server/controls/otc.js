@@ -2,7 +2,9 @@
 // context from lib.context() and returns result(): { id, status, pass, rows, … }.
 // The outside side of a reconciliation comes from statements keyed in for the same date.
 import { accountByNo, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
-import { c3Economics } from "../rules.js";
+import { c3Economics, paymentRailOf } from "../rules.js";
+import { bridgeFeeFor } from "../bridgeFees.js";
+import { BRIDGE_EVENTS, bridgeLedger } from "./bridgeInvoice.js";
 import { addBusinessDays, balance, linesOf, matchItems, missing, monthEnd, monthOf, near, num, openItems, previousMonth, r2, result, row, signed, statementFor } from "./lib.js";
 import { reconcile } from "./recon.js";
 
@@ -263,30 +265,77 @@ export function deskAndWallets(cx, def) {
 }
 
 // ── 7. Bridge ────────────────────────────────────────────────────────────────────────────────
-export const bridgeFee = (usd, swift, payments, f) => r2((usd * f.ramp_bps) / 10000 + (swift ? (usd * f.swift_bps) / 10000 + f.swift_flat_usd * payments : 0));
+// The fee a Bridge journal should have accrued under the order form on its value date, or null
+// for the monthly entries (BI true-up, BM minimum) checked by the Bridge invoice control.
+const sent = (v) => v !== undefined && v !== null && v !== "";
+export function expectedBridgeFee(j, schedule) {
+  const p = j.payload || {};
+  const on = (opts) => bridgeFeeFor(j.value_date, opts, schedule).total;
+  switch (j.event_type) {
+    case "otc.bridge_payout": {
+      if (sent(p.bridge_fee_usd)) return { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent: check it against the invoice" };
+      const src = String(p.source_asset || "OUSD").toUpperCase();
+      return { expected: on({ kind: "PAYOUT", rail: paymentRailOf(p), usd: num(p.usd_amount), sourceAsset: src, payments: num(p.payments, 1), orchestrated: src !== "USD" }) };
+    }
+    case "pro.usd_withdrawal": {
+      if (sent(p.bridge_fee_usd)) return { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent: check it against the invoice" };
+      const src = String(p.source_asset || "USD").toUpperCase();
+      return { expected: on({ kind: "PAYOUT", rail: paymentRailOf(p), usd: num(p.amount_usd), sourceAsset: src, orchestrated: src !== "USD" }) };
+    }
+    case "otc.payout_returned":
+      return { expected: sent(p.return_fee_usd) ? r2(num(p.return_fee_usd)) : on({ kind: "RETURN" }) };
+    case "otc.payout_resent":
+      return { expected: sent(p.fee_usd) ? r2(num(p.fee_usd)) : on({ kind: "PAYOUT", rail: paymentRailOf(p), usd: num(p.usd_amount), orchestrated: false }) };
+    case "pro.bridge_va_onramp":
+      return sent(p.bridge_fee_usd) ? { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent" } : { expected: on({ kind: "VA_DEPOSIT", rail: p.payment_rail || "FEDNOW", usd: num(p.usd_deposited), orchestrated: true }) };
+    case "pro.usd_deposit":
+      return sent(p.bridge_fee_usd) ? { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent" } : { expected: on({ kind: "VA_DEPOSIT", rail: p.payment_rail || "FEDNOW", usd: num(p.amount_usd), orchestrated: false }) };
+    case BRIDGE_EVENTS.BI:
+      return { expected: null, note: "Invoice true-up and minimum re-measure: see the Bridge invoice control" };
+    case BRIDGE_EVENTS.BM:
+      return { expected: null, note: "Monthly minimum shortfall: see the Bridge invoice control" };
+    default:
+      return { expected: null, note: "Not a Bridge transaction: check against the Bridge order form by hand" };
+  }
+}
 export function bridge(cx, def) {
   const tol = cx.settings.usd_tolerance;
+  const schedule = cx.settings.bridge_fee_schedule;
   const ledger = balance(cx, SP, "10330", () => true, { opening: true });
   const found = statementFor(cx, "BRIDGE_BALANCE", "BRIDGE");
   const ext = found.statement ? r2(num(found.statement.balance)) : null;
   const fees = [];
   for (const j of cx.posted) {
-    const ls = j.documents.filter((d) => d.company === SP).flatMap((d) => d.lines).filter((l) => l.account_no === "50130" && isOtc(l));
+    const ls = j.documents.filter((d) => d.company === SP).flatMap((d) => d.lines).filter((l) => l.account_no === "50130" && (l.dims?.RAIL === "BRIDGE" || isOtc(l)));
     if (!ls.length) continue;
     const charged = r2(ls.reduce((s, l) => s + signed(l), 0));
-    if (j.event_type === "otc.bridge_payout") {
-      const p = j.payload || {};
-      const expected = bridgeFee(num(p.usd_amount), p.swift === true || p.swift === "true", num(p.payments, 1), cx.settings.bridge_fee);
-      fees.push({ journal_id: j.id, value_date: j.value_date, trade_id: p.trade_id || null, charged, expected, pass: near(charged, expected, tol) });
-    } else fees.push({ journal_id: j.id, value_date: j.value_date, trade_id: j.payload?.trade_id || null, event_type: j.event_type, charged, expected: null, pass: null, note: "Not a payout: check against the Bridge order form by hand" });
+    let e;
+    try {
+      e = expectedBridgeFee(j, schedule);
+    } catch (err) {
+      e = { expected: null, note: err.message };
+    }
+    fees.push({ journal_id: j.id, value_date: j.value_date, trade_id: j.payload?.trade_id || null, event_type: j.event_type, step: j.step, charged, expected: e.expected, pass: e.expected == null ? null : near(charged, e.expected, tol), ...(e.note ? { note: e.note } : {}) });
   }
   const off = fees.filter((f) => f.pass === false);
+  const checked = fees.filter((f) => f.expected != null);
+  // 20120 by month: a closed month's fees stay open until its invoice (BI) is posted
+  const months = [...new Set(cx.posted.filter((j) => j.documents.some((d) => d.company === SP && d.lines.some((l) => l.account_no === "20120"))).map((j) => ([BRIDGE_EVENTS.BI, BRIDGE_EVENTS.BM].includes(j.event_type) ? j.payload?.period : monthOf(j.value_date))))].filter(Boolean).sort();
+  const byMonth = months.map((p) => {
+    const l = bridgeLedger(cx.posted, p);
+    const invoiced = l.invoice_journals.some((x) => x.status === "posted");
+    const overdue = !invoiced && cx.asOf > addDaysIso(monthEnd(p), 10);
+    return { period: p, fees_accrued: l.fees_accrued, minimum_accrued: l.minimum_accrued, open: l.open_20120, invoiced, overdue };
+  });
+  const overdue = byMonth.filter((m) => m.overdue);
   const rows = [
-    recRow(cx, { rec: "BRIDGE_BALANCE", label: "10330 Bridge balance vs Bridge statement", account: "10330", currency: "USD", ledger, statement: ext, found, missingLabel: "Bridge", tol, external_label: "Bridge", ok: "Equal", diff: "an off-ramp, payout or fee not posted" }),
-    row({ label: "50130 Bridge fees vs fee schedule", account: "50130", currency: "USD", ledger: r2(fees.reduce((s, f) => s + f.charged, 0)), external: fees.every((f) => f.expected != null) ? r2(fees.reduce((s, f) => s + f.expected, 0)) : null, external_label: "Schedule", pass: !off.length, explain: off.length ? `${off.length} payout(s) charged off schedule: raise with Bridge` : fees.length ? "Within the schedule" : "No Bridge fees posted", items: fees }),
+    recRow(cx, { rec: "BRIDGE_BALANCE", label: "10330 Bridge balance vs Bridge statement", account: "10330", currency: "USD", ledger, statement: ext, found, missingLabel: "Bridge", tol, external_label: "Bridge", ok: "Equal", diff: "an off-ramp, payout, deposit or invoice debit not posted" }),
+    row({ label: "50130 Bridge fees accrued vs the order form", account: "50130", currency: "USD", ledger: r2(checked.reduce((s, f) => s + f.charged, 0)), external: r2(checked.reduce((s, f) => s + f.expected, 0)), external_label: "Order form", pass: !off.length, explain: off.length ? `${off.length} transaction(s) accrued off the order form: correct them or check the order form under Accounts → Rates & BC` : checked.length ? "On the order form" : "No Bridge fees accrued", items: fees }),
+    row({ label: "20120 Accrued Bridge fees by month", account: "20120", currency: "USD", ledger: r2(byMonth.reduce((s, m) => s + m.open, 0)), pass: true, status: overdue.length ? "alert" : undefined, explain: overdue.length ? `${overdue.map((m) => m.period).join(", ")}: no invoice posted (BI) 10 days after month end: key Bridge's invoice` : byMonth.length ? "Every closed month invoiced, or still within 10 days" : "Nothing accrued", items: byMonth }),
   ];
   return result(def, cx, rows);
 }
+const addDaysIso = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 // ── 8. Margin remittance ─────────────────────────────────────────────────────────────────────
 export function marginRemittance(cx, def) {

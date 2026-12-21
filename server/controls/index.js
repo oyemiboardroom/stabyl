@@ -4,6 +4,7 @@ import { context, controlSettings, DEFAULT_CONTROL_SETTINGS, isDate, num, r2, to
 import * as otc from "./otc.js";
 import * as recon from "./recon.js";
 import * as matching from "./matching.js";
+import * as bridgeInvoice from "./bridgeInvoice.js";
 
 export { context, controlSettings, DEFAULT_CONTROL_SETTINGS };
 
@@ -15,11 +16,12 @@ export const CONTROLS = [
   { id: "otc.payout_liability", name: "Payout liability", frequency: "daily", run: otc.payoutLiability, test: "21020 vs Bridge, Augustus, IFX, Mercury and LP pending-payout lists", pass_condition: "Equal in USD", statements: ["PENDING_PAYOUTS"] },
   { id: "otc.lp", name: "LP", frequency: "daily", run: otc.lp, test: "11510, 11520 and 21510 vs LP confirmations and statements", pass_condition: "Matched by ticket", statements: ["LP_STATEMENT"] },
   { id: "otc.desk_wallets", name: "Desk and wallets", frequency: "daily", run: otc.deskAndWallets, test: "10310 vs Stabyl Pro desk ledger; 10321–10323 and 10340 vs on-chain balances, by hot and treasury wallet", pass_condition: "Equal by asset", statements: ["DESK_LEDGER", "WALLET"] },
-  { id: "otc.bridge", name: "Bridge", frequency: "daily", run: otc.bridge, test: "10330 vs Bridge statement; 50130 vs Bridge fee schedule", pass_condition: "Equal; fees within the schedule", statements: ["BRIDGE_BALANCE"] },
+  { id: "otc.bridge", name: "Bridge", frequency: "daily", run: otc.bridge, test: "10330 vs Bridge statement; fees accrued to 50130 / 20120 vs the order form; 20120 open by month", pass_condition: "Equal; fees on the order form; every closed month invoiced", statements: ["BRIDGE_BALANCE"] },
   { id: "otc.margin_remittance", name: "Margin remittance", frequency: "daily", run: otc.marginRemittance, test: "C4 amount vs C3 margin for the day", pass_condition: "Equal; none of Stabyl's margin left in Settyl's client funds" },
   { id: "otc.facility", name: "Facility", frequency: "daily", run: otc.facility, test: "25010 and 25020 vs KongaPay facility statement; pre-funded trades vs 11010", pass_condition: "Equal", statements: ["FACILITY"] },
   { id: "otc.execution_variance", name: "Execution variance", frequency: "daily", run: otc.executionVariance, test: "40190 by route, LP/Maker and day, in bps of USD volume", pass_condition: "Alert above the agreed threshold" },
   { id: "otc.route_margin", name: "Route margin", frequency: "daily", run: otc.routeMargin, test: "(40110 + 40120 + 40130 − 40190 − 50110 to 50160) ÷ USD volume, by ROUTE and RAIL", pass_condition: "Tracked against the pricing model" },
+  { id: "otc.bridge_invoice", name: "Bridge invoice", frequency: "monthly", run: bridgeInvoice.control, test: "Bridge's invoice vs its transaction history (counts, volumes, OUSD credit) and the order form (rates, minimum); 20120 accrued vs invoiced", pass_condition: "Nothing overbilled; invoice posted (BI); minimum shortfall accrued" },
   { id: "otc.fixed_cost_allocation", name: "Fixed-cost allocation", frequency: "monthly", run: otc.fixedCostAllocation, test: "Allocation journal and Stabyl, Inc. recharge posted", pass_condition: "Posted before month-end close" },
   { id: "otc.fx_sanity", name: "FX sanity", frequency: "daily", run: otc.fxSanity, test: "79010 with PRODUCT = OTC", pass_condition: "Close to zero; investigate any material balance" },
   { id: "otc.payout_ageing", name: "Payout ageing", frequency: "daily", run: otc.payoutAgeing, test: "21020 items older than T+2", pass_condition: "Investigate and resolve" },
@@ -223,3 +225,16 @@ export function manualMatch(state, body, { asOf, inLedger, actor } = {}) {
 }
 export const unmatch = matching.unmatch;
 export const deleteStatementImport = matching.deleteImport;
+
+// ── Bridge invoices: transaction history, invoices and their reconciliation ──────────────────
+export const importBridgeActivity = bridgeInvoice.importActivity;
+export const listBridgeActivity = bridgeInvoice.listActivity;
+export const deleteBridgeActivity = bridgeInvoice.deleteActivity;
+export const addBridgeInvoice = bridgeInvoice.addInvoice;
+export const listBridgeInvoices = bridgeInvoice.listInvoices;
+export const bridgeInvoiceFor = bridgeInvoice.invoiceFor;
+export const deleteBridgeInvoice = bridgeInvoice.deleteInvoice;
+export const bridgeLedger = bridgeInvoice.bridgeLedger;
+export const BRIDGE_EVENTS = bridgeInvoice.BRIDGE_EVENTS;
+export const bridgeSchedule = bridgeInvoice.scheduleOf;
+export const bridgeInvoiceView = (state, period, { asOf, inLedger } = {}) => bridgeInvoice.view(state, context(state, { asOf: checkDate(asOf), inLedger }), period);

@@ -22,5 +22,21 @@ permissionset 50100 "STABYL POSTING"
         page "Stabyl Exchange Rate API" = X,
         page "Stabyl G/L Setup API" = X,
         page "Stabyl G/L Entry API" = X,
-        tabledata "G/L Entry" = R;
+        page "Stabyl G/L Acc. Category API" = X,
+        page "Stabyl Financial Report API" = X,
+        codeunit "Stabyl Fin. Statements" = X,
+        tabledata "G/L Entry" = R,
+        tabledata "G/L Account" = RM,
+        tabledata "G/L Account Category" = RIMD,
+        tabledata "General Ledger Setup" = RM,
+        tabledata "Financial Report" = RIMD,
+        tabledata "Financial Report Status" = RIMD,
+        tabledata "Financial Report Category" = RIMD,
+        tabledata "Acc. Schedule Name" = RIMD,
+        tabledata "Acc. Schedule Line" = RIMD,
+        tabledata "Column Layout Name" = RIMD,
+        tabledata "Column Layout" = RIMD,
+        tabledata "Accounting Period" = RIMD,
+        tabledata "Inventory Setup" = R,
+        report "Create Fiscal Year" = X;
 }

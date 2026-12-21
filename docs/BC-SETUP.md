@@ -80,6 +80,7 @@ The extension adds `api/stabyl/posting/v1.0`, which includes:
 - `journalLines` with `currencyCode`, `amountLCY` (sets the currency factor so lines post at the deal rate) and deep-inserted `dimensionSetLines`
 - `journalBatches` with the `Microsoft.NAV.post` action
 - set-up entities used by `bc:setup`: `glAccounts`, `dimensions`, `dimensionValues`, `currencies`, `exchangeRates` and `generalLedgerSetups`
+- financial statement set-up (from 1.0.0.13): `accountCategories` (G/L Account Categories), `financialReports` (read-only, with status), the account's `accountSubcategoryEntryNo`, and the `generalLedgerSetups` actions `Microsoft.NAV.initializeAccountCategories`, `Microsoft.NAV.generateFinancialReports` and `Microsoft.NAV.createFiscalYears`, and the editable `financialReportPeriodType`
 
 To publish to a sandbox:
 
@@ -108,6 +109,8 @@ npm run bc:check           # should end with "ready"
 - in live mode the API server then keeps BC up to date by itself: within an hour of midnight UTC it fetches the day that just closed and adds that day's rates in every company (the Rate history table on Accounts → Rates & BC shows which days are in BC). It adds the rates BC doesn't have and replaces any that differ from the console's rate history (for example the December 2026 days whose NGN was re-sourced from OXR to the CBN), deleting and re-inserting the rate so its adjustment amounts follow; `bc:setup --rates` itself never changes an existing rate. A day waits for the CBN's NGN rate (normally out the next morning) before it is loaded. These rates never translate a Stabyl posting: each journal line is sent with its LCY amount, so a trade posted during the day at the intraday rate keeps that amount after the closing rate arrives (see the README, "Rates: deal, daily and book").
 - or `--rates rates.csv`: the same from a file, one line per `date,currency,units_per_usd` (for example `2026-12-09,NGN,1448.5`).
 - journal batches OTC, PRO, TREASURY, CNGN, REBAL, MANUAL and GENERAL under template GENERAL, with no number series
+- the financial statement lines: every Stabyl posting account is assigned to a G/L Account Category (`STATEMENT_LINES` in `server/domain.js`), with the Stabyl lines BC's standard category tree lacks (OTC Revenue, Digital Assets (Stablecoins), Client Funds Payable, Intercompany Receivables/Payables, Foreign Exchange Gains and Losses, …) added and put in report order. It then regenerates BC's four standard financial reports from those categories (Balance Sheet `M-BALANCE`, Income Statement `M-INCOME`, Cash Flow `M-CASHFLOW`, Retained Earnings `M-RETAIND`) and sets them, with their row and column definitions, to **ACTIVE**. BC creates them as **DRAFT**, a blocked status that stops the reports from being run. A line is only created in a company that holds one of its accounts. The 13010 Total account is on no line, because its children are. Regenerating rewrites those four row definitions, so put custom layouts in a copy (Financial Reports → Copy). New accounts must be added to `STATEMENT_LINES`: `npm run test:engine` fails while a posting account is on no line.
+- what the reports need to show amounts: calendar fiscal years of 12 monthly accounting periods through the end of next year (the companies were created without any), and *Financial Report Period Type* = Month in General Ledger Setup. BC's initial value there is Day, so a report with **View by = Default** showed only the work date's net change and the Income Statement looked empty.
 
 With `--set-lcy` it also sets the local currency in General Ledger Setup, which BC only allows before a company has entries. `--posting-window` sets the allowed posting dates.
 
@@ -130,6 +133,8 @@ Approve a staged journal as the checker and choose **Post**. The service then:
 
 BC errors such as a posting date outside the allowed range, an unknown dimension value or an unbalanced document come back on the journal as `failed`, with BC's message. If one company posts and the next fails, the journal is marked **partly posted**. It keeps its document numbers and can only be posted again (not corrected): posting again checks BC and sends only the documents that are missing. The same applies if a request times out. Throttled requests (HTTP 429) are retried with backoff; a posting batch is never resent on 503/504, because BC may already have run it.
 
+Treasury: BR1 (Bridge USDB rewards) is dated on or before 2026-10-31, so Stabyl Payments' allowed posting dates must start by then (`--posting-window 2026-10-01..2026-12-31`). Leave 10325 without a currency code: it holds USDB and OUSD, told apart by the ASSET dimension. Postman folder *7 Treasury cycle* posts the whole cycle and reconciles it (README, Treasury events).
+
 Document numbers are at most 20 characters (BC's limit), e.g. `OTC-261210-0036`; corridor and route are on every line as dimensions.
 
 The seeded demo journals marked *posted* were posted by the simulator. Only journals you post after switching to live reach BC. `Reset demo data` stays local.
@@ -147,6 +152,8 @@ The seeded demo journals marked *posted* were posted by the simulator. Only jour
 | `Global Dimension 1 is "..."; MEM needs COMPANY` | Run Change Global Dimensions in that company (step 2b), or unset `BC_REQUIRE_MEM` until MEM is in use |
 | `Binary Stream MEM not installed` | Install MEM from the Marketplace (step 2b). Only a warning |
 | `G/L account ... has Source Currency Revaluation on` | BC would revalue the account as well as the console's fx.revaluation. Run `npm run bc:setup -- --fix-reval` |
+| `financial statement lines need extension 1.0.0.13` | Publish the current extension: `npm run bc:publish` |
+| `... report M-BALANCE is not ACTIVE (DRAFT ...)` | Run `npm run bc:setup`, or set Status = ACTIVE on the report and its row and column definitions in Financial Reports |
 | `BC's Exch. Rate Adjustment has posted to ...` | Someone ran Exch. Rate Adjustment over Stabyl accounts. Reverse that register (or post the opposite entry), then turn the flag off |
 | `can't check BC's source-currency revaluation` | The extension is older than 1.0.0.6; publish the current one (`npm run bc:publish`) |
 | `Posting Date ... not within your range of allowed posting dates` | Expected for out-of-window journals; change the window in General Ledger Setup or with `--posting-window` |

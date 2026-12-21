@@ -38,6 +38,10 @@ page 50103 "Stabyl G/L Account API"
                 field(sourceCurrencyCode; Rec."Source Currency Code") { Caption = 'Source Currency Code'; Editable = false; }
                 field(sourceCurrencyRevaluation; Rec."Source Currency Revaluation") { Caption = 'Source Currency Revaluation'; }
                 field(unrealizedRevaluation; Rec."Unrealized Revaluation") { Caption = 'Unrealized Revaluation'; Editable = false; }
+                // Financial statement line (G/L Account Category): set accountSubcategoryEntryNo, BC sets the category
+                field(accountCategory; Rec."Account Category") { Caption = 'Account Category'; Editable = false; }
+                field(accountSubcategoryEntryNo; Rec."Account Subcategory Entry No.") { Caption = 'Account Subcategory Entry No.'; }
+                field(accountSubcategory; Rec."Account Subcategory Descript.") { Caption = 'Account Subcategory'; Editable = false; }
             }
         }
     }
@@ -223,7 +227,54 @@ page 50108 "Stabyl G/L Setup API"
                 field(allowPostingTo; Rec."Allow Posting To") { Caption = 'Allow Posting To'; }
                 field(globalDimension1Code; Rec."Global Dimension 1 Code") { Caption = 'Global Dimension 1 Code'; Editable = false; }
                 field(globalDimension2Code; Rec."Global Dimension 2 Code") { Caption = 'Global Dimension 2 Code'; Editable = false; }
+                field(balanceSheetReport; Rec."Fin. Rep. for Balance Sheet") { Caption = 'Fin. Rep. for Balance Sheet'; Editable = false; }
+                field(incomeStatementReport; Rec."Fin. Rep. for Income Stmt.") { Caption = 'Fin. Rep. for Income Stmt.'; Editable = false; }
+                field(cashFlowReport; Rec."Fin. Rep. for Cash Flow Stmt") { Caption = 'Fin. Rep. for Cash Flow Stmt'; Editable = false; }
+                field(retainedEarningsReport; Rec."Fin. Rep. for Retained Earn.") { Caption = 'Fin. Rep. for Retained Earn.'; Editable = false; }
+                // Period a financial report shows when its View by is Default (BC's initial value, Day, shows only the work date)
+                field(financialReportPeriodType; Rec."Fin. Rep. Period Type") { Caption = 'Financial Report Period Type'; }
             }
         }
     }
+
+    /// <summary>Creates BC's standard G/L account category tree if the company has none.</summary>
+    [ServiceEnabled]
+    procedure InitializeAccountCategories(var ActionContext: WebServiceActionContext)
+    var
+        StabylFinStatements: Codeunit "Stabyl Fin. Statements";
+    begin
+        StabylFinStatements.EnsureCategories();
+        SetResult(ActionContext);
+    end;
+
+    /// <summary>
+    /// Rebuilds the Balance Sheet, Income Statement, Cash Flow and Retained Earnings row definitions
+    /// from the account categories and sets the reports to ACTIVE (out of the blocked DRAFT status).
+    /// </summary>
+    [ServiceEnabled]
+    procedure GenerateFinancialReports(var ActionContext: WebServiceActionContext)
+    var
+        StabylFinStatements: Codeunit "Stabyl Fin. Statements";
+    begin
+        StabylFinStatements.GenerateAndActivate();
+        SetResult(ActionContext);
+    end;
+
+    /// <summary>Creates calendar fiscal years (monthly accounting periods) through the end of next year.</summary>
+    [ServiceEnabled]
+    procedure CreateFiscalYears(var ActionContext: WebServiceActionContext)
+    var
+        StabylFinStatements: Codeunit "Stabyl Fin. Statements";
+    begin
+        StabylFinStatements.EnsureFiscalYears();
+        SetResult(ActionContext);
+    end;
+
+    local procedure SetResult(var ActionContext: WebServiceActionContext)
+    begin
+        ActionContext.SetObjectType(ObjectType::Page);
+        ActionContext.SetObjectId(Page::"Stabyl G/L Setup API");
+        ActionContext.AddEntityKey(Rec.FieldNo(SystemId), Rec.SystemId);
+        ActionContext.SetResultCode(WebServiceActionResultCode::Updated);
+    end;
 }

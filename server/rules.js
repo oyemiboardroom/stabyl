@@ -4,6 +4,7 @@
 // company's LCY (BC daily rate unless the line carries a deal rate in `fx`).
 
 import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, OTC_RECEIVING, WALLET_BY_ASSET } from "./domain.js";
+import { BRIDGE_FEE_SCHEDULE, BRIDGE_RAILS, bridgeFeeFor, bridgeMinimumFor, invoiceLineKey, normaliseInvoice } from "./bridgeFees.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
@@ -47,15 +48,17 @@ export const OTC_CHARGE_DEFAULTS = {
   costOfFundsMarkupPct: 5, // P7: transfer-pricing markup on facility interest (D10)
   serviceFeeMonthlyNgn: 1250000, // C5: Settyl's monthly settlement service fee
   facilityRatePct: 27, // P6: KongaPay facility interest, % a year, actual/365
-  // Bridge order form (A4–A5 and Pro USD withdrawals; the Bridge-fee control checks against it):
-  // basis points per ramp, plus on SWIFT more basis points and a flat USD amount per payment
-  bridgeFee: { rampBps: 5, swiftBps: 5, swiftFlatUsd: 20 },
+  // Bridge order form, by the date each amendment took effect (bridgeFees.js): orchestration (OUSD
+  // credited in full), SWIFT %, a flat fee per rail, virtual-account %, the monthly minimum. Payouts
+  // (A4–A5, W2, R1, R2) and VA deposits (D6) accrue it; the Bridge control checks against it.
+  bridgeFeeSchedule: BRIDGE_FEE_SCHEDULE,
   // Stabyl Pro and cNGN (Accounts → Rates & BC → Pro and cNGN charges)
   multigate: { GHS: { payinPct: 0.3, payoutFee: 10 }, XOF: { payinPct: 0.25, payoutFee: 1100 } }, // pay-in % of the gross; flat payout fee in the asset
   cngnDepositFeeBps: 2, // CD1–CD2: client cNGN deposit fee
   cngnWithdrawalFeeBps: 0, // CD3: none until open decision C4 confirms one
   vantageRatePct: 9, // V2: Vantage incentive, % a year on the end-of-day cNGN balance, actual/365
   polytopeRebateBps: 2, // PR1: Polytope rebate on qualifying volume
+  onrampDeveloperFeeBps: 15, // D6: Stabyl's developer fee kept on a Bridge on-ramp (40260) when the payload sends none
 };
 const chargesOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS, ...(ctx?.charges || {}) });
 // KongaPay NGN payout fee on a date: the latest schedule entry starting on or before it
@@ -63,8 +66,11 @@ export const kongapayPayoutFee = (date, schedule = OTC_CHARGE_DEFAULTS.kongapayF
   const due = [...schedule].filter((e) => String(e.from) <= String(date)).sort((a, b) => String(b.from).localeCompare(String(a.from)))[0];
   return due ? num(due.amount_ngn) : 0;
 };
+// Stabyl's developer fee on a Bridge on-ramp: developer_fee as sent, else developer_fee_bps (or the
+// console's onrampDeveloperFeeBps) of the USD deposited
+const devFeeOf = (p, ctx, usd) => (p.developer_fee !== undefined && p.developer_fee !== null && p.developer_fee !== "" ? r2(num(p.developer_fee)) : r2((usd * num(p.developer_fee_bps, num(chargesOf(ctx).onrampDeveloperFeeBps))) / 10000));
 const facilityRateOf = (p, ctx) => num(p.rate_pa, num(chargesOf(ctx).facilityRatePct) / 100);
-const bridgeFeeOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS.bridgeFee, ...(ctx?.charges?.bridgeFee || {}) });
+const bridgeScheduleOf = (ctx) => (Array.isArray(ctx?.charges?.bridgeFeeSchedule) && ctx.charges.bridgeFeeSchedule.length ? ctx.charges.bridgeFeeSchedule : BRIDGE_FEE_SCHEDULE);
 const kongapayFeeOn = (ctx) => kongapayPayoutFee(ctx.valueDate, chargesOf(ctx).kongapayFeeSchedule);
 
 // Post an NGN line in Stabyl Payments (USD LCY) on an account that carries an NGN balance
@@ -176,6 +182,15 @@ export const lockUsdOwed = (lock) => floorCents(num(lock.principal_ngn) / num(cl
 // C1: the naira principal for a destination amount at the client rate, rounded UP to the kobo so
 // the USD owed (principal ÷ rate, rounded down) gives the destination amount back
 export const principalFor = (dest, rate) => Math.ceil(num(dest) * num(rate) * 100 - 1e-6) / 100;
+// A reversed corridor's source currency (USD-NGN → USD): the client pays it in and is paid naira;
+// null when the client pays naira in (NGN-USD)
+export const srcCurrency = (corridor) => {
+  const from = String(corridor || "NGN-USD").split("-")[0];
+  return from && from !== "NGN" ? from : null;
+};
+// C1 on a reversed corridor: the naira the client is paid for its source amount, rounded DOWN to
+// the kobo (Stabyl pays it)
+export const principalForSource = (src, rate) => Math.floor(num(src) * num(rate) * 100 + 1e-6) / 100;
 // The corridor's destination currency (NGN-USD → USD); null when it pays out naira (USD-NGN)
 export const destCurrency = (corridor) => {
   const to = String(corridor || "NGN-USD").split("-")[1];
@@ -224,7 +239,7 @@ export function checkVariant(p) {
 }
 // R1 (dir "returned": 21020 opens again) and R2 (dir "paid": 21020 clears again) for one route.
 // B-Inc runs through Stabyl, Inc.'s Mercury account and the intercompany accounts, as B2-Inc does.
-const payoutLeg = (p, usd, dir, description, feeUsd = 0) => {
+const payoutLeg = (p, usd, dir, description, feeUsd = 0, ctx = null) => {
   const back = dir === "returned";
   if (!(usd > 0)) throw new Error("usd_amount must be positive");
   const split = Array.isArray(p.payout_split) && p.payout_split.length ? p.payout_split : null;
@@ -256,6 +271,14 @@ const payoutLeg = (p, usd, dir, description, feeUsd = 0) => {
   if (!rail) throw new Error(`${v === "LP" ? "Route A (LP)" : "Route B-direct"} needs lp_code (the LP that made the payout)`);
   const holder = account === "11510" ? {} : { HOLDER: "OWN" };
   const lines = [...payable, L(account, back ? "D" : "C", "USD", usd, holder, back ? (account === "11510" ? `${rail} owes the returned payout again` : "Returned payout") : description)];
+  // Bridge bills a return ($50) and a re-sent payout's rail fee monthly: accrued to 20120, like A4–A5.
+  // A re-send pays USD already at Bridge, so it has no orchestration. fee_usd overrides it.
+  if (rail === "BRIDGE" && ctx) {
+    const fee = back
+      ? bridgeAccrual({ bridge_fee_usd: p.return_fee_usd }, ctx, { kind: "RETURN" })
+      : bridgeAccrual({ bridge_fee_usd: p.fee_usd }, ctx, { kind: "PAYOUT", rail: paymentRailOf(p), usd, orchestrated: false });
+    return { rail, documents: [{ company: SP, lines: [...lines, ...bridgeFeeLines(fee, {}, back ? "Bridge wire return fee" : "Bridge fee on the re-sent payout")] }], fee };
+  }
   if (feeUsd > 0)
     lines.push(
       L(feeAccount, "D", "USD", feeUsd, {}, `${rail} fee on the re-sent payout`),
@@ -343,12 +366,46 @@ const openReceivable = (ctx, account, currency) => {
 // Multigate (in development): pay-in fee on the gross collection, flat payout fee (the console's
 // Pro and cNGN charges; defaults GHS 0.3% and 10, XOF 0.25% and 1,100)
 const multigateFee = (asset, ctx) => ({ ...OTC_CHARGE_DEFAULTS.multigate[asset], ...(ctx?.charges?.multigate?.[asset] || {}) });
-// Bridge's fee on a USD payout, from the console's OTC charges (default 0.05%, plus 0.05% and $20
-// per payment on SWIFT)
-const bridgeWithdrawalFee = (usd, swift, ctx, payments = 1) => {
-  const f = bridgeFeeOf(ctx);
-  return r2((usd * num(f.rampBps)) / 10000 + (swift ? (usd * num(f.swiftBps)) / 10000 + num(f.swiftFlatUsd) * payments : 0));
+// ── Bridge fees ──
+// Bridge bills its fees monthly in arrears (never out of the transaction), so a payout or deposit
+// accrues them: Dr 50130 (RAIL = BRIDGE) / Cr 20120 Accrued Bridge Fees. The monthly invoice (BI)
+// moves the month's accruals to 20110 and trues up the difference. The fee is the order form's on
+// the value date (bridgeFees.js): the rail's flat fee, SWIFT's %, and orchestration unless the
+// payout is paid from OUSD (credited in full). bridge_fee_usd overrides it.
+// payment_rail: WIRE, SWIFT, ACH, FEDNOW or FPS; the older swift: true still means SWIFT.
+export const paymentRailOf = (p) => {
+  const sent = p?.payment_rail === undefined || p?.payment_rail === null || p?.payment_rail === "" ? null : String(p.payment_rail).toUpperCase();
+  if (sent && !BRIDGE_RAILS.includes(sent)) throw new Error(`payment_rail must be ${BRIDGE_RAILS.join(", ")}, not ${p.payment_rail}`);
+  const swift = p?.swift === true || String(p?.swift).toLowerCase() === "true";
+  if (sent && swift && sent !== "SWIFT") throw new Error(`swift: true contradicts payment_rail ${sent}`);
+  return sent || (swift ? "SWIFT" : "WIRE");
 };
+const bridgeFeeOn = (ctx, opts) => bridgeFeeFor(ctx.valueDate, opts, bridgeScheduleOf(ctx));
+// The fee a Bridge transaction accrues: bridge_fee_usd when sent, else the order form's
+const bridgeAccrual = (p, ctx, opts) => {
+  if (p.bridge_fee_usd !== undefined && p.bridge_fee_usd !== null && p.bridge_fee_usd !== "") return { total: r2(num(p.bridge_fee_usd)), parts: [["Bridge fee (as sent)", r2(num(p.bridge_fee_usd))]], sent: true };
+  return bridgeFeeOn(ctx, opts);
+};
+// The fee's total in one 50130 line; the accrual split on 20120, one line per component named after
+// the Bridge invoice line it is billed on (Orchestration Volume Fee %, Virtual Account Volume Fee,
+// FedNow fee, …), so each reconciles to its invoice line. A fee sent as bridge_fee_usd has no
+// components: one 20120 line.
+const BC_TEXT = 100; // BC's Description length (bc.js)
+const fit = (s) => (s.length > BC_TEXT ? `${s.slice(0, BC_TEXT - 1)}…` : s);
+const bridgeFeeLines = (fee, dims = {}, label = "Bridge fee") => {
+  if (!(fee.total > 0)) return [];
+  const items = (fee.items || []).filter((i) => i.amount > 0);
+  // The narration lists the components; amounts only when the labels don't fit BC's 100 characters
+  const full = `${label}: ${fee.parts.map(([k, v]) => `${k} ${v.toFixed(2)}`).join(" + ")}`;
+  const short = `${label}: ${fee.parts.map(([, v]) => v.toFixed(2)).join(" + ")}`;
+  return [
+    L("50130", "D", "USD", fee.total, { RAIL: "BRIDGE", ...dims }, fit(full.length <= BC_TEXT || fee.parts.length < 2 ? full : short)),
+    ...(items.length
+      ? items.map((i) => L("20120", "C", "USD", i.amount, {}, fit(`${i.invoice_line}${i.rate ? ` (${i.rate})` : ""} accrued – ${label}`)))
+      : [L("20120", "C", "USD", fee.total, {}, fit(`${label} accrued (invoiced monthly)`))]),
+  ];
+};
+const feeMemo = (fee) => fee.parts.map(([k, v]) => [k, v, "USD"]);
 const multigateAsset = (asset) => {
   if (!OTC_CHARGE_DEFAULTS.multigate[asset]) throw new Error(`asset must be GHS or XOF (Multigate), not ${asset}`);
   return asset;
@@ -377,6 +434,76 @@ const cngnClientCharge = (amount, revenueAcct, label) =>
       ]
     : [];
 
+// C1 on a reversed corridor (USD-NGN): the client pays the source amount (USD) in and is paid
+// principal_ngn = source_amount × client rate (rounded down to the kobo). quoted_buy_rate is the
+// desk's quote for selling the coin on Stabyl Pro: the expected spread is source × quote − principal.
+function reverseLock(p, ctx, src) {
+  const given = (v) => v !== undefined && v !== null && v !== "";
+  const rate = num(clientSell(p));
+  if (!given(p.source_amount) && !given(p.principal_ngn)) throw new Error(`source_amount (${src}) or principal_ngn is required`);
+  if (!(rate > 0)) throw new Error("client_sell_rate must be positive: the naira the client gets per " + src);
+  const source = given(p.source_amount) ? r2(num(p.source_amount)) : floorCents(num(p.principal_ngn) / rate);
+  const principal = given(p.source_amount) ? principalForSource(source, rate) : num(p.principal_ngn);
+  const settle = p.expected_settlement_date || ctx.valueDate;
+  const days = Math.round((Date.parse(settle) - Date.parse(ctx.valueDate)) / 86400000);
+  if (!Number.isFinite(days) || days < 0) throw new Error("expected_settlement_date must be on or after value_date");
+  const rows = [
+    [`Source amount (${src}, deposited at Bridge in C2)`, source, src],
+    ["Principal: naira paid to the client", principal, "NGN"],
+    ["Settles in (days)", days, ""],
+    ["Regular-way (≤ T+2)", days <= 2 ? "Yes" : "No: report at month-end as a possible FX forward (D3)", ""],
+  ];
+  if (num(p.fee_ngn)) rows.push(["Customer fee (NGN)", num(p.fee_ngn), "NGN"]);
+  if (quotedBuy(p)) rows.push([`Desk quote for the coin on Stabyl Pro`, num(quotedBuy(p)), ""], ["Expected spread, NOT booked", r2(source * num(quotedBuy(p)) - principal), "NGN"]);
+  return {
+    common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, CUSTOMER: p.client_id },
+    documents: [],
+    documentNo: p.trade_id,
+    headline: { amount: source, currency: src, counterparty: p.client_name || p.client_id },
+    memo: { title: "Locked quote: memo only, no G/L entry (OTC guide §5, §10)", rows },
+  };
+}
+
+// C2 on a reversed corridor (USD-NGN): the client's USD paid into its Bridge virtual account and
+// on-ramped to a stablecoin in Stabyl's wallet, held for the client until sold on Stabyl Pro
+function bridgeOnrampDeposit(p, ctx, src) {
+  if (src !== "USD") throw new Error(`${p.corridor}: only USD-NGN is received through Bridge`);
+  const usd = r2(num(p.amount_usd));
+  if (!(usd > 0)) throw new Error("amount_usd is required on a USD-NGN deposit: the USD the client paid into its Bridge virtual account");
+  const asset = String(p.asset || "USDT").toUpperCase();
+  if (!["USDC", "USDT"].includes(asset)) throw new Error(`asset must be USDT or USDC, not ${p.asset}`);
+  const devFee = r2(num(p.developer_fee)); // no default: only D6 takes the console's on-ramp developer fee
+  const credited = r2(num(p.amount_credited, usd - devFee));
+  if (devFee < 0 || credited <= 0) throw new Error("amount_credited must be positive and developer_fee zero or more");
+  if (Math.abs(r2(credited + devFee) - usd) > 0.01) throw new Error(`amount_credited ${credited.toFixed(2)} + developer_fee ${devFee.toFixed(2)} must equal amount_usd ${usd.toFixed(2)}`);
+  const wallet = walletFor(asset);
+  const rail = String(p.payment_rail || "FEDNOW").toUpperCase();
+  const fee = bridgeAccrual(p, ctx, { kind: "VA_DEPOSIT", rail, usd, sourceAsset: asset, orchestrated: true });
+  const seq = Number(p.deposit_seq) || 1;
+  const letter = String.fromCharCode(64 + seq);
+  const desc = `Client deposit ${p.client_id || ""}${seq > 1 ? ` (top-up ${letter})` : ""} – USD on-ramped to ${asset} at Bridge`.trim();
+  return {
+    common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
+    documents: [
+      {
+        company: "STABYL-PAY",
+        lines: [
+          L(wallet, "D", asset, credited, { HOLDER: "CLIENT", ASSET: asset }, desc),
+          L("21011", "C", asset, credited, { ASSET: asset }, desc),
+          L(wallet, "D", asset, devFee, { HOLDER: "OWN", ASSET: asset }, "Developer fee kept on the on-ramp"),
+          L("40260", "C", asset, devFee, {}, "On-ramp developer fee"),
+          ...bridgeFeeLines(fee, { ROUTE: p.route || "A" }, `Bridge virtual-account deposit fee (${rail})`),
+        ],
+      },
+    ],
+    headline: { amount: usd, currency: "USD", counterparty: p.client_name || p.client_id },
+    memo: {
+      title: seq > 1 ? `Top-up deposit ${letter}: USD on-ramped at Bridge` : "Client USD on-ramped at Bridge (USD-NGN)",
+      rows: [["USD paid into the Bridge virtual account", usd, "USD"], [`${asset} held for the client (21011)`, credited, asset], ["Developer fee (40260)", devFee, asset], ...feeMemo(fee), ["Bridge fee accrued (50130)", fee.total, "USD"], ["Next", "Sell the coin on Stabyl Pro for naira; Settyl pays the client", ""]],
+    },
+  };
+}
+
 export const RULES = [
   // ───────────────────────────── OTC ─────────────────────────────
   {
@@ -392,11 +519,14 @@ export const RULES = [
     // amount (service.js resolveLock), as the Blotter does
     required: ["client_sell_rate"],
     // Key order is the form's field order: corridor first, then the amount in its currency
-    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", destination_amount: 10000, client_sell_rate: 1448, quoted_buy_rate: 1430, principal_ngn: 14480000, fee_ngn: 7500, expected_settlement_date: "2026-12-11" },
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", destination_amount: 10000, source_amount: "", client_sell_rate: 1448, quoted_buy_rate: 1430, principal_ngn: 14480000, fee_ngn: 7500, expected_settlement_date: "2026-12-11" },
     build(p, ctx) {
+      const given = (v) => v !== undefined && v !== null && v !== "";
+      const src = srcCurrency(p.corridor);
+      if (src) return reverseLock(p, ctx, src);
       const dest = destCurrency(p.corridor);
-      const hasDest = dest && p.destination_amount !== undefined && p.destination_amount !== null && p.destination_amount !== "";
-      if (!hasDest && (p.principal_ngn === undefined || p.principal_ngn === null || p.principal_ngn === "")) throw new Error(dest ? "principal_ngn or destination_amount is required" : "principal_ngn is required");
+      const hasDest = dest && given(p.destination_amount);
+      if (!hasDest && !given(p.principal_ngn)) throw new Error(dest ? "principal_ngn or destination_amount is required" : "principal_ngn is required");
       const principal = hasDest ? principalFor(p.destination_amount, clientSell(p)) : num(p.principal_ngn);
       const usdOwed = lockUsdOwed({ principal_ngn: principal, client_sell_rate: clientSell(p) });
       const settle = p.expected_settlement_date || ctx.valueDate;
@@ -426,12 +556,16 @@ export const RULES = [
     tradeStep: (p) => `C2${seqLetter(p.deposit_seq)}`,
     step: "C2",
     product: "OTC",
-    title: "Client naira received in Settyl",
-    description: "Client pays NGN to Settyl. Settyl holds it as client money; Stabyl Payments (principal) records the customer funds payable. Posted as one MEM intercompany journal. received_into says where the naira landed: KONGAPAY (the settlement account, 10130; the default), WEMA (10140) or PROVIDUS (10141), Settyl's own collection accounts, or KONGAPAY_DIRECT (11110: the client paid KongaPay's own account and KongaPay credits Settyl later). The client's liability (21010) arises on receipt wherever it landed; naira outside 10130 is swept into it (C2S) before it funds the desk or LP.",
+    title: "Client funds received (naira in Settyl; USD-NGN: USD on-ramped at Bridge)",
+    description: "USD-NGN (a reversed corridor): the client pays USD into its Bridge virtual account; Bridge on-ramps it to USDT (asset, or USDC) into Stabyl's wallet, to be sold on Stabyl Pro for the naira Settyl pays out. Stabyl Payments only: Dr 10321 / 10322 (CLIENT) / Cr 21011 Customer Funds Payable – USD (amount_usd less any developer_fee); a developer_fee Dr the wallet (OWN) / Cr 40260; Bridge's virtual-account, rail (payment_rail, FedNow by default) and orchestration fees accrued Dr 50130 / Cr 20120 (or bridge_fee_usd). Every other corridor: client pays NGN to Settyl. Settyl holds it as client money; Stabyl Payments (principal) records the customer funds payable. Posted as one MEM intercompany journal. received_into says where the naira landed: KONGAPAY (the settlement account, 10130; the default), WEMA (10140) or PROVIDUS (10141), Settyl's own collection accounts, or KONGAPAY_DIRECT (11110: the client paid KongaPay's own account and KongaPay credits Settyl later). The client's liability (21010) arises on receipt wherever it landed; naira outside 10130 is swept into it (C2S) before it funds the desk or LP.",
     entities: ["SETTYL", "STABYL-PAY"],
-    required: ["amount_ngn"],
+    // amount_ngn, or amount_usd on USD-NGN: checked in build, which knows the corridor
+    required: [],
     sample: { trade_id: "", client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", amount_ngn: 10005000, corridor: "NGN-USD", received_into: "KONGAPAY" },
-    build(p) {
+    build(p, ctx) {
+      const src = srcCurrency(p.corridor);
+      if (src) return bridgeOnrampDeposit(p, ctx, src);
+      if (p.amount_ngn === undefined || p.amount_ngn === null || p.amount_ngn === "") throw new Error("Missing required field(s): amount_ngn");
       const amt = num(p.amount_ngn);
       const into = receivedInto(p);
       const seq = Number(p.deposit_seq) || 1;
@@ -920,30 +1054,27 @@ export const RULES = [
     step: "A4–A5",
     product: "OTC",
     title: "Route A: Bridge pays the beneficiary",
-    description: "Bridge pays the payee and charges its fee per ramp; SWIFT adds a further percentage and a flat USD amount per payment. The fees come from the console's OTC charges (Bridge order form; default 0.05%, SWIFT 0.05% + USD 20).",
+    description:
+      "Bridge pays the payee from Stabyl's USD at Bridge: Dr 21020 / Cr 10330 (OWN). Bridge bills its fee monthly, so it is accrued: Dr 50130 / Cr 20120. The fee is the order form's on the value date for payment_rail (WIRE $10, SWIFT 0.05% + $20 a payment, ACH or FPS $0.50); a payout from OUSD (source_asset, default OUSD) is credited its orchestration fee in full, any other is charged it (0.05% from 13 Oct 2026). bridge_fee_usd overrides it.",
     entities: ["STABYL-PAY"],
     required: ["usd_amount"],
-    sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, swift: false, payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A", corridor: "NGN-USD" },
+    sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A", corridor: "NGN-USD" },
     build(p, ctx) {
       const usd = num(p.usd_amount);
-      const swift = p.swift === true || p.swift === "true";
+      const rail = paymentRailOf(p);
       const payments = num(p.payments, 1);
-      const fee = bridgeWithdrawalFee(usd, swift, ctx, payments);
+      const source = String(p.source_asset || "OUSD").toUpperCase();
+      const fee = bridgeAccrual(p, ctx, { kind: "PAYOUT", rail, usd, sourceAsset: source, payments, orchestrated: source !== "USD" });
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "BRIDGE" },
         documents: [
           {
             company: "STABYL-PAY",
-            lines: [
-              ...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"}`),
-              L("10330", "C", "USD", usd, { HOLDER: "OWN" }, "Bridge payout"),
-              L("50130", "D", "USD", fee, {}, swift ? "Bridge ramp 0.05% + SWIFT 0.05% + $20" : "Bridge ramp 0.05%"),
-              L("10330", "C", "USD", fee, { HOLDER: "OWN" }, "Bridge fees"),
-            ],
+            lines: [...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"}`), L("10330", "C", "USD", usd, { HOLDER: "OWN" }, `Bridge payout (${rail})`), ...bridgeFeeLines(fee, {}, `Bridge ${rail} payout fee`)],
           },
         ],
         headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
-        memo: { title: "Bridge fee", rows: [["Fee charged (50130)", fee, "USD"], ["SWIFT", swift ? "Yes" : "No", ""]] },
+        memo: { title: "Bridge fee (accrued to 20120, invoiced monthly)", rows: [["Payment rail", rail, ""], ...feeMemo(fee), ["Fee accrued (50130)", fee.total, "USD"]] },
       };
     },
   },
@@ -1501,13 +1632,13 @@ export const RULES = [
     product: "OTC",
     title: "Payout failed or returned",
     description:
-      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against where the money came back to: route A Dr 10330 Bridge (variant BANK: 10450 Augustus; variant LP: 11510, the LP owes it again); B-direct Dr 11510 (the LP owes it again); B-via Dr 10350 IFX; B-Inc through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012; Stabyl Payments Dr 13015). Rail fees already paid stay in cost. Then R2 pays it out again, to the beneficiary with corrected details or back to the client. route, variant and lp_code come from the trade's C3 when left out.",
+      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against where the money came back to: route A Dr 10330 Bridge (variant BANK: 10450 Augustus; variant LP: 11510, the LP owes it again); B-direct Dr 11510 (the LP owes it again); B-via Dr 10350 IFX; B-Inc through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012; Stabyl Payments Dr 13015). Rail fees already paid stay in cost; Bridge's wire-return fee ($50, or return_fee_usd) is accrued Dr 50130 / Cr 20120. Then R2 pays it out again, to the beneficiary with corrected details or back to the client. route, variant and lp_code come from the trade's C3 when left out.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", beneficiary: "Shenzhen Parts Co.", reason: "Beneficiary account closed" },
-    build(p) {
+    build(p, ctx) {
       const usd = r2(num(p.usd_amount));
-      const { rail, documents } = payoutLeg(p, usd, "returned", p.reason ? `Payout returned: ${p.reason}` : "Payout returned");
+      const { rail, documents } = payoutLeg(p, usd, "returned", p.reason ? `Payout returned: ${p.reason}` : "Payout returned", 0, ctx);
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: rail },
         documents,
@@ -1522,20 +1653,336 @@ export const RULES = [
     product: "OTC",
     title: "Returned payout paid out again (beneficiary or client refund)",
     description:
-      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330 (variant BANK 10450, fee 50110; variant LP 11510, fee 50120 against 21510); B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee (fee_usd) posts as on the first payout: Bridge 50130, LP 50120 against 21510, IFX 50110; Mercury fees are recharged monthly, not posted here. To re-convert to naira instead, book a new USD→NGN trade.",
+      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330 (variant BANK 10450, fee 50110; variant LP 11510, fee 50120 against 21510); B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee posts as on the first payout: Bridge accrues its payment_rail fee from the order form (Dr 50130 / Cr 20120; fee_usd overrides it), LP 50120 against 21510, IFX 50110 (fee_usd); Mercury fees are recharged monthly, not posted here. To re-convert to naira instead, book a new USD→NGN trade.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", payee: "BENEFICIARY", beneficiary: "Shenzhen Parts Co.", fee_usd: 3.45 },
-    build(p) {
+    build(p, ctx) {
       const usd = r2(num(p.usd_amount));
       const payee = String(p.payee || "BENEFICIARY").toUpperCase();
       if (!["BENEFICIARY", "CLIENT"].includes(payee)) throw new Error("payee must be BENEFICIARY or CLIENT");
       const to = payee === "CLIENT" ? `USD refund to ${p.client_name || p.client_id || "client"}` : `Payout re-sent to ${p.beneficiary || "beneficiary"}`;
-      const { rail, documents } = payoutLeg(p, usd, "paid", to, num(p.fee_usd));
+      const { rail, documents } = payoutLeg(p, usd, "paid", to, num(p.fee_usd), ctx);
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: rail },
         documents,
         headline: { amount: usd, currency: "USD", counterparty: payee === "CLIENT" ? p.client_name || p.client_id || "Client" : p.beneficiary },
+      };
+    },
+  },
+
+  // ─────────────────────────── BRIDGE FEES ───────────────────────────
+  // Bridge bills monthly in arrears. Transactions accrue their fee to 20120 (A4–A5, W2, R1, R2,
+  // D6); the invoice (BI) moves the month to 20110 AP and trues up; Bridge debits it from 10330
+  // (BP); the monthly minimum's shortfall is accrued at month end (BM) and re-measured by BI.
+  // ── USD-NGN (reversed corridor): after the client's USD is on-ramped at Bridge (C2) ──
+  {
+    code: "otc.reverse_conversion",
+    tradeStep: "U1", // Document No. stage: STB-<trade stamp>-1U1
+    step: "U1",
+    product: "OTC",
+    title: "USD-NGN: desk sells the client's coin on Stabyl Pro (revenue)",
+    description:
+      "USD-NGN after C2: the desk sells the client's USDT (or USDC) on the Stabyl Pro order book for naira, and the trade's revenue is recognised, as C3 does on NGN-USD. Stabyl Payments: Dr 10310 desk NGN (proceeds_ngn, carried at the coin's USD value: the sale rate) / Cr the wallet (CLIENT); Dr 21011 / Cr 21021 Client Payout Payable – NGN for the naira owed (principal_ngn − fee_ngn), with principal_ngn = amount_sold × client_sell_rate rounded down to the kobo. Revenue at the sale rate: Cr 40110 expected spread (amount_sold × quoted_buy_rate − principal), Cr 40120 customer fee, and 40190 execution variance (proceeds − amount_sold × quoted_buy_rate; credit when favourable). The server takes asset, amount_sold (the coin C2 put on 21011 for the trade), the rates and the fee from the trade's C2 and rate lock (C1). The margin stays on the desk's naira.",
+    entities: ["STABYL-PAY"],
+    required: ["proceeds_ngn"],
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", asset: "USDT", amount_sold: 10000, proceeds_ngn: 14485000, client_sell_rate: 1430, quoted_buy_rate: 1448, fee_ngn: 0, corridor: "USD-NGN", route: "A" },
+    build(p, ctx) {
+      if (!srcCurrency(p.corridor)) throw new Error(`U1 is for a reversed corridor (USD-NGN), not ${p.corridor || "NGN-USD"}: on NGN-USD the conversion is C3`);
+      const asset = String(p.asset || "USDT").toUpperCase();
+      if (!["USDT", "USDC"].includes(asset)) throw new Error(`asset must be USDT or USDC, not ${p.asset}`);
+      const sold = r2(num(p.amount_sold)), proceeds = r2(num(p.proceeds_ngn));
+      if (!(sold > 0) || !(proceeds > 0)) throw new Error("amount_sold and proceeds_ngn must be positive");
+      const client = num(clientSell(p)), quoted = num(quotedBuy(p));
+      if (!(client > 0)) throw new Error("client_sell_rate is required: the naira the client gets per USD (from the rate lock)");
+      const q = quoted > 0 ? quoted : client;
+      // The naira the client is owed for the coin sold, at its locked rate
+      const principal = principalForSource(sold, client);
+      const fee = r2(num(p.fee_ngn));
+      if (fee < 0 || fee >= principal) throw new Error("fee_ngn must be zero or more, and less than the principal");
+      const payable = r2(principal - fee);
+      const spread = r2(sold * q - principal);
+      const variance = r2(proceeds - sold * q);
+      const usd = r2(sold / ctx.rate(asset));
+      const saleRate = proceeds / usd;
+      const fx = { NGN: saleRate };
+      const sr = fmtRate(Math.round(saleRate * 10000) / 10000), qr = fmtRate(q);
+      const lines = [
+        L("10310", "D", "NGN", proceeds, {}, `Desk NGN from the client's ${asset} sold on Stabyl Pro`, { lcy: usd, rate_source: "sale rate" }),
+        L(walletFor(asset), "C", asset, sold, { HOLDER: "CLIENT", ASSET: asset }, `Client ${asset} sold on order book`),
+        L("21011", "D", asset, sold, { ASSET: asset }, `Client ${asset} converted`),
+        L("21021", "C", "NGN", payable, {}, `Naira owed to the client: ${asset} ${fmtAmt(sold)} × ${fmtRate(client)}${fee ? ` − fee ${fmtAmt(fee)}` : ""}`, { fx }),
+        L("40120", "C", "NGN", fee, {}, `Customer fee: NGN ${fmtAmt(fee)} @ ${sr}`, { fx }),
+        spread >= 0
+          ? L("40110", "C", "NGN", spread, {}, `Expected spread: ${asset} ${fmtAmt(sold)} × ${qr} − NGN ${fmtAmt(principal)} @ ${sr}`, { fx })
+          : L("40110", "D", "NGN", -spread, {}, `Expected spread (negative): NGN ${fmtAmt(principal)} − ${asset} ${fmtAmt(sold)} × ${qr} @ ${sr}`, { fx }),
+        variance >= 0
+          ? L("40190", "C", "NGN", variance, {}, `Execution variance (favourable): NGN ${fmtAmt(proceeds)} − ${asset} ${fmtAmt(sold)} × ${qr} @ ${sr}`, { fx })
+          : L("40190", "D", "NGN", -variance, {}, `Execution variance: ${asset} ${fmtAmt(sold)} × ${qr} − NGN ${fmtAmt(proceeds)} @ ${sr}`, { fx }),
+      ];
+      const margin = r2(spread + fee + variance);
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "A", RAIL: "STABYLPRO", CUSTOMER: p.client_id },
+        documents: [{ company: SP, lines }],
+        documentNo: p.trade_id,
+        headline: { amount: sold, currency: asset, counterparty: p.client_name || p.client_id },
+        memo: {
+          title: "USD-NGN trade economics",
+          rows: [
+            [`${asset} sold on Stabyl Pro`, sold, asset],
+            ["Naira received (10310)", proceeds, "NGN"],
+            [`Sale rate (NGN per USD)`, Math.round(saleRate * 10000) / 10000, ""],
+            ["Principal at the client rate", principal, "NGN"],
+            ["Naira owed to the client (21021)", payable, "NGN"],
+            ["Expected spread (40110)", spread, "NGN"],
+            ["Customer fee (40120)", fee, "NGN"],
+            ["Execution variance (40190)", variance, "NGN"],
+            ["Margin before rail costs (stays on the desk)", margin, "NGN"],
+            ["Margin before rail costs (USD)", r2(margin / saleRate), "USD"],
+          ],
+        },
+      };
+    },
+  },
+  {
+    code: "otc.reverse_naira_to_settyl",
+    tradeStep: "U2",
+    step: "U2",
+    product: "OTC",
+    title: "USD-NGN: the client's naira moves from the desk to Settyl",
+    description:
+      "USD-NGN after U1: the naira owed to the client leaves the desk's Stabyl Pro balance for Settyl's KongaPay settlement account, where Settyl holds it as client money until it pays the client (U3). Intercompany: Stabyl Payments Dr 13013 Due From – Settyl / Cr 10310 (at its carrying rate, the difference to 79010); Settyl Dr 10130 (CLIENT) / Cr 13012 Due To – Stabyl Payments. amount_ngn defaults to the naira U1 put on 21021, less any earlier U2. The margin stays on the desk.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { trade_id: "", amount_ngn: 14300000, corridor: "USD-NGN", route: "A" },
+    build(p, ctx) {
+      if (!srcCurrency(p.corridor)) throw new Error(`U2 is for a reversed corridor (USD-NGN), not ${p.corridor || "NGN-USD"}`);
+      const amt = r2(num(p.amount_ngn));
+      if (!(amt > 0)) throw new Error("amount_ngn must be positive");
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L("10130", "D", "NGN", amt, { HOLDER: "CLIENT" }, `Client naira from the Stabyl Pro desk${p.trade_id ? ` – ${p.trade_id}` : ""}`),
+              L(IC.DUE_TO[SP], "C", "NGN", amt, {}, "IC – Stabyl Payments (client naira to pay out)", { ic_partner: SP }),
+            ],
+          },
+          {
+            company: SP,
+            lines: [L(IC.DUE_FROM.SETTYL, "D", "NGN", amt, {}, "IC – Settyl (client naira to pay out)", { ic_partner: "SETTYL" }), ...relieve(ctx, "10310", "C", amt, null, {}, "Desk NGN to Settyl for the client's payout")],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: "Desk → Settyl" },
+      };
+    },
+  },
+  {
+    code: "otc.reverse_naira_payout",
+    tradeStep: "U3",
+    step: "U3",
+    product: "OTC",
+    title: "USD-NGN: Settyl pays the client's naira",
+    description:
+      "USD-NGN after U2: Settyl pays the client's naira out of its KongaPay settlement account to the client's bank account. Settyl Dr 13012 Due To – Stabyl Payments / Cr 10130 (CLIENT); Stabyl Payments Dr 21021 / Cr 13013, each at its carrying rate (differences to 79010). KongaPay's payout fee is Settyl's and recharged as on A1 (Dr 50110 RAIL = KONGAPAY in Stabyl Payments; kongapay_fee_ngn overrides the console). amount_ngn defaults to what U2 moved to Settyl, less any earlier U3.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", amount_ngn: 14300000, beneficiary_account: "", corridor: "USD-NGN", route: "A" },
+    build(p, ctx) {
+      if (!srcCurrency(p.corridor)) throw new Error(`U3 is for a reversed corridor (USD-NGN), not ${p.corridor || "NGN-USD"}`);
+      const amt = r2(num(p.amount_ngn));
+      if (!(amt > 0)) throw new Error("amount_ngn must be positive");
+      const kp = kongapayRecharge(p, ctx);
+      const to = `${p.client_name || p.client_id || "client"}${p.beneficiary_account ? ` (${p.beneficiary_account})` : ""}`;
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "A", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "SETTYL",
+            lines: [
+              L(IC.DUE_TO[SP], "D", "NGN", amt, {}, "IC – Stabyl Payments (client naira paid out)", { ic_partner: SP }),
+              L("10130", "C", "NGN", amt, { HOLDER: "CLIENT" }, `Naira paid to ${to}`),
+              ...kp.settyl,
+            ],
+          },
+          {
+            company: SP,
+            lines: [
+              ...relieve(ctx, "21021", "D", amt, null, {}, `Naira paid to ${to}`),
+              ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", amt, null, {}, "IC – Settyl (client naira paid out)", { ic_partner: "SETTYL" }),
+              ...kp.sp,
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: p.client_name || p.client_id },
+        memo: kp.memo.length ? { title: "Client naira payout", rows: [["Paid to the client", amt, "NGN"], ...kp.memo] } : null,
+      };
+    },
+  },
+  {
+    code: "otc.reverse_margin_remitted",
+    tradeStep: "U4",
+    step: "U4",
+    product: "OTC",
+    title: "USD-NGN: the desk's margin is remitted to Stabyl's own naira",
+    description:
+      "USD-NGN after U1: the margin the sale left on the desk's Stabyl Pro naira (proceeds − the naira owed to the client: spread + fee + variance) moves to Stabyl Payments' operating account, as C4 remits the margin on NGN-USD. Stabyl Payments only: Dr 10210 (OWN) / Cr 10310 at its carrying rate, the difference to 79010. amount_ngn defaults to U1's margin less any earlier U4. A KongaPay fee on the withdrawal (kongapay_fee_ngn, none by default) is Stabyl Payments' own: Dr 50110 (RAIL = KONGAPAY) / Cr 10210.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_ngn"],
+    sample: { trade_id: "", amount_ngn: 190000, kongapay_fee_ngn: 0, corridor: "USD-NGN", route: "A" },
+    build(p, ctx) {
+      if (!srcCurrency(p.corridor)) throw new Error(`U4 is for a reversed corridor (USD-NGN), not ${p.corridor || "NGN-USD"}: on NGN-USD the margin is remitted at C4`);
+      const amt = r2(num(p.amount_ngn));
+      if (!(amt > 0)) throw new Error("amount_ngn must be positive: the margin left on the desk after U1");
+      const kp = r2(num(p.kongapay_fee_ngn));
+      if (kp < 0 || kp >= amt) throw new Error("kongapay_fee_ngn must be zero or more, and less than the margin");
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "A", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: SP,
+            lines: [
+              L("10210", "D", "NGN", amt, { HOLDER: "OWN" }, `Margin from the Stabyl Pro desk${p.trade_id ? ` – ${p.trade_id}` : ""}`),
+              ...relieve(ctx, "10310", "C", amt, null, {}, "Desk NGN: margin remitted"),
+              ...(kp ? [L("50110", "D", "NGN", kp, { RAIL: "KONGAPAY" }, "KongaPay fee on the margin withdrawal"), L("10210", "C", "NGN", kp, { HOLDER: "OWN" }, "KongaPay fee on the margin withdrawal")] : []),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "NGN", counterparty: "Desk → Stabyl Payments" },
+      };
+    },
+  },
+  {
+    code: "otc.bridge_invoice",
+    step: "BI",
+    product: "OTC",
+    title: "Bridge monthly invoice (true-up of the accrued fees)",
+    description:
+      "Bridge's invoice for a billing month: Dr 20120 the fees accrued for the month (accrued_usd, set by the server from the month's A4–A5, W2, R1, R2 and D6) / Cr 20110 AP the invoice total; the difference is the month's true-up to 50130. The minimum-fee accrual for the month (BM) is re-measured against the invoice: kept as a liability while Bridge hasn't billed or waived it, released when the invoice bills it, or reversed to 50130 with release_minimum: true once Bridge confirms a waiver. Key the invoice's lines as printed: [{ name, qty, rate, amount }]; they must add up to total. The invoice reconciliation (Statements → Bridge invoices) checks each line against the transaction history and the order form.",
+    entities: ["STABYL-PAY"],
+    required: ["invoice_no", "period", "lines"],
+    sample: {
+      invoice_no: "INV25757",
+      period: "2026-11",
+      total: 955.7,
+      lines: [
+        { name: "Wire Fee", qty: 16, rate: 10, amount: 160 },
+        { name: "Wire Returns", qty: 3, rate: 50, amount: 150 },
+        { name: "Orchestration Volume Fee %", qty: 75579516.85, rate: 0.075, amount: 56684.64 },
+        { name: "Open USD - Discounted Token Orchestration Volume Credit USD", qty: -75435990.85, rate: 0.075, amount: -56576.99 },
+        { name: "SWIFT Volume Fee", qty: 894543.55, rate: 0.05, amount: 447.27 },
+        { name: "SWIFT Fee", qty: 1, rate: 20, amount: 20 },
+        { name: "Virtual Account Volume Fee", qty: 118526, rate: 0.05, amount: 59.26 },
+        { name: "Other usage and account fees", qty: 1, rate: 11.52, amount: 11.52 },
+      ],
+      route: "A",
+      corridor: "NGN-USD",
+    },
+    build(p, ctx) {
+      const inv = normaliseInvoice(p);
+      const accrued = r2(num(p.accrued_usd));
+      const minAccrued = r2(num(p.minimum_accrued_usd));
+      const billedMin = r2(inv.lines.filter((l) => l.key === "MINIMUM").reduce((s, l) => s + l.amount, 0));
+      const minimum = r2(num(p.minimum_usd, bridgeMinimumFor(inv.period, bridgeScheduleOf(ctx))));
+      const release = p.release_minimum === true || String(p.release_minimum).toLowerCase() === "true";
+      const dims = { ROUTE: p.route || "A", CORRIDOR: p.corridor || "NGN-USD" };
+      const lines = [L("20120", "D", "USD", accrued, {}, `Bridge fees accrued for ${inv.period}`), L("20110", "C", "USD", inv.total, {}, `AP – Bridge ${inv.invoice_no} (${inv.period})`)];
+      const warnings = [];
+      let trueUp = r2(inv.total - accrued), minimumNote;
+      if (billedMin > 0) {
+        lines.push(L("20120", "D", "USD", minAccrued, {}, `Minimum fee accrued for ${inv.period}, now billed`));
+        trueUp = r2(trueUp - minAccrued);
+        minimumNote = `Billed ${billedMin.toFixed(2)}; accrual of ${minAccrued.toFixed(2)} released`;
+      } else if (release) {
+        lines.push(L("20120", "D", "USD", minAccrued, {}, `Minimum fee for ${inv.period} waived by Bridge`), L("50130", "C", "USD", minAccrued, { RAIL: "BRIDGE", ...dims }, `Minimum fee for ${inv.period} waived – accrual reversed`));
+        minimumNote = `Waived: accrual of ${minAccrued.toFixed(2)} reversed`;
+      } else {
+        // Keep the shortfall the invoice leaves (minimum − invoice) accrued: re-measure the BM accrual
+        const target = r2(Math.max(0, minimum - inv.total));
+        const adj = r2(target - minAccrued);
+        if (adj > 0) lines.push(L("50130", "D", "USD", adj, { RAIL: "BRIDGE", ...dims }, `Minimum fee shortfall for ${inv.period}: ${minimum.toFixed(2)} − invoice ${inv.total.toFixed(2)}`), L("20120", "C", "USD", adj, {}, `Minimum fee shortfall accrued (${inv.period})`));
+        if (adj < 0) lines.push(L("20120", "D", "USD", -adj, {}, `Minimum fee shortfall re-measured (${inv.period})`), L("50130", "C", "USD", -adj, { RAIL: "BRIDGE", ...dims }, `Minimum fee shortfall re-measured: ${minimum.toFixed(2)} − invoice ${inv.total.toFixed(2)}`));
+        minimumNote = target > 0 ? `Not billed: shortfall ${target.toFixed(2)} kept accrued on 20120` : "Fees above the minimum";
+        if (target > 0) warnings.push(`Bridge didn't bill the ${inv.period} minimum (${minimum.toFixed(2)}): the shortfall of ${target.toFixed(2)} stays accrued on 20120 until Bridge bills or waives it (release_minimum: true)`);
+      }
+      if (trueUp) lines.push(L("50130", trueUp > 0 ? "D" : "C", "USD", Math.abs(trueUp), { RAIL: "BRIDGE", ...dims }, `Bridge ${inv.invoice_no}: invoice ${inv.total.toFixed(2)} vs accrued ${accrued.toFixed(2)}`));
+      // One net 50130 line: the minimum's re-measurement and the true-up often offset (no fees accrued,
+      // invoice absorbed by the minimum accrual)
+      const cost = lines.filter((l) => l.account === "50130");
+      if (cost.length > 1) {
+        const net = r2(cost.reduce((s, l) => s + (l.side === "D" ? l.amount : -l.amount), 0));
+        const desc = `Bridge ${inv.invoice_no}: ${cost.map((l) => l.description).join("; ")}`;
+        lines.splice(0, lines.length, ...lines.filter((l) => l.account !== "50130"));
+        if (net) lines.push(L("50130", net > 0 ? "D" : "C", "USD", Math.abs(net), { RAIL: "BRIDGE", ...dims }, desc.length > 250 ? `Bridge ${inv.invoice_no}: true-up and minimum re-measured (net)` : desc));
+      }
+      const charged = r2(lines.filter((l) => l.account === "50130").reduce((s, l) => s + (l.side === "D" ? l.amount : -l.amount), 0));
+      if (!accrued && charged > 0) warnings.push(`No Bridge fees were accrued for ${inv.period}: ${charged.toFixed(2)} of the invoice goes to 50130 as a true-up`);
+      return {
+        common: { PRODUCT: "OTC", RAIL: "BRIDGE" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: inv.total, currency: "USD", counterparty: "Bridge" },
+        warnings,
+        memo: {
+          title: `Bridge invoice ${inv.invoice_no} (${inv.period})`,
+          rows: [["Invoice total (20110)", inv.total, "USD"], ["Fees accrued for the month (20120)", accrued, "USD"], ["True-up to 50130", trueUp, "USD"], ["Monthly minimum", minimum, "USD"], ["Minimum", minimumNote, ""]],
+        },
+      };
+    },
+  },
+  {
+    code: "otc.bridge_invoice_paid",
+    step: "BP",
+    product: "OTC",
+    title: "Bridge invoice debited from the Bridge balance",
+    description: "Bridge collects its invoice from Stabyl's own USD at Bridge: Dr 20110 AP / Cr 10330 (OWN). amount_usd defaults to the invoice's total (from its BI). Send the invoice number as external_id so the Bridge statement line matches it.",
+    entities: ["STABYL-PAY"],
+    required: ["invoice_no", "amount_usd"],
+    sample: { invoice_no: "INV25757", amount_usd: 955.7 },
+    build(p) {
+      const amt = r2(num(p.amount_usd));
+      if (!(amt > 0)) throw new Error("amount_usd must be positive");
+      return {
+        common: { PRODUCT: "OTC", RAIL: "BRIDGE" },
+        documents: [{ company: "STABYL-PAY", lines: [L("20110", "D", "USD", amt, {}, `AP – Bridge ${p.invoice_no} paid`), L("10330", "C", "USD", amt, { HOLDER: "OWN" }, `Bridge invoice ${p.invoice_no} debited`)] }],
+        headline: { amount: amt, currency: "USD", counterparty: "Bridge" },
+      };
+    },
+  },
+  {
+    code: "otc.bridge_minimum_accrual",
+    step: "BM",
+    product: "OTC",
+    title: "Bridge monthly minimum: accrue the shortfall",
+    description:
+      "At month end, the order form's monthly minimum (pro-rated across amendments: $12,500 to 12 Oct 2026, $20,000 from 13 Oct) less the month's Bridge fees is a contractual liability (IAS 37) whether or not Bridge bills it: Dr 50130 / Cr 20120. fees_usd is set by the server: the month's invoice total if its BI is staged, else the fees accrued for the month. Split by route and corridor with allocations: [{ route, corridor, amount_usd }]. The month's BI re-measures it against the invoice.",
+    entities: ["STABYL-PAY"],
+    required: ["period"],
+    sample: { period: "2026-11", fees_usd: 955.7, route: "A", corridor: "NGN-USD" },
+    build(p, ctx) {
+      if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
+      const minimum = r2(num(p.minimum_usd, bridgeMinimumFor(p.period, bridgeScheduleOf(ctx))));
+      const fees = r2(num(p.fees_usd));
+      const shortfall = r2(Math.max(0, minimum - fees));
+      if (!(shortfall > 0)) throw new Error(`No shortfall for ${p.period}: fees ${fees.toFixed(2)} are at or above the minimum ${minimum.toFixed(2)}`);
+      const rows = Array.isArray(p.allocations) && p.allocations.length ? p.allocations.map((a) => ({ route: a.route, corridor: a.corridor, amount: r2(num(a.amount_usd)) })) : [{ route: p.route || "A", corridor: p.corridor || "NGN-USD", amount: shortfall }];
+      const total = r2(rows.reduce((s, a) => s + a.amount, 0));
+      if (Math.abs(total - shortfall) > 0.005) throw new Error(`allocations total ${total.toFixed(2)}, not the shortfall ${shortfall.toFixed(2)}`);
+      const monthEnd = new Date(Date.UTC(Number(p.period.slice(0, 4)), Number(p.period.slice(5, 7)), 0)).toISOString().slice(0, 10);
+      return {
+        common: { PRODUCT: "OTC", RAIL: "BRIDGE" },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              ...rows.map((a) => L("50130", "D", "USD", a.amount, { ROUTE: a.route, CORRIDOR: a.corridor }, `Bridge minimum fee shortfall ${p.period}${rows.length > 1 ? ` – ${a.route} ${a.corridor}` : ""}`)),
+              L("20120", "C", "USD", shortfall, {}, `Bridge minimum fee shortfall accrued (${p.period})`),
+            ],
+          },
+        ],
+        warnings: ctx.valueDate !== monthEnd ? [`A minimum-fee accrual for ${p.period} normally posts on ${monthEnd}`] : [],
+        headline: { amount: shortfall, currency: "USD", counterparty: "Bridge" },
+        memo: { title: `Bridge minimum ${p.period}`, rows: [["Minimum for the month", minimum, "USD"], ["Fees for the month", fees, "USD"], ["Shortfall accrued", shortfall, "USD"]] },
       };
     },
   },
@@ -1571,7 +2018,7 @@ export const RULES = [
     step: "D2",
     product: "PRO",
     title: "Client USD deposit (Bridge; Augustus FBO from Q1 2027)",
-    description: "Client pays USD in through Bridge (live since Nov 2026): Dr 10330 (CLIENT) / Cr 21110 (ASSET = USD). From Q1 2027 USD deposits go to the Augustus FBO account: send account AUGUSTUS to post Dr 10450 instead.",
+    description: "Client pays USD in through Bridge (live since Nov 2026): Dr 10330 (CLIENT) / Cr 21110 (ASSET = USD). Paid into a Bridge virtual account (virtual_account: true), Bridge's virtual-account fee (0.10%) and rail fee (payment_rail, FedNow $0.50 by default) are accrued: Dr 50130 / Cr 20120. From Q1 2027 USD deposits go to the Augustus FBO account: send account AUGUSTUS to post Dr 10450 instead.",
     entities: ["STABYL-PAY"],
     required: ["amount_usd"],
     sample: { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 50000, account: "BRIDGE" },
@@ -1580,6 +2027,8 @@ export const RULES = [
       if (!["BRIDGE", "AUGUSTUS"].includes(via)) throw new Error(`account must be BRIDGE or AUGUSTUS, not ${p.account}`);
       const acct = via === "AUGUSTUS" ? "10450" : "10330";
       const amt = num(p.amount_usd);
+      const va = via === "BRIDGE" && (p.virtual_account === true || String(p.virtual_account).toLowerCase() === "true");
+      const fee = va ? bridgeAccrual(p, ctx, { kind: "VA_DEPOSIT", rail: String(p.payment_rail || "FEDNOW").toUpperCase(), usd: amt, orchestrated: false }) : null;
       return {
         common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
         documents: [
@@ -1588,9 +2037,11 @@ export const RULES = [
             lines: [
               L(acct, "D", "USD", amt, { HOLDER: "CLIENT" }, `Client USD deposit (${via === "AUGUSTUS" ? "Augustus FBO" : "Bridge"})`),
               L("21110", "C", "USD", amt, { ASSET: "USD" }, "Client balance – USD"),
+              ...(fee ? bridgeFeeLines(fee, {}, "Bridge virtual-account deposit fee") : []),
             ],
           },
         ],
+        ...(fee ? { memo: { title: "Bridge fee (accrued, invoiced monthly)", rows: [...feeMemo(fee), ["Fee accrued (50130)", fee.total, "USD"]] } } : {}),
         warnings: via === "AUGUSTUS" && String(ctx.valueDate) < "2027-01-01" ? ["The Augustus FBO account opens in Q1 2027; until then USD deposits come in through Bridge (10330)"] : [],
         headline: { amount: amt, currency: "USD", counterparty: p.client_name || p.client_id },
       };
@@ -1619,6 +2070,50 @@ export const RULES = [
           },
         ],
         headline: { amount: num(p.amount), currency: p.asset, counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "pro.bridge_va_onramp",
+    step: "D6",
+    product: "PRO",
+    title: "USD-NGN: client USD into its Bridge virtual account, on-ramped to a stablecoin",
+    description:
+      "The in-leg of the USD-NGN corridor: the client pays USD into its Bridge virtual account and Bridge converts it to USDC / USDT / OUSD (asset), keeping Stabyl's developer fee; the client then sells the coin for naira on Stabyl Pro (T2) and withdraws it (W1). The coin credited is client money: Dr 10322 / 10321 / 10323 (CLIENT) / Cr 21110. The developer fee is Stabyl's revenue: Dr the wallet (OWN) / Cr 40260. Bridge's fee is accrued: its total Dr 50130 in one line, Cr 20120 split by Bridge invoice line: the virtual-account fee (Virtual Account Volume Fee, 0.10% of the deposit), the rail fee (payment_rail, FedNow $0.50 by default) and orchestration (Orchestration Volume Fee %: USDC / USDT 0.05% from 13 Oct 2026; OUSD 0.5% capped at $0.01); or bridge_fee_usd in one line. Every line carries CORRIDOR = USD-NGN.",
+    entities: ["STABYL-PAY"],
+    required: ["usd_deposited"],
+    sample: { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 23526, asset: "USDC", amount_credited: 23490.71, developer_fee: 35.29, payment_rail: "FEDNOW", va_reference: "VA-ONR-1C9D0DC5" },
+    build(p, ctx) {
+      const usd = r2(num(p.usd_deposited));
+      if (!(usd > 0)) throw new Error("usd_deposited must be positive");
+      const asset = String(p.asset || "USDC").toUpperCase();
+      if (!["USDC", "USDT", "OUSD"].includes(asset)) throw new Error(`asset must be USDC, USDT or OUSD, not ${p.asset}`);
+      const devFee = devFeeOf(p, ctx, usd);
+      const credited = r2(num(p.amount_credited, usd - devFee));
+      if (devFee < 0 || credited <= 0) throw new Error("amount_credited and developer_fee must be positive (the fee may be 0)");
+      if (Math.abs(r2(credited + devFee) - usd) > 0.01) throw new Error(`amount_credited ${credited.toFixed(2)} + developer_fee ${devFee.toFixed(2)} must equal usd_deposited ${usd.toFixed(2)}`);
+      const wallet = walletFor(asset);
+      const rail = String(p.payment_rail || "FEDNOW").toUpperCase();
+      const fee = bridgeAccrual(p, ctx, { kind: "VA_DEPOSIT", rail, usd, sourceAsset: asset, orchestrated: true });
+      return {
+        common: { PRODUCT: "PRO", CORRIDOR: "USD-NGN", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L(wallet, "D", asset, credited, { HOLDER: "CLIENT", ASSET: asset }, `Client ${asset} from its Bridge virtual account`),
+              L("21110", "C", asset, credited, { ASSET: asset }, `Client balance – ${asset}`),
+              L(wallet, "D", asset, devFee, { HOLDER: "OWN", ASSET: asset }, "Developer fee kept on the on-ramp"),
+              L("40260", "C", asset, devFee, {}, `On-ramp developer fee (${usd ? ((devFee / usd) * 100).toFixed(2) : 0}%)`),
+              ...bridgeFeeLines(fee, {}, `Bridge virtual-account deposit fee (${rail})`),
+            ],
+          },
+        ],
+        headline: { amount: usd, currency: "USD", counterparty: p.client_name || p.client_id },
+        memo: {
+          title: "USD-NGN on-ramp economics",
+          rows: [["USD deposited", usd, "USD"], [`${asset} credited to the client`, credited, asset], ["Developer fee (40260)", devFee, asset], ...feeMemo(fee), ["Bridge fee accrued (50130)", fee.total, "USD"], ["Net on the on-ramp", r2(devFee - fee.total), "USD"]],
+        },
       };
     },
   },
@@ -1854,16 +2349,17 @@ export const RULES = [
     step: "W2",
     product: "PRO",
     title: "Client USD withdrawal (Bridge)",
-    description: "Paid out through Bridge: Dr 21110 (USD) / Cr 10330. Bridge's charges (the console's Bridge fee: default 0.05%, SWIFT another 0.05% and $20; or bridge_fee_usd): Dr 50130 / Cr 10330. Whether clients pay them is open (P7): client_charge_usd posts Dr 21110 / Cr 40240 and that much of the fee comes out of client money; the rest is Stabyl's cost, paid from its own USD at Bridge (HOLDER = OWN).",
+    description:
+      "Paid out through Bridge: Dr 21110 (USD) / Cr 10330 (CLIENT). Bridge bills its fee monthly, so it is accrued: Dr 50130 / Cr 20120, at the order form's fee for payment_rail on the value date (WIRE $10, SWIFT 0.05% + $20, ACH or FPS $0.50; orchestration only when source_asset isn't USD, none on OUSD), or bridge_fee_usd. Whether clients pay it is open (P7): client_charge_usd posts Dr 21110 / Cr 40240 and moves that much of 10330 from CLIENT to OWN, where Bridge's invoice is debited.",
     entities: ["STABYL-PAY"],
     required: ["amount_usd"],
-    sample: { withdrawal_ref: "WD-USD-40118", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, swift: false, client_charge_usd: 0 },
+    sample: { withdrawal_ref: "WD-USD-40118", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, payment_rail: "WIRE", client_charge_usd: 0 },
     build(p, ctx) {
       const amt = num(p.amount_usd);
-      const swift = p.swift === true || String(p.swift).toLowerCase() === "true";
-      const fee = num(p.bridge_fee_usd, bridgeWithdrawalFee(amt, swift, ctx));
-      const charge = num(p.client_charge_usd);
-      const paidByClient = Math.min(charge, fee);
+      const rail = paymentRailOf(p);
+      const source = String(p.source_asset || "USD").toUpperCase();
+      const fee = bridgeAccrual(p, ctx, { kind: "PAYOUT", rail, usd: amt, sourceAsset: source, orchestrated: source !== "USD" });
+      const charge = r2(num(p.client_charge_usd));
       return {
         common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
         documents: [
@@ -1871,17 +2367,17 @@ export const RULES = [
             company: "STABYL-PAY",
             lines: [
               L("21110", "D", "USD", amt + charge, { ASSET: "USD" }, charge ? "Client debited: amount + charges" : "Client USD withdrawal"),
-              L("10330", "C", "USD", amt, { HOLDER: "CLIENT" }, "Paid out via Bridge"),
-              L("50130", "D", "USD", fee, { RAIL: "BRIDGE" }, `Bridge withdrawal charges${swift ? " (SWIFT)" : ""}`),
-              L("10330", "C", "USD", paidByClient, { HOLDER: "CLIENT" }, "Bridge charges – paid by the client"),
-              L("10330", "C", "USD", r2(fee - paidByClient), { HOLDER: "OWN" }, "Bridge charges – Stabyl's cost"),
+              L("10330", "C", "USD", amt, { HOLDER: "CLIENT" }, `Paid out via Bridge (${rail})`),
+              ...bridgeFeeLines(fee, {}, `Bridge ${rail} withdrawal fee`),
+              L("10330", "C", "USD", charge, { HOLDER: "CLIENT" }, "Charges collected from the client's money"),
+              L("10330", "D", "USD", charge, { HOLDER: "OWN" }, "Charges collected – Stabyl's own USD at Bridge"),
               L("40240", "C", "USD", charge, {}, "Bridge charges recovered"),
             ],
           },
         ],
         documentNo: p.withdrawal_ref,
         headline: { amount: amt, currency: "USD", counterparty: p.client_name || p.client_id },
-        memo: { title: "Withdrawal", rows: [["Bridge charges", fee, "USD"], ["Charged to the client (P7)", charge, "USD"]] },
+        memo: { title: "Withdrawal", rows: [["Payment rail", rail, ""], ...feeMemo(fee), ["Bridge fee accrued (20120)", fee.total, "USD"], ["Charged to the client (P7)", charge, "USD"]] },
       };
     },
   },

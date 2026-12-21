@@ -30,6 +30,8 @@ export function emptyState() {
     statementImports: [], // statement-line imports per matched account
     statementLines: [],
     matches: [], // statement lines matched to ledger lines
+    bridgeActivity: [], // Bridge transaction history, imported for the invoice reconciliation
+    bridgeInvoices: [], // Bridge's monthly invoices, keyed as printed
     openings: { "STABYL-PAY": {}, SETTYL: {}, "STABYL-INC": {} },
     rates: { ...DEFAULT_RATES },
     settings: {

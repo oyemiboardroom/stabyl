@@ -29,6 +29,8 @@ const CHIP = {
 const CHIP_TITLE = { posted: "Posted to BC", queued: "Approved · queued", draft: "Staged", recorded: "Memo · no entry", failed: "Failed", missing: "Not staged yet" };
 
 const ngn = (n) => formatMoney(n, "NGN");
+// A trade's deposits: naira, or USD on a reversed corridor (USD-NGN, deposited at Bridge)
+const depositMoney = (t, n) => formatMoney(n, t.deposit_currency || "NGN");
 // A rate as NGN per unit, to 2 decimals; "—" when the fill has none
 const rate = (n) => (n ? Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "—");
 
@@ -123,7 +125,7 @@ export default function TradeTracker() {
 function TradeCard({ t, expanded, onToggle, onChanged }) {
   const [arbFill, setArbFill] = useState(null);
   const st = STATES[t.state] || STATES.awaiting_deposit;
-  const base = t.prefunded ? t.converted : t.deposited;
+  const base = t.reverse ? t.reverse.held : t.prefunded ? t.converted : t.deposited;
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
       <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] items-center gap-4 px-5 py-4 text-left hover:bg-secondary/40">
@@ -275,17 +277,27 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
 
 // Deposited naira split into converted, refunded and unfilled
 function FillBar({ t, base }) {
-  if (!base) return <p className="text-[12px] text-muted-foreground">{t.due ? `Locked ${ngn(t.due)} · nothing deposited yet` : "Nothing deposited yet"}</p>;
+  if (!base) return <p className="text-[12px] text-muted-foreground">{t.due ? `Locked ${depositMoney(t, t.due)} · nothing deposited yet` : "Nothing deposited yet"}</p>;
   const pct = (n) => `${Math.max(0, Math.min(100, (n / base) * 100))}%`;
   return (
     <div className="min-w-0">
       <div className="flex h-2 overflow-hidden rounded-full bg-secondary">
-        <div className="bg-[hsl(158_45%_32%)]" style={{ width: pct(t.converted) }} title={`Converted ${ngn(t.converted)}`} />
+        <div className="bg-[hsl(158_45%_32%)]" style={{ width: pct(t.converted) }} title={`Converted ${depositMoney(t, t.converted)}`} />
         <div className="bg-[hsl(205_25%_60%)]" style={{ width: pct(t.refunded) }} title={`Refunded ${ngn(t.refunded)}`} />
       </div>
       <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
-        {t.fills.length} fill{t.fills.length === 1 ? "" : "s"} · {ngn(t.converted)} of {ngn(base)} converted
-        {t.unfilled > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {ngn(t.unfilled)} unfilled</span> : null}
+        {t.reverse ? (
+          <>
+            {formatMoney(t.reverse.sold, "USD")} of {formatMoney(t.reverse.held, "USD")} {t.reverse.asset} sold on Stabyl Pro
+            {t.reverse.payable_ngn > 0 ? ` · ${ngn(t.reverse.paid_ngn)} of ${ngn(t.reverse.payable_ngn)} paid to the client` : ""}
+            {t.reverse.margin_ngn > 0 ? ` · margin ${ngn(t.reverse.remitted_ngn)} of ${ngn(t.reverse.margin_ngn)} remitted` : ""}
+          </>
+        ) : (
+          <>
+            {t.fills.length} fill{t.fills.length === 1 ? "" : "s"} · {ngn(t.converted)} of {ngn(base)} converted
+            {t.unfilled > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {ngn(t.unfilled)} unfilled</span> : null}
+          </>
+        )}
       </p>
     </div>
   );
@@ -293,9 +305,9 @@ function FillBar({ t, base }) {
 
 function Figures({ t }) {
   const cells = [
-    [t.fee_locked ? "Locked (principal + fee)" : "Locked principal", t.due != null ? ngn(t.due) : "No rate lock"],
+    [t.deposit_currency && t.deposit_currency !== "NGN" ? `Locked (${t.deposit_currency} in)` : t.fee_locked ? "Locked (principal + fee)" : "Locked principal", t.due != null ? depositMoney(t, t.due) : "No rate lock"],
     [`Destination (${t.destination?.currency || "USD"})`, <Destination d={t.destination} />],
-    [t.prefunded ? "Pre-funded" : "Deposited", t.prefunded ? "Yes (P2)" : ngn(t.deposited)],
+    [t.prefunded ? "Pre-funded" : t.deposit_currency && t.deposit_currency !== "NGN" ? "Deposited at Bridge" : "Deposited", t.prefunded ? "Yes (P2)" : depositMoney(t, t.deposited)],
     // Client naira received into Wema, Providus or KongaPay's own account and not yet swept into 10130 (C2S)
     ...(t.unswept?.length
       ? [["Not yet in 10130", <span title="A1 / B1 pay from the KongaPay settlement account (10130): sweep first (C2S)">{t.unswept.map((u) => <span key={u.key} className="block text-[hsl(32_60%_30%)]">{ngn(u.ngn)} · {u.key === "KONGAPAY_DIRECT" ? "at KongaPay" : u.key === "WEMA" ? "Wema" : "Providus"}</span>)}</span>]]
@@ -359,6 +371,7 @@ function PnlModal({ m, label, charges, onClose }) {
   const rows = [
     ["Expected spread", m.expected_spread, "40110 at the lock day's market"],
     ["Execution variance", -m.execution_variance, "40190: executed vs quoted rate"],
+    ...(m.customer_fee_ngn ? [["Customer fee", m.customer_fee_ngn, "40120 (USD-NGN: taken from the naira paid out)"]] : []),
     ["FX forward gain / (loss)", m.fx_forward_ngn, "79050"],
     ...(m.arbitrage_gain_ngn ? [["Arbitrage gain / (loss)", m.arbitrage_gain_ngn, "40130 on the re-route C3 (C3R): naira left after the desk's coin was sold and the LP paid"]] : []),
     ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines, with the cost of funds P7 recharges (50160)"],
