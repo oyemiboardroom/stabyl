@@ -73,6 +73,8 @@ export const ACCOUNTS = [
   A("11010", "Client Trade Receivable – NGN", SP, "NGN"),
   A("11110", "Client Funds in Transit – KongaPay", ST, "NGN", ["HOLDER"], { purpose: "Client naira paid straight to KongaPay, until KongaPay credits 10130 (C2S)" }),
   A("11510", "LP Receivable – USD", SP, "USD", ["RAIL"]),
+  A("11511", "LP Receivable – EUR", SP, "EUR", ["RAIL"], { purpose: "NGN-EUR: the EUR an LP owes once Settyl has paid it the naira (B1), until it pays the beneficiary (B2-direct)" }),
+  A("11512", "LP Receivable – GBP", SP, "GBP", ["RAIL"], { purpose: "NGN-GBP: the GBP an LP owes once Settyl has paid it the naira (B1), until it pays the beneficiary (B2-direct)" }),
   A("11610", "Open Standard Fee Receivable", SP, "USD"),
   A("11620", "Vantage Incentive Receivable", SP, "CNGN"),
   A("11630", "Polytope Rebate Receivable", SP, null),
@@ -96,6 +98,8 @@ export const ACCOUNTS = [
   A("21010", "Customer Funds Payable – NGN", SP, "NGN"),
   A("21011", "Customer Funds Payable – USD", SP, null, ["ASSET"], { purpose: "USD-NGN: the client's USD on-ramped at Bridge (C2), held as USDT / USDC until sold on Stabyl Pro for its naira" }),
   A("21020", "Beneficiary Payout Payable – USD", SP, "USD"),
+  A("21022", "Beneficiary Payout Payable – EUR", SP, "EUR", [], { purpose: "NGN-EUR: the EUR owed to the beneficiary from the conversion (C3) until the LP pays it (B2-direct)" }),
+  A("21023", "Beneficiary Payout Payable – GBP", SP, "GBP", [], { purpose: "NGN-GBP: the GBP owed to the beneficiary from the conversion (C3) until the LP pays it (B2-direct)" }),
   A("21021", "Client Payout Payable – NGN", SP, "NGN", [], { purpose: "USD-NGN: the naira owed to the client once its coin is sold on Stabyl Pro (U1), until Settyl pays it out (U3)" }),
   A("21110", "Client Balances Payable", SP, null, ["ASSET"]),
   A("21510", "LP Payable", SP, "USD", ["RAIL"]),
@@ -163,7 +167,7 @@ export const accountByNo = (no) => ACCOUNTS.find((a) => a.no === no);
 
 // Accounts where ROUTE is mandatory when PRODUCT = OTC (OTC guide, section 3)
 export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40130", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160"];
-export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21011", "21020", "21021", "11010"];
+export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21011", "21020", "21021", "21022", "21023", "11010"];
 
 // Financial statement lines in BC: G/L Account Categories, from which BC generates the Balance
 // Sheet, Income Statement, Cash Flow and Retained Earnings reports (bc:setup assigns them and
@@ -178,12 +182,12 @@ export const STATEMENT_LINES = [
   { parent: ["Assets", "Current Assets"], name: "Exchange and Partner Balances", after: "Cash", cashFlow: "cash", accounts: ["10310", "10330", "10350", "10440"] },
   { parent: ["Assets", "Current Assets"], name: "Client Money Accounts", after: "Exchange and Partner Balances", cashFlow: "operating", accounts: ["10410", "10450"] },
   { parent: ["Assets", "Current Assets"], name: "Digital Assets (Stablecoins)", after: "Client Money Accounts", cashFlow: "operating", accounts: ["10321", "10322", "10323", "10324", "10325", "10326", "10340", "10411"] },
-  { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11110", "11510", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
+  { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11110", "11510", "11511", "11512", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
   { parent: ["Assets", "Current Assets"], name: "Derivative Assets", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11910"] },
   { parent: ["Assets", "Current Assets"], name: "Intercompany Receivables", after: "Derivative Assets", cashFlow: "operating", accounts: ["13011", "13013", "13015"] },
   // Balance sheet: liabilities
   { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "21510", "25020"] },
-  { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21110"] },
+  { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21022", "21023", "21110"] },
   { parent: ["Liabilities"], name: "Intercompany Payables", after: "Client Funds Payable", cashFlow: "operating", accounts: ["13012", "13014", "13016"] },
   { parent: ["Liabilities"], name: "Related-Party Borrowings", after: "Intercompany Payables", cashFlow: "financing", accounts: ["25010"] },
   // Balance sheet: equity (Retained Earnings picks up the unclosed income statement by itself)
@@ -215,13 +219,13 @@ export const COMPANY_DIM = "COMPANY"; // Global Dimension 1 in BC
 export const DIMENSIONS = [
   { code: "COMPANY", name: "Company", global: 1, values: COMPANIES.map((c) => c.dimCode), mandatory: "Every line (Global Dimension 1, set from the posting company)" },
   { code: "PRODUCT", name: "Product", values: ["OTC", "TREASURY", "CNGN", "PRO", "REBALANCING"], mandatory: "All P&L accounts" },
-  { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"], mandatory: "OTC P&L lines, 21010, 21011, 21020, 21021, 11010" },
+  { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"], mandatory: "OTC P&L lines, 21010, 21011, 21020–21023, 11010" },
   { code: "ROUTE", name: "Route", values: ["A", "B-DIRECT", "B-VIA", "B-INC"], mandatory: "OTC: 40110, 40120, 40130, 40190, 50110–50160" },
   {
     code: "RAIL",
     name: "Rail / partner",
     values: ["BRIDGE", "OPENFX", "LEMFI", "CODEX", "CIRCLE", "IFX", "MERCURY", "AUGUSTUS", "KONGAPAY", "STABYLPRO", "DFNS", "OPENSTANDARD", "WRAPPEDCBDC", "VANTAGE", "POLYTOPE", "MULTIGATE", "LP01…LP99"],
-    mandatory: "40130, 40190, 50110–50140, 11510, 21510, 11810",
+    mandatory: "40130, 40190, 50110–50140, 11510–11512, 21510, 11810",
   },
   { code: "HOLDER", name: "Holder", values: ["CLIENT", "OWN"], mandatory: "Every bank and wallet line" },
   { code: "ASSET", name: "Asset", values: ["NGN", "USD", "USDT", "USDC", "OUSD", "USDB", "CNGN", "GHS", "XOF"], mandatory: "Wallets, 10440, 21110, 11710, 11810, 50135, 50140, 40310–40320" },

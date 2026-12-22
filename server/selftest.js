@@ -381,6 +381,39 @@ check("C5 and P7 split by route and corridor; allocations must add up", () => {
   assert.ok(bad.errors.some((e) => e.includes("allocations total")));
 });
 
+check("NGN-EUR and NGN-GBP: owed in that currency on 21022 / 21023 and 11511 / 11512; naira translated through the day's rate; each clears", () => {
+  for (const [corridor, ccy, payable, recv, dealRate, perUsd, later] of [["NGN-EUR", "EUR", "21022", "11511", 1685, 0.952, 0.94], ["NGN-GBP", "GBP", "21023", "11512", 1950, 0.787, 0.8]]) {
+    const done = [];
+    const step = (event_type, payload, eurPerUsd, ngnPerUsd = 1435) => {
+      const rates = { ...DEFAULT_RATES, NGN: ngnPerUsd, CNGN: ngnPerUsd, [ccy]: eurPerUsd };
+      const j = buildJournal({ event_type, external_id: "T", value_date: "2026-12-09", payload }, { rates, docNoFactory: DOCNO, book: ledgerFrom(done) });
+      assert.deepEqual(j.errors, [], `${corridor} ${event_type}: ${j.errors?.join("; ")}`);
+      done.push(j);
+      return j.documents.find((d) => d.company === "STABYL-PAY");
+    };
+    step("otc.client_deposit", { amount_ngn: 8505000, corridor }, perUsd, 1400);
+    const c3 = step("otc.conversion_executed", { principal_ngn: 8500000, fee_ngn: 5000, client_sell_rate: dealRate + 15, quoted_buy_rate: dealRate - 5, actual_buy_rate: dealRate, route: "B-DIRECT", rail: "LP01", corridor }, perUsd);
+    const owed = line(c3, payable);
+    assert.equal(owed.currency, ccy, `${payable} is in ${ccy}`);
+    assert.ok(!line(c3, "21020"), "nothing on the USD payable");
+    // NGN per USD = the deal rate × the currency per USD; the fee line is NGN 5,000 at that rate
+    assert.equal(line(c3, "40120").credit, Math.round((5000 / (dealRate * perUsd)) * 100) / 100);
+    assert.equal(owed.credit, Math.round((owed.amount_fcy / perUsd) * 100) / 100, `${payable} at the day's ${ccy} rate`);
+    assert.ok(line(c3, "40110").description.includes(`${ccy} `), line(c3, "40110").description);
+    const b1 = step("otc.lp_funded", { amount_ngn: Math.round(owed.amount_fcy * dealRate * 100) / 100, rate: dealRate, lp_code: "LP01", route: "B-DIRECT", corridor }, perUsd);
+    assert.equal(line(b1, recv).currency, ccy);
+    assert.equal(line(b1, recv).amount_fcy, owed.amount_fcy);
+    // B2 a day later at a different EUR / GBP rate: both clear at their book rate, nothing to 79010 (same book rate)
+    step("otc.lp_confirmed", { usd_amount: owed.amount_fcy, lp_code: "LP01", route: "B-DIRECT", corridor }, later);
+    for (const acct of [payable, recv, "21010"]) assert.deepEqual(netOf(done, "STABYL-PAY", acct), [0, 0], `${corridor} ${acct}`);
+    // Route A and B-via can't pay EUR / GBP
+    for (const route of ["A", "B-VIA"]) {
+      const bad = buildJournal({ event_type: "otc.conversion_executed", external_id: "T", value_date: "2026-12-09", payload: { principal_ngn: 8500000, fee_ngn: 0, client_sell_rate: dealRate, quoted_buy_rate: dealRate, actual_buy_rate: dealRate, route, rail: route === "A" ? "BRIDGE" : "IFX", corridor } }, ctx);
+      assert.ok(bad.errors.some((e) => /route must be B-DIRECT/.test(e)), `${corridor} ${route}: ${bad.errors}`);
+    }
+  }
+});
+
 check("B2-via and B2-Inc clear 11510, 10350, 10510 and the Stabyl Payments ⇄ Stabyl, Inc. accounts", () => {
   const b1 = (route, lp) => ["otc.lp_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, usd_due: 6896.55, rate: 1435, lp_code: lp, route, corridor: "NGN-USD" }];
   const via = chain([b1("B-VIA", "LP02"), ["otc.ifx_received", { usd_amount: 6896.55, lp_code: "LP02", corridor: "NGN-USD" }], ["otc.ifx_payout", { usd_amount: 6896.55, ifx_fee_usd: 15, corridor: "NGN-USD" }]]);

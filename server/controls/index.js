@@ -13,8 +13,8 @@ export const CONTROLS = [
   { id: "otc.client_funds", name: "Client funds", frequency: "daily", run: otc.clientFunds, test: "Settyl client naira (10130 settlement, 10140 Wema, 10141 Providus, 11110 in transit at KongaPay; HOLDER = CLIENT) vs Stabyl Payments 21010 vs platform unconverted deposits; Wema and Providus vs their bank statements; Wema and Providus receipts swept to 10130, and KongaPay-direct receipts credited to it, by the next business day", pass_condition: "All three equal in NGN after C4", statements: ["PLATFORM_UNCONVERTED", "KONGAPAY", "BANK"] },
   { id: "otc.settyl_own_money", name: "Settyl own money", frequency: "daily", run: otc.settylOwnMoney, test: "10131 (OWN) vs facility drawdowns, pre-funded trades and unremitted margin", pass_condition: "Explained in full; no borrowed money in 10130" },
   { id: "otc.intercompany", name: "Intercompany", frequency: "daily", run: otc.intercompany, test: "Settyl's 13011/13012 vs Stabyl Payments' 13013/13014 (MEM IC reconciliation), and any intercompany document posted on one side only", pass_condition: "Equal in NGN" },
-  { id: "otc.payout_liability", name: "Payout liability", frequency: "daily", run: otc.payoutLiability, test: "21020 vs Bridge, Augustus, IFX, Mercury and LP pending-payout lists", pass_condition: "Equal in USD", statements: ["PENDING_PAYOUTS"] },
-  { id: "otc.lp", name: "LP", frequency: "daily", run: otc.lp, test: "11510, 11520 and 21510 vs LP confirmations and statements", pass_condition: "Matched by ticket", statements: ["LP_STATEMENT"] },
+  { id: "otc.payout_liability", name: "Payout liability", frequency: "daily", run: otc.payoutLiability, test: "21020 (and 21022 / 21023 for EUR / GBP) vs Bridge, Augustus, IFX, Mercury and LP pending-payout lists", pass_condition: "Equal in USD", statements: ["PENDING_PAYOUTS"] },
+  { id: "otc.lp", name: "LP", frequency: "daily", run: otc.lp, test: "11510 (11511 / 11512 for EUR / GBP), 11520 and 21510 vs LP confirmations and statements", pass_condition: "Matched by ticket", statements: ["LP_STATEMENT"] },
   { id: "otc.desk_wallets", name: "Desk and wallets", frequency: "daily", run: otc.deskAndWallets, test: "10310 vs Stabyl Pro desk ledger; 10321–10323 and 10340 vs on-chain balances, by hot and treasury wallet", pass_condition: "Equal by asset", statements: ["DESK_LEDGER", "WALLET"] },
   { id: "otc.bridge", name: "Bridge", frequency: "daily", run: otc.bridge, test: "10330 vs Bridge statement; fees accrued to 50130 / 20120 vs the order form; 20120 open by month", pass_condition: "Equal; fees on the order form; every closed month invoiced", statements: ["BRIDGE_BALANCE"] },
   { id: "otc.margin_remittance", name: "Margin remittance", frequency: "daily", run: otc.marginRemittance, test: "C4 amount vs C3 margin for the day", pass_condition: "Equal; none of Stabyl's margin left in Settyl's client funds" },
@@ -24,7 +24,7 @@ export const CONTROLS = [
   { id: "otc.bridge_invoice", name: "Bridge invoice", frequency: "monthly", run: bridgeInvoice.control, test: "Bridge's invoice vs its transaction history (counts, volumes, OUSD credit) and the order form (rates, minimum); 20120 accrued vs invoiced", pass_condition: "Nothing overbilled; invoice posted (BI); minimum shortfall accrued" },
   { id: "otc.fixed_cost_allocation", name: "Fixed-cost allocation", frequency: "monthly", run: otc.fixedCostAllocation, test: "Allocation journal and Stabyl, Inc. recharge posted", pass_condition: "Posted before month-end close" },
   { id: "otc.fx_sanity", name: "FX sanity", frequency: "daily", run: otc.fxSanity, test: "79010 with PRODUCT = OTC", pass_condition: "Close to zero; investigate any material balance" },
-  { id: "otc.payout_ageing", name: "Payout ageing", frequency: "daily", run: otc.payoutAgeing, test: "21020 items older than T+2", pass_condition: "Investigate and resolve" },
+  { id: "otc.payout_ageing", name: "Payout ageing", frequency: "daily", run: otc.payoutAgeing, test: "21020 – 21023 items older than T+2", pass_condition: "Investigate and resolve" },
 ];
 
 export const GROUPS = {
@@ -106,8 +106,8 @@ export function signOff(state, id, { actor, note }) {
 // The outside side of each reconciliation, keyed in (or uploaded as CSV items) per source and date.
 export const STATEMENT_TYPES = {
   PLATFORM_UNCONVERTED: { label: "Platform unconverted deposits", currency: "NGN", sources: ["PLATFORM"], control: "otc.client_funds" },
-  PENDING_PAYOUTS: { label: "Pending payouts", currency: "USD", sources: ["BRIDGE", "AUGUSTUS", "IFX", "MERCURY", "LP01…LP99"], items: true, control: "otc.payout_liability" },
-  LP_STATEMENT: { label: "LP confirmation / statement (net owed to Stabyl)", currency: "USD", sources: ["LP01…LP99"], items: true, control: "otc.lp" },
+  PENDING_PAYOUTS: { label: "Pending payouts", currency: "USD", sources: ["BRIDGE", "AUGUSTUS", "IFX", "MERCURY", "LP01…LP99", "LP01:EUR / LP01:GBP (an LP's EUR / GBP list)"], items: true, control: "otc.payout_liability" },
+  LP_STATEMENT: { label: "LP confirmation / statement (net owed to Stabyl)", currency: "USD", sources: ["LP01…LP99", "LP01:EUR / LP01:GBP (what it owes in EUR / GBP)"], items: true, control: "otc.lp" },
   DESK_LEDGER: { label: "Stabyl Pro desk ledger (NGN)", currency: "NGN", sources: ["STABYLPRO"], control: "otc.desk_wallets" },
   WALLET: { label: "On-chain wallet balance", currency: null, sources: ["wallet name or address"], account: true, control: "otc.desk_wallets" },
   BRIDGE_BALANCE: { label: "Bridge statement (USD)", currency: "USD", sources: ["BRIDGE"], control: "otc.bridge" },
@@ -181,8 +181,10 @@ export function statementsNeeded(state, { asOf, inLedger } = {}) {
   const have = (type, source, account) => (state.statements || []).find((s) => s.type === type && s.as_of === date && (!source || s.source === source) && (!account || s.account === account));
   const r = (id) => run.results.find((x) => x.id === id);
   need.push({ type: "PLATFORM_UNCONVERTED", source: "PLATFORM" });
-  for (const x of r("otc.payout_liability")?.rows.slice(1) || []) need.push({ type: "PENDING_PAYOUTS", source: x.label.split(" ")[0] });
-  for (const x of r("otc.lp")?.rows || []) if (x.status !== "info") need.push({ type: "LP_STATEMENT", source: x.label });
+  // The source is the row's rec key after the type: "LP01", or "LP01:EUR" for a EUR list
+  const srcOf = (x, type) => String(x.rec || "").slice(type.length + 1);
+  for (const x of r("otc.payout_liability")?.rows || []) if (x.rec) need.push({ type: "PENDING_PAYOUTS", source: srcOf(x, "PENDING_PAYOUTS") });
+  for (const x of r("otc.lp")?.rows || []) if (x.status !== "info") need.push({ type: "LP_STATEMENT", source: srcOf(x, "LP_STATEMENT") });
   need.push({ type: "DESK_LEDGER", source: "STABYLPRO" });
   for (const w of otc.WALLET_ACCOUNTS) need.push({ type: "WALLET", account: w.account, source: null });
   need.push({ type: "BRIDGE_BALANCE", source: "BRIDGE" }, { type: "FACILITY", source: "KONGAPAY" });

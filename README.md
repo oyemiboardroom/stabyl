@@ -99,6 +99,16 @@ A C1 is entered as on the Blotter: `corridor`, then `destination_amount` in the 
 
 A C1 can carry `quoted_buy_rate`, the desk / LP quote the lock was priced against (the preview shows the expected spread it gives). On a rate-locked trade the C3 can't change the lock's rates: `client_sell_rate` and `quoted_buy_rate` are taken from the C1 when left out, a different value is refused, and a later fill keeps fill 1's quote. The C3's execution rate is `actual_buy_rate`. A trade with no rate lock (a deposit alone), or a lock without a quote, has its C3 send the quote itself. The three were called `client_rate`, `quoted_rate` and `actual_rate`: events sent with the old names are renamed on arrival, and journals stored before read the same.
 
+### NGN-EUR and NGN-GBP
+
+These corridors pay the beneficiary in euros or pounds, through an LP: **route B-direct only**. A C3, B1 or payout on route A, B-via or B-Inc is refused, because those routes hold and pay USD.
+
+- **Accounts in the payout currency.** The C3 credits 21022 Beneficiary Payout Payable – EUR (21023 for GBP) and B1 debits 11511 LP Receivable – EUR (11512 for GBP), in that currency. B2-direct, R1 and R2 clear them. 21020 and 11510 stay USD only.
+- **Naira translated through the day's rate.** The deal rates (`client_sell_rate`, `quoted_buy_rate`, `actual_buy_rate`) are naira per euro or pound. Stabyl Payments' LCY is USD, so a naira line is translated at NGN per USD = deal rate × the day's EUR (or GBP) per USD, and the EUR / GBP line at the day's rate. The C3 memo shows the rate used. Narrations quote the corridor's currency: "Expected spread: NGN 8,500,000 − EUR 5,000 × 1680 @ 1685".
+- **Book-rate relief.** B2-direct clears 21022 / 11511 at the rates they were booked at (C3, B1). The difference from the day's rate goes to 79010, as with naira. An open balance at month end is revalued like any foreign-currency account.
+- **Controls.** Payout liability and payout ageing check 21022 / 21023 as blocks of their own, in their currency. The LP control shows a row per LP and currency ("LP01 (EUR)"). Key in an LP's EUR pending-payout list or statement under source `LP01:EUR` (`LP01:GBP` for pounds). Execution variance and route margin count the volume at its USD value.
+- **BC.** Run `npm run bc:setup` once to create 11511, 11512, 21022 and 21023 in Stabyl Payments before posting a EUR or GBP trade. Trades posted before this change booked EUR / GBP amounts on 21020 / 11510 as if they were USD: reverse them and post again, or correct them with a manual journal.
+
 ### Rate locks settling later than T+2 (FX forwards)
 
 A C1 whose expected settlement date is more than 2 days after the lock is not regular-way: it is treated as an FX forward on the naira principal, measured in USD (Stabyl Payments' LCY) against the closing rate on the lock day.
@@ -218,7 +228,7 @@ The client pays USD in and is paid naira.
 | Step | Event | When | Entry |
 |---|---|---|---|
 | C2R | `otc.client_refund` | `reason`: `CANCELLED` (before execution), `UNFILLED` (the rest of a partial fill), `EXCESS` (deposit above the trade) | Settyl Dr 13012 / Cr 10130 (CLIENT). Stabyl Payments Dr 21010 / Cr 13013, both at the C2 lot's book rate, the difference to 79010 |
-| R1 | `otc.payout_returned` | A USD payout fails or comes back | Dr 10330 (A), 11510 (B-direct), 10350 (B-via) / Cr 21020. B-Inc: Stabyl, Inc. Dr 10510 / Cr 13012; Stabyl Payments Dr 13015 / Cr 21020. Rail fees already paid stay in cost |
+| R1 | `otc.payout_returned` | A USD payout fails or comes back | Dr 10330 (A), 11510 (B-direct; 11511 / 11512 on EUR / GBP), 10350 (B-via) / Cr 21020 (21022 / 21023 on EUR / GBP). B-Inc: Stabyl, Inc. Dr 10510 / Cr 13012; Stabyl Payments Dr 13015 / Cr 21020. Rail fees already paid stay in cost |
 | R2 | `otc.payout_resent` | The returned USD is paid out again: `payee` `BENEFICIARY` (corrected details) or `CLIENT` (USD refund) | Dr 21020 / Cr the same account. Optional `fee_usd` posts as on the first payout (50130, 50120 against 21510, 50110) |
 
 - **C2R links to the trade's C2 deposit(s)**, like a C3. Leave the link out and the trade's deposits are matched by `trade_id`. The amount can't exceed what is still open on 21010 in that lot, so on a partial fill it is the unfilled rest after the C3. A second refund from the same deposits posts as C2RB.

@@ -6568,7 +6568,7 @@
     },
     {
       "name": "16 Other corridors (NGN-GBP, NGN-EUR)",
-      "description": "Naira in, paid out in GBP and EUR through LP01.",
+      "description": "Naira in, paid out in GBP and EUR through LP01 (route B-direct only). What is owed sits on 21023 / 21022 and the LP's debt on 11512 / 11511, in that currency; the naira is translated to USD through the day's GBP / EUR rate.",
       "item": [
         {
           "name": "GBP C1 Rate locked (GBP 5,000)",
@@ -6675,7 +6675,9 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Cr 21023 GBP 5,000 owed\", () => pm.expect(cr('21023')).to.eql(5000));",
+                  "pm.test(\"Nothing on 21020\", () => pm.expect(has('21020')).to.eql(false));"
                 ]
               }
             }
@@ -6721,7 +6723,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 11512 GBP due from LP01\", () => pm.expect(dr('11512')).to.eql(5000));"
                 ]
               }
             }
@@ -6767,7 +6770,9 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 21023 GBP 5,000\", () => pm.expect(dr('21023')).to.eql(5000));",
+                  "pm.test(\"Cr 11512 GBP 5,000\", () => pm.expect(cr('11512')).to.eql(5000));"
                 ]
               }
             }
@@ -6952,7 +6957,9 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Cr 21022 EUR 5,000 owed\", () => pm.expect(cr('21022')).to.eql(5000));",
+                  "pm.test(\"Nothing on 21020\", () => pm.expect(has('21020')).to.eql(false));"
                 ]
               }
             }
@@ -6998,7 +7005,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 11511 EUR due from LP01\", () => pm.expect(dr('11511')).to.eql(5000));"
                 ]
               }
             }
@@ -7044,7 +7052,9 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 21022 EUR 5,000\", () => pm.expect(dr('21022')).to.eql(5000));",
+                  "pm.test(\"Cr 11511 EUR 5,000\", () => pm.expect(cr('11511')).to.eql(5000));"
                 ]
               }
             }

@@ -2,7 +2,7 @@
 // context from lib.context() and returns result(): { id, status, pass, rows, … }.
 // The outside side of a reconciliation comes from statements keyed in for the same date.
 import { accountByNo, DFNS_WALLETS, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
-import { c3Economics, paymentRailOf } from "../rules.js";
+import { c3Economics, LP_RECEIVABLE, PAYOUT_PAYABLE, paymentRailOf } from "../rules.js";
 import { bridgeFeeFor } from "../bridgeFees.js";
 import { BRIDGE_EVENTS, bridgeLedger } from "./bridgeInvoice.js";
 import { addBusinessDays, balance, linesOf, matchItems, missing, monthEnd, monthOf, near, num, openItems, previousMonth, r2, result, row, signed, statementFor } from "./lib.js";
@@ -50,10 +50,13 @@ const payoutSource = (route, rail, variant) => (route === "A" ? (variant === "BA
 // 21020 open by trade: C3 credits it, payouts (A4–A5, B2, R2) debit it, R1 credits it again
 // A route A trade re-routed to a Route B LP after an arbitrage sale (C3R): its LP pays the USD out
 const reroutesOf = (cx) => new Map(cx.posted.filter((j) => j.event_type === "otc.conversion_rerouted").map((j) => [j.payload?.trade_id || j.id, j]));
-function openPayouts(cx) {
+// EUR / GBP corridors owe on 21022 / 21023 in that currency: each payable is its own set of items
+const PAYABLES = Object.entries(PAYOUT_PAYABLE).map(([currency, account]) => ({ currency, account }));
+function openPayouts(cx, account = "21020") {
   const trades = tradesOf(cx);
   const reroutes = reroutesOf(cx);
-  return openItems(linesOf(cx, SP, (l) => l.account_no === "21020"), {
+  const currency = PAYABLES.find((p) => p.account === account)?.currency || "USD";
+  return openItems(linesOf(cx, SP, (l) => l.account_no === account), {
     opens: "credit",
     keyOf: (l) => l.payload?.trade_id || l.journal_id,
     extra: (l) => {
@@ -62,8 +65,10 @@ function openPayouts(cx) {
       const t = rr ? { ...c3, route: rr.route, rail: rr.lp_code, variant: null } : c3;
       return { customer: l.dims?.CUSTOMER || t.client_id || null, client_name: t.client_name || null, route: t.route || l.dims?.ROUTE || null, rail: t.rail || l.dims?.RAIL || null, variant: t.route === "A" ? t.variant || "BRIDGE" : null };
     },
-  }).map((i) => ({ ...i, source: payoutSource(i.route, i.rail, i.variant ? String(i.variant).toUpperCase() : null) }));
+  }).map((i) => ({ ...i, account, currency, source: payoutSource(i.route, i.rail, i.variant ? String(i.variant).toUpperCase() : null) }));
 }
+// The payables in use: 21020 always, 21022 / 21023 once a EUR / GBP trade has posted
+const payablesInUse = (cx) => PAYABLES.filter((p) => p.currency === "USD" || linesOf(cx, SP, (l) => l.account_no === p.account).length);
 
 // ── 1. Client funds ──────────────────────────────────────────────────────────────────────────
 // Settyl's client naira in each place it is held (HOLDER = CLIENT): the settlement account 10130,
@@ -186,42 +191,59 @@ export function intercompany(cx, def, { partialAlertMinutes = 15, now = Date.now
 }
 
 // ── 4. Payout liability ──────────────────────────────────────────────────────────────────────
+// One block per payable: 21020 (USD), and 21022 / 21023 for EUR / GBP trades. A EUR or GBP
+// pending-payout list is keyed in under source "<LP>:EUR" / "<LP>:GBP".
 export function payoutLiability(cx, def) {
   const tol = cx.settings.usd_tolerance;
-  const open = openPayouts(cx);
-  const total = -balance(cx, SP, "21020");
-  const sources = [...new Set([...open.map((i) => i.source), ...cx.statements.filter((s) => s.type === "PENDING_PAYOUTS" && s.as_of === cx.asOf).map((s) => s.source)])].sort();
-  const rows = sources.map((source) => {
-    const mine = open.filter((i) => i.source === source);
-    const ledger = r2(mine.reduce((s, i) => s + i.open, 0));
-    const found = statementFor(cx, "PENDING_PAYOUTS", source);
-    const tickets = found.statement?.items?.length || (found.statement && mine.length) ? matchItems(mine.map((i) => ({ ref: i.key, amount: i.open })), found.statement.items || [], tol) : null;
-    return recRow(cx, { rec: `PENDING_PAYOUTS:${source}`, label: `${source} pending payouts`, currency: "USD", ledger, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: `${source} pending-payout`, tol, external_label: source, ok: "Equal, ticket by ticket", diff: "a payout paid by the rail but not posted, or posted but not on its list", tickets, items: mine });
-  });
-  const sumOpen = r2(open.reduce((s, i) => s + i.open, 0));
-  rows.unshift(row({ label: "21020 total vs open items", currency: "USD", ledger: total, external: sumOpen, external_label: "Open items", pass: near(total, sumOpen, tol), explain: "21020 equals the sum of its open payouts" }));
-  return result(def, cx, rows, { figures: { balance_21020: total } });
+  const rows = [];
+  const figures = {};
+  for (const { account, currency } of payablesInUse(cx)) {
+    const open = openPayouts(cx, account);
+    const total = -balance(cx, SP, account);
+    const src = (source) => (currency === "USD" ? source : `${source}:${currency}`);
+    const listed = cx.statements.filter((s) => s.type === "PENDING_PAYOUTS" && s.as_of === cx.asOf).map((s) => String(s.source));
+    const sources = [...new Set([...open.map((i) => src(i.source)), ...listed.filter((s) => (currency === "USD" ? !s.includes(":") : s.endsWith(`:${currency}`)))])].sort();
+    const block = sources.map((key) => {
+      const mine = open.filter((i) => src(i.source) === key);
+      const ledger = r2(mine.reduce((s, i) => s + i.open, 0));
+      const found = statementFor(cx, "PENDING_PAYOUTS", key);
+      const tickets = found.statement?.items?.length || (found.statement && mine.length) ? matchItems(mine.map((i) => ({ ref: i.key, amount: i.open })), found.statement.items || [], tol) : null;
+      const name = currency === "USD" ? key : key.replace(`:${currency}`, ` (${currency})`);
+      return recRow(cx, { rec: `PENDING_PAYOUTS:${key}`, label: `${name} pending payouts`, currency, ledger, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: `${name} pending-payout`, tol, external_label: name, ok: "Equal, ticket by ticket", diff: "a payout paid by the rail but not posted, or posted but not on its list", tickets, items: mine });
+    });
+    const sumOpen = r2(open.reduce((s, i) => s + i.open, 0));
+    rows.push(row({ label: `${account} total vs open items`, currency, ledger: total, external: sumOpen, external_label: "Open items", pass: near(total, sumOpen, tol), explain: `${account} equals the sum of its open payouts` }), ...block);
+    figures[`balance_${account}`] = total;
+  }
+  return result(def, cx, rows, { figures });
 }
 
 // ── 5. LP ────────────────────────────────────────────────────────────────────────────────────
 // 11510 LP Receivable, 11520 (when set up) and 21510 LP Payable, by LP (RAIL), against each LP's
 // confirmation or statement. A positive balance is what the LP owes Stabyl Payments.
-export const LP_ACCOUNTS = ["11510", "11520", "21510"];
+// 11511 / 11512: what an LP owes in EUR / GBP on those corridors, reconciled as its own row per
+// currency against a statement keyed in under source "<LP>:EUR" / "<LP>:GBP".
+export const LP_ACCOUNTS = ["11510", "11511", "11512", "11520", "21510"];
+const lpCurrency = (acct) => Object.entries(LP_RECEIVABLE).find(([, a]) => a === acct)?.[0] || "USD";
 export function lp(cx, def) {
   const tol = cx.settings.usd_tolerance;
   const accts = LP_ACCOUNTS.filter((a) => accountByNo(a));
   const ls = linesOf(cx, SP, (l) => accts.includes(l.account_no));
-  const lps = [...new Set([...ls.map((l) => l.dims?.RAIL || "—"), ...cx.statements.filter((s) => s.type === "LP_STATEMENT" && s.as_of === cx.asOf).map((s) => s.source)])].sort();
+  const keyOf = (l) => `${l.dims?.RAIL || "—"}${lpCurrency(l.account_no) === "USD" ? "" : `:${lpCurrency(l.account_no)}`}`;
+  const lps = [...new Set([...ls.map(keyOf), ...cx.statements.filter((s) => s.type === "LP_STATEMENT" && s.as_of === cx.asOf).map((s) => s.source)])].sort();
   const rows = lps.map((code) => {
-    const mine = ls.filter((l) => (l.dims?.RAIL || "—") === code);
+    const currency = code.includes(":") ? code.split(":")[1] : "USD";
+    const label = currency === "USD" ? code : code.replace(`:${currency}`, ` (${currency})`);
+    const receivable = LP_RECEIVABLE[currency] || "11510";
+    const mine = ls.filter((l) => keyOf(l) === code);
     const ledger = r2(mine.reduce((s, l) => s + signed(l), 0));
-    const byAccount = Object.fromEntries(accts.map((a) => [a, r2(mine.filter((l) => l.account_no === a).reduce((s, l) => s + signed(l), 0))]));
-    const tickets = openItems(mine.filter((l) => l.account_no === "11510"), { opens: "debit" }).map((i) => ({ ref: i.key, amount: i.open }));
+    const byAccount = Object.fromEntries(accts.filter((a) => (currency === "USD" ? lpCurrency(a) === "USD" : a === receivable)).map((a) => [a, r2(mine.filter((l) => l.account_no === a).reduce((s, l) => s + signed(l), 0))]));
+    const tickets = openItems(mine.filter((l) => l.account_no === receivable), { opens: "debit" }).map((i) => ({ ref: i.key, amount: i.open }));
     const found = statementFor(cx, "LP_STATEMENT", code);
     if (!found.statement && Math.abs(ledger) < tol && !tickets.length && !(cx.state.reconItems || []).some((i) => i.rec === `LP_STATEMENT:${code}` && !i.cleared_on))
-      return row({ label: `${code}`, currency: "USD", ledger, external: null, by_account: byAccount, items: tickets, status: "info", explain: "Nothing open with this LP" });
+      return row({ label, currency, ledger, external: null, by_account: byAccount, items: tickets, status: "info", explain: "Nothing open with this LP" });
     const match = found.statement && (found.statement.items?.length || tickets.length) ? matchItems(tickets, found.statement.items || [], tol) : null;
-    return recRow(cx, { rec: `LP_STATEMENT:${code}`, label: `${code}`, currency: "USD", ledger, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: `${code} confirmation`, tol, external_label: `${code} statement`, ok: "Matched by ticket", diff: "a funding (B1), confirmation (B2) or fee not posted, or not on the LP's statement", tickets: match, by_account: byAccount, items: tickets });
+    return recRow(cx, { rec: `LP_STATEMENT:${code}`, label, currency, ledger, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: `${label} confirmation`, tol, external_label: `${label} statement`, ok: "Matched by ticket", diff: "a funding (B1), confirmation (B2) or fee not posted, or not on the LP's statement", tickets: match, by_account: byAccount, items: tickets });
   });
   return result(def, cx, rows, { accounts: accts, note: accountByNo("11520") ? null : "11520 is not in the chart of accounts yet: only 11510 and 21510 are reconciled" });
 }
@@ -386,9 +408,11 @@ export function facility(cx, def) {
 }
 
 // ── 10. Execution variance ───────────────────────────────────────────────────────────────────
-// USD volume per trade from C3's 21020 credit; variance is Stabyl Payments' LCY (USD) on 40190
+// USD volume per trade from C3's payable credit (21020; 21022 / 21023 at their USD value, l.credit);
+// variance is Stabyl Payments' LCY (USD) on 40190
+const PAYABLE_ACCOUNTS = Object.values(PAYOUT_PAYABLE);
 function c3Volume(cx, pred = () => true) {
-  return linesOf(cx, SP, (l) => l.account_no === "21020" && pred(l)).filter((l) => l.event_type === C3 && signed(l) < 0);
+  return linesOf(cx, SP, (l) => PAYABLE_ACCOUNTS.includes(l.account_no) && pred(l)).filter((l) => l.event_type === C3 && signed(l) < 0);
 }
 export function executionVariance(cx, def) {
   const alertBps = cx.settings.execution_variance_alert_bps;
@@ -400,7 +424,7 @@ export function executionVariance(cx, def) {
     x.variance_usd += l.debit - l.credit; // unfavourable is a debit
     x.trades.add(l.payload?.trade_id || l.journal_id);
   }
-  for (const l of c3Volume(cx, isOtc)) g(key(l)).volume_usd += l.amount_fcy;
+  for (const l of c3Volume(cx, isOtc)) g(key(l)).volume_usd += l.credit;
   const rows = [...groups]
     .map(([k, x]) => {
       const [date, route, rail] = k.split("|");
@@ -434,7 +458,7 @@ export function routeMargin(cx, def) {
       x.by_rail[rail] = r2((x.by_rail[rail] || 0) + lcy);
     }
   }
-  for (const l of c3Volume(cx, inPeriod)) r(l.dims?.ROUTE || "—").volume += l.amount_fcy;
+  for (const l of c3Volume(cx, inPeriod)) r(l.dims?.ROUTE || "—").volume += l.credit;
   const targets = cx.settings.route_margin_target_bps || {};
   const rows = [...routes]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -509,14 +533,16 @@ export function fxSanity(cx, def) {
 // ── 14. Payout ageing ────────────────────────────────────────────────────────────────────────
 export function payoutAgeing(cx, def) {
   const days = cx.settings.payout_ageing_business_days;
-  const all = openPayouts(cx).map((i) => ({ ...i, due_by: addBusinessDays(i.value_date, days) }));
-  const items = all.filter((i) => i.open > 0);
-  const overpaid = all.filter((i) => i.open < 0);
-  const late = items.filter((i) => cx.asOf > i.due_by);
-  const rows = [
-    row({ label: `21020 items older than T+${days}`, currency: "USD", ledger: r2(late.reduce((s, i) => s + i.open, 0)), pass: !late.length, explain: late.length ? `${late.length} payout(s) late: chase the rail, or post the payout or return (R1)` : items.length ? `${items.length} payout(s) open, all within T+${days}` : "Nothing open", items: late.length ? late : items }),
-  ];
-  if (overpaid.length)
-    rows.push(row({ label: "21020 paid out with no open liability", currency: "USD", ledger: r2(overpaid.reduce((s, i) => s + i.open, 0)), pass: false, explain: `${overpaid.length} payout(s) posted before, or above, the C3 that owes them: post the C3 or check the trade ID`, items: overpaid }));
+  const rows = [];
+  for (const { account, currency } of payablesInUse(cx)) {
+    const all = openPayouts(cx, account).map((i) => ({ ...i, due_by: addBusinessDays(i.value_date, days) }));
+    const items = all.filter((i) => i.open > 0);
+    const overpaid = all.filter((i) => i.open < 0);
+    const late = items.filter((i) => cx.asOf > i.due_by);
+    if (currency !== "USD" && !all.length) continue;
+    rows.push(row({ label: `${account} items older than T+${days}`, currency, ledger: r2(late.reduce((s, i) => s + i.open, 0)), pass: !late.length, explain: late.length ? `${late.length} payout(s) late: chase the rail, or post the payout or return (R1)` : items.length ? `${items.length} payout(s) open, all within T+${days}` : "Nothing open", items: late.length ? late : items }));
+    if (overpaid.length)
+      rows.push(row({ label: `${account} paid out with no open liability`, currency, ledger: r2(overpaid.reduce((s, i) => s + i.open, 0)), pass: false, explain: `${overpaid.length} payout(s) posted before, or above, the C3 that owes them: post the C3 or check the trade ID`, items: overpaid }));
+  }
   return result(def, cx, rows);
 }

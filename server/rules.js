@@ -103,21 +103,22 @@ const fmtAmt = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits:
 const fmtRate = (n) => String(Math.round(Number(n) * 10000) / 10000);
 // The rate a relief or receivable line was carried at: currency ÷ its LCY (2 decimals: LCY is in cents)
 const rateOf = (amount, lcy) => (lcy ? String(Math.round((amount / lcy) * 100) / 100) : "?");
-const relieve = (ctx, account, side, amountNgn, rate, dims = {}, description = "", { fxDims = {}, ...opts } = {}) => {
+// opts.currency: the line's currency (NGN unless given; EUR / GBP for a corridor's payout lines)
+const relieve = (ctx, account, side, amountNgn, rate, dims = {}, description = "", { fxDims = {}, currency = "NGN", ...opts } = {}) => {
   const amt = r2(amountNgn);
-  const valueRate = rate || ctx.rate("NGN");
+  const valueRate = rate || ctx.rate(currency) / ctx.rate("USD");
   const valueLcy = r2(amt / valueRate);
-  const valueOpts = rate ? { fx: { NGN: rate } } : {};
-  const bal = ctx.book(SP, account, "NGN");
+  const valueOpts = rate ? { fx: { [currency]: rate } } : {};
+  const bal = ctx.book(SP, account, currency);
   const opposing = bal && ((side === "D" && bal.fcy < -0.005) || (side === "C" && bal.fcy > 0.005)) && bal.lcy / bal.fcy > 0;
-  if (!opposing) return [L(account, side, "NGN", amt, dims, description, { ...opts, ...valueOpts })];
+  if (!opposing) return [L(account, side, currency, amt, dims, description, { ...opts, ...valueOpts })];
   const open = Math.abs(bal.fcy);
   const openLcy = Math.abs(bal.lcy);
   const bookLcy = amt >= open - 0.005 ? r2(openLcy + Math.max(0, amt - open) / valueRate) : r2((amt * openLcy) / open);
-  const lines = [L(account, side, "NGN", amt, dims, description, { ...opts, lcy: bookLcy, rate_source: "book rate" })];
+  const lines = [L(account, side, currency, amt, dims, description, { ...opts, lcy: bookLcy, rate_source: "book rate" })];
   const diff = r2(valueLcy - bookLcy);
   // NGN amount at today's (deal or daily) rate vs the rate it was booked at
-  if (diff) lines.push(L("79010", diff > 0 ? side : side === "D" ? "C" : "D", "USD", Math.abs(diff), fxDims, `Realised FX on ${account}: NGN ${fmtAmt(amt)} @ ${fmtRate(valueRate)} (${rate ? "deal" : "daily"}) vs @ ${rateOf(amt, bookLcy)} (book)`));
+  if (diff) lines.push(L("79010", diff > 0 ? side : side === "D" ? "C" : "D", "USD", Math.abs(diff), fxDims, `Realised FX on ${account}: ${currency} ${fmtAmt(amt)} @ ${fmtRate(valueRate)} (${rate ? "deal" : "daily"}) vs @ ${rateOf(amt, bookLcy)} (book)`));
   return lines;
 };
 
@@ -212,12 +213,51 @@ export const destCurrency = (corridor) => {
   const to = String(corridor || "NGN-USD").split("-")[1];
   return to && to !== "NGN" ? to : null;
 };
+// The currency the beneficiary is paid in (NGN-EUR → EUR; USD when not given)
+const payCcy = (p) => destCurrency(p?.corridor) || "USD";
+// Where a corridor's payout is owed (C3 → B2) and what the LP owes for it (B1 → B2), by that currency
+export const PAYOUT_PAYABLE = { USD: "21020", EUR: "21022", GBP: "21023" };
+export const LP_RECEIVABLE = { USD: "11510", EUR: "11511", GBP: "11512" };
+const payAcct = (p) => {
+  const a = PAYOUT_PAYABLE[payCcy(p)];
+  if (!a) throw new Error(`${p.corridor}: no payout payable account for ${payCcy(p)}`);
+  return a;
+};
+const lpAcct = (p) => {
+  const a = LP_RECEIVABLE[payCcy(p)];
+  if (!a) throw new Error(`${p.corridor}: no LP receivable account for ${payCcy(p)}`);
+  return a;
+};
+// A EUR or GBP corridor is paid out by an LP in that currency: route B-direct only (route A pays
+// USD from stablecoins; IFX and Mercury hold USD)
+const checkPayRoute = (p) => {
+  const ccy = payCcy(p);
+  if (ccy !== "USD" && p.route && p.route !== "B-DIRECT") throw new Error(`${p.corridor} pays out ${ccy} through an LP: route must be B-DIRECT, not ${p.route}`);
+};
+// A deal rate is naira per unit of the payout currency (1685 NGN per EUR). Stabyl Payments' LCY is
+// USD, so for EUR / GBP the naira is translated through that day's rate for the currency:
+// NGN per USD = NGN per EUR × EUR per USD. USD corridors keep the rate as it is.
+const lcyRate = (p, ctx, rate) => {
+  const ccy = payCcy(p);
+  if (ccy === "USD" || !(num(rate) > 0)) return rate;
+  return num(rate) * (ctx.rate(ccy) / ctx.rate("USD"));
+};
+// A line in the payout currency: USD as it is; EUR / GBP through relieve(), so a line that clears
+// the balance (B2) takes the rate it was booked at (C3, B1) and the difference goes to 79010
+const payLine = (p, ctx, account, side, amount, dims, description, opts = {}) => {
+  const ccy = payCcy(p);
+  if (ccy === "USD") return [L(account, side, "USD", amount, dims, description, opts)];
+  if (!ctx) throw new Error(`${p.corridor}: a ${ccy} line needs the day's rates`);
+  return relieve(ctx, account, side, amount, null, dims, description, { ...opts, currency: ccy });
+};
 // The payout's 21020 debit, by client like the C3's credit: payout_split (set by the server from
 // the trade's C3) is [{ client_id, trade_id, usd }]; without it, one line
-const payoutDebit = (p, usd, description) =>
-  Array.isArray(p.payout_split) && p.payout_split.length
-    ? p.payout_split.map((s) => L("21020", "D", "USD", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, p.payout_split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
-    : [L("21020", "D", "USD", usd, {}, description)];
+// EUR / GBP corridors post to 21022 / 21023 in that currency (ctx needed for the rate).
+const payoutDebit = (p, usd, description, ctx = null) =>
+  checkPayRoute(p) ??
+  (Array.isArray(p.payout_split) && p.payout_split.length
+    ? p.payout_split.flatMap((s) => payLine(p, ctx, payAcct(p), "D", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, p.payout_split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
+    : payLine(p, ctx, payAcct(p), "D", usd, {}, description));
 
 // Where Settyl received a client's naira (C2, P3): received_into, KONGAPAY (10130) when left out
 export const RECEIVED_INTO = Object.keys(OTC_RECEIVING);
@@ -258,12 +298,13 @@ export function checkVariant(p) {
 const payoutLeg = (p, usd, dir, description, feeUsd = 0, ctx = null) => {
   const back = dir === "returned";
   if (!(usd > 0)) throw new Error("usd_amount must be positive");
+  checkPayRoute(p);
   const split = Array.isArray(p.payout_split) && p.payout_split.length ? p.payout_split : null;
   const payable = back
     ? split
-      ? split.map((s) => L("21020", "C", "USD", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
-      : [L("21020", "C", "USD", usd, p.client_id ? { CUSTOMER: p.client_id } : {}, description)]
-    : payoutDebit(p, usd, description);
+      ? split.flatMap((s) => payLine(p, ctx, payAcct(p), "C", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
+      : payLine(p, ctx, payAcct(p), "C", usd, p.client_id ? { CUSTOMER: p.client_id } : {}, description)
+    : payoutDebit(p, usd, description, ctx);
   if (p.route === "B-INC") {
     // A re-send (R2) pays Mercury's fee again: fee_usd, else mercury_fee_usd, else the console's
     const m = back ? mercuryRecharge(0) : mercuryRecharge(mercuryFeeOf(p, ctx, p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "" ? p.fee_usd : undefined));
@@ -290,7 +331,10 @@ const payoutLeg = (p, usd, dir, description, feeUsd = 0, ctx = null) => {
   const rail = fixedRail || p.lp_code;
   if (!rail) throw new Error(`${v === "LP" ? "Route A (LP)" : "Route B-direct"} needs lp_code (the LP that made the payout)`);
   const holder = account === "11510" ? {} : { HOLDER: "OWN" };
-  const lines = [...payable, L(account, back ? "D" : "C", "USD", usd, holder, back ? (account === "11510" ? `${rail} owes the returned payout again` : "Returned payout") : description)];
+  const legLines = account === "11510"
+    ? payLine(p, ctx, lpAcct(p), back ? "D" : "C", usd, holder, back ? `${rail} owes the returned payout again` : description)
+    : [L(account, back ? "D" : "C", "USD", usd, holder, back ? "Returned payout" : description)];
+  const lines = [...payable, ...legLines];
   // Bridge bills a return ($50) and a re-sent payout's rail fee monthly: accrued to 20120, like A4–A5.
   // A re-send pays USD already at Bridge, so it has no orchestration. fee_usd overrides it.
   if (rail === "BRIDGE" && ctx) {
@@ -316,11 +360,16 @@ const usdDueOf = (p) => {
     throw new Error(`usd_due ${num(p.usd_due).toFixed(2)} doesn't match amount_ngn ÷ rate = ${derived.toFixed(2)}; leave usd_due out to derive it`);
   return derived;
 };
-const lpFundedSP = (ctx, p) => [
-  L("11510", "D", "USD", usdDueOf(p), {}, `USD due from ${p.lp_code}`),
-  ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", num(p.amount_ngn), num(p.rate), {}, "IC – Settyl", { ic_partner: "SETTYL" }),
-];
-const usdDueMemo = (p) => ["USD due from LP (amount_ngn ÷ rate)", usdDueOf(p), "USD"];
+// EUR / GBP: the LP owes that currency (11511 / 11512) at the day's rate; the naira is translated
+// to USD through it (lcyRate), so the lines balance
+const lpFundedSP = (ctx, p) => {
+  checkPayRoute(p);
+  return [
+    ...payLine(p, ctx, lpAcct(p), "D", usdDueOf(p), {}, `${payCcy(p)} due from ${p.lp_code}`),
+    ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", num(p.amount_ngn), lcyRate(p, ctx, num(p.rate)), {}, "IC – Settyl", { ic_partner: "SETTYL" }),
+  ];
+};
+const usdDueMemo = (p) => [`${payCcy(p)} due from LP (amount_ngn ÷ rate)`, usdDueOf(p), payCcy(p)];
 // KongaPay's payout fee when Settyl pays out naira for a trade: to the desk or an LP (A1, B1, P2)
 // or back to the client (C2R). Settyl pays it from its own money (10131) on Stabyl Payments' behalf
 // and recharges it in the same journal, plus the console's markup (kongapayFeeMarkupPct, to 40510):
@@ -745,26 +794,30 @@ export const RULES = [
       // Batch mode: the platform sends Σ USD owed (each client rounded down individually, guide §9)
       const { principal, fee, usdOwed, ngnPaid, spread, variance, margin } = c3Economics(p);
       const variant = checkVariant(p);
-      const fx = { NGN: num(actualBuy(p)) };
+      checkPayRoute(p);
+      // Naira per USD (LCY): the deal rate as it is, or through the day's EUR / GBP rate
+      const dealLcy = lcyRate(p, ctx, num(actualBuy(p)));
+      const fx = { NGN: dealLcy };
       const prefunded = p.prefunded === true || p.prefunded === "true";
       // Revenue and USD owed for one trade (or the whole C3), with its dimensions and narration suffix
       // Each revenue line shows its formula (NGN figures are converted at the deal rate, @ actual)
       const ar = fmtRate(actualBuy(p)), qr = fmtRate(quotedBuy(p));
+      const ccy = payCcy(p);
       const revenue = (e, dims = {}, tag = "") => [
         e.variance >= 0
-          ? L("40190", "D", "NGN", e.variance, dims, `Execution variance${tag}: USD ${fmtAmt(e.usdOwed)} × (${ar} − ${qr}) @ ${ar}`, { fx })
-          : L("40190", "C", "NGN", -e.variance, dims, `Execution variance (favourable)${tag}: USD ${fmtAmt(e.usdOwed)} × (${qr} − ${ar}) @ ${ar}`, { fx }),
-        L("21020", "C", "USD", e.usdOwed, dims, `USD owed to beneficiary${tag}`),
+          ? L("40190", "D", "NGN", e.variance, dims, `Execution variance${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × (${ar} − ${qr}) @ ${ar}`, { fx })
+          : L("40190", "C", "NGN", -e.variance, dims, `Execution variance (favourable)${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × (${qr} − ${ar}) @ ${ar}`, { fx }),
+        ...payLine(p, ctx, payAcct(p), "C", e.usdOwed, dims, `${ccy} owed to beneficiary${tag}`),
         L("40120", "C", "NGN", e.fee, dims, `Customer fee${tag}: NGN ${fmtAmt(e.fee)} @ ${ar}`, { fx }),
         // Quoted rate above the client rate: the trade is priced at a loss, so the spread is a debit
         e.spread >= 0
-          ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}: NGN ${fmtAmt(e.principal)} − USD ${fmtAmt(e.usdOwed)} × ${qr} @ ${ar}`, { fx })
-          : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative)${tag}: USD ${fmtAmt(e.usdOwed)} × ${qr} − NGN ${fmtAmt(e.principal)} @ ${ar}`, { fx }),
+          ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}: NGN ${fmtAmt(e.principal)} − ${ccy} ${fmtAmt(e.usdOwed)} × ${qr} @ ${ar}`, { fx })
+          : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative)${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × ${qr} − NGN ${fmtAmt(e.principal)} @ ${ar}`, { fx }),
       ];
       const clientFunds = (amount, c, dims = {}, tag = "") =>
         prefunded
           ? [L("11010", "D", "NGN", amount, dims, `Pre-funded: client receivable${tag}`, { fx })]
-          : relieve(c, "21010", "D", amount, num(actualBuy(p)), dims, `Customer funds converted${tag}`);
+          : relieve(c, "21010", "D", amount, dealLcy, dims, `Customer funds converted${tag}`);
       // A batch C3 (legs set by the server): one set of lines per client trade, with its CUSTOMER
       // and trade ID, so client money and revenue reconcile per client. Legs without a rate lock
       // split only the client funds; their revenue stays at batch level.
@@ -808,13 +861,14 @@ export const RULES = [
             ...(variant ? [[`Route A settles via ${VARIANT_LABEL[variant]} (variant ${variant})`, variant, ""]] : []),
             ...(fill ? [[`Partial fill completed later: fill ${fill.n} of trade ${fill.of}`, `fill ${fill.n}`, ""]] : []),
             ...(prefunded ? [["Pre-funded (P2): 11010 instead of 21010", principal + fee, "NGN"]] : []),
-            ["USD owed to beneficiary", usdOwed, "USD"],
+            [`${payCcy(p)} owed to beneficiary`, usdOwed, payCcy(p)],
             ["NGN paid to LP/Maker", ngnPaid, "NGN"],
             ["Expected spread (40110)", spread, "NGN"],
             ["Customer fee (40120)", fee, "NGN"],
             ["Execution variance (40190)", -variance, "NGN"],
             ["Margin before rail costs", margin, "NGN"],
-            ["Margin before rail costs (USD)", r2(r2(spread / num(actualBuy(p))) + r2(fee / num(actualBuy(p))) - r2(variance / num(actualBuy(p)))), "USD"],
+            ...(ccy !== "USD" ? [[`${ccy} translated to USD at the day's rate: NGN per USD = ${ar} × ${fmtRate(ctx.rate(ccy) / ctx.rate("USD"))}`, r2(dealLcy), ""]] : []),
+            ["Margin before rail costs (USD)", r2(r2(spread / dealLcy) + r2(fee / dealLcy) - r2(variance / dealLcy)), "USD"],
             ...forwards.flatMap((f) => [
               [`Not regular-way: ${f.trade_id} locked ${f.locked_on}, settling ${f.expected_settlement_date} (T+${f.days})`, "FX forward", ""],
               [`FX forward ${num(f.usd) < 0 ? "loss" : "gain"} since the lock (79050, out of 40110): NGN rate ${f.lock_rate} → ${f.rate}`, r2(num(f.usd)), "USD"],
@@ -1296,10 +1350,11 @@ export const RULES = [
     entities: ["STABYL-PAY"],
     required: ["usd_amount", "lp_code"],
     sample: { trade_id: "TRD-20261207-0042", usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" },
-    build(p) {
+    build(p, ctx) {
+      checkPayRoute(p);
       const lines = [
-        ...payoutDebit(p, num(p.usd_amount), "Payout confirmed by LP"),
-        L("11510", "C", "USD", num(p.usd_amount), {}, "LP receivable cleared"),
+        ...payoutDebit(p, num(p.usd_amount), "Payout confirmed by LP", ctx),
+        ...payLine(p, ctx, lpAcct(p), "C", num(p.usd_amount), {}, "LP receivable cleared"),
       ];
       if (num(p.lp_fee_usd) > 0) {
         lines.push(L("50120", "D", "USD", num(p.lp_fee_usd), {}, "LP payout fee"));
@@ -1308,7 +1363,7 @@ export const RULES = [
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: p.lp_code },
         documents: [{ company: "STABYL-PAY", lines }],
-        headline: { amount: num(p.usd_amount), currency: "USD", counterparty: p.lp_code },
+        headline: { amount: num(p.usd_amount), currency: payCcy(p), counterparty: p.lp_code },
       };
     },
   },
