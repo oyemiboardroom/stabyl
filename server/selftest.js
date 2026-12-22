@@ -9,7 +9,7 @@ import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
 import { reconcileFxAccounts } from "./service.js";
-import { withdrawalChecks } from "./balanceChecks.js";
+import { bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
 import { datesToFetch } from "./rateHistory.js";
@@ -340,6 +340,35 @@ check("IC settlement clears the Due To / Due From pair in both companies, either
   assert.match(errs([["ic.settlement", { partner: "LIGHTHOUSE", payer: SP, amount_ngn: 1 }]]), /partner must be/);
 });
 
+check("IC settlement with balance RECHARGE pays the KongaPay and Mercury fee recharges; trade balances are left alone", () => {
+  const SP = "STABYL-PAY";
+  // KongaPay's fee recharged by Settyl on A1 (NGN 10,000 at 1435), paid later at 1368: 13014 clears at book, the rest is 79010
+  const a1 = ["otc.desk_funded", { amount_ngn: 1435000, rate: 1435, corridor: "NGN-USD", route: "A", kongapay_fee_ngn: 10000, kongapay_fee_markup_pct: 0 }, 1435];
+  const kp = chain([a1, ["ic.settlement", { partner: "SETTYL", payer: SP, balance: "RECHARGE", amount_ngn: 10000 }, 1368]]);
+  assert.deepEqual(netOf(kp, "SETTYL", "13011"), [0, 0]);
+  assert.deepEqual(netOf(kp, SP, "13014"), [0, 0], "13014 clears in NGN and USD");
+  assert.deepEqual(netOf(kp, "SETTYL", "13012"), netOf(kp.slice(0, 1), "SETTYL", "13012"), "the trade's 13012 is untouched");
+  const s = kp[1].documents.find((d) => d.company === SP);
+  assert.equal(line(s, "13014").rate_source, "book rate");
+  assert.ok(line(s, "79010"), "realised FX on the naira recharge");
+  // Mercury's fee recharged by Stabyl, Inc. on B2-Inc, settled in USD
+  const inc = chain([
+    ["otc.mercury_received", { usd_amount: 1000, lp_code: "LP03", route: "B-INC", corridor: "NGN-USD" }],
+    ["otc.mercury_payout", { usd_amount: 1000, mercury_fee_usd: 5, corridor: "NGN-USD" }],
+    ["ic.settlement", { partner: "STABYL-INC", payer: SP, balance: "RECHARGE", amount_usd: 5 }],
+  ]);
+  assert.deepEqual(netOf(inc, "STABYL-INC", "13011"), [0, 0]);
+  assert.deepEqual(netOf(inc, SP, "13016"), [0, 0]);
+  assert.deepEqual(netOf(inc, "STABYL-INC", "10510"), [0, 0], "the fee comes back into Mercury");
+  assert.deepEqual(netOf(inc, SP, "10220"), [-5, -5]);
+  // Guards: nothing owed, over-settling, the partner as payer, an unknown balance
+  const errs = (steps) => chain(steps).at(-1).errors.join(" ");
+  assert.match(errs([["ic.settlement", { partner: "STABYL-INC", payer: SP, balance: "RECHARGE", amount_usd: 1 }]]), /owes no recharge/);
+  assert.match(errs([a1, ["ic.settlement", { partner: "SETTYL", payer: SP, balance: "RECHARGE", amount_ngn: 10001 }]]), /exceeds the open recharge/);
+  assert.match(errs([a1, ["ic.settlement", { partner: "SETTYL", payer: "SETTYL", balance: "RECHARGE", amount_ngn: 10000 }]]), /payer must be STABYL-PAY/);
+  assert.match(errs([["ic.settlement", { partner: "SETTYL", payer: SP, balance: "FEES", amount_ngn: 1 }]]), /TRADE or RECHARGE/);
+});
+
 check("C5 and P7 split by route and corridor; allocations must add up", () => {
   const c5 = build("otc.settlement_service_fee", RULES.find((r) => r.code === "otc.settlement_service_fee").sample);
   const sp = c5.documents.find((d) => d.company === "STABYL-PAY");
@@ -364,6 +393,29 @@ check("B2-via and B2-Inc clear 11510, 10350, 10510 and the Stabyl Payments ⇄ S
   assert.deepEqual(netOf(inc, "STABYL-INC", "13012"), [0, 0]);
   assert.deepEqual(netOf(inc, "STABYL-INC", "10510"), [0, 0]);
   assert.equal(inc[1].documents.find((d) => d.company === "STABYL-INC").lines[1].ic_partner, "STABYL-PAY");
+});
+
+check("B2-Inc payout and an R2 re-send on B-Inc recharge Mercury's fee to Stabyl Payments at cost", () => {
+  const pay = build("otc.mercury_payout", { usd_amount: 1000, mercury_fee_usd: 5, corridor: "NGN-USD" });
+  const inc = pay.documents.find((d) => d.company === "STABYL-INC"), sp = pay.documents.find((d) => d.company === "STABYL-PAY");
+  assert.equal(line(inc, "13011").debit, 5);
+  assert.equal(inc.lines.filter((l) => l.account_no === "10510").reduce((s, l) => s + l.credit, 0), 1005, "the payout and the fee leave Mercury");
+  assert.equal(line(sp, "50110").debit, 5);
+  assert.equal(line(sp, "50110").dims.RAIL, "MERCURY");
+  assert.equal(line(sp, "50110").dims.ROUTE, "B-INC");
+  assert.equal(line(sp, "13016").credit, 5);
+  assert.equal(line(sp, "13016").ic_partner, "STABYL-INC");
+  assert.equal(line(sp, "13015").credit, 1000, "the trade's intercompany balance clears as before");
+  // The console's fee when the payload sends none; 0 posts nothing
+  const consoleFee = buildJournal({ event_type: "otc.mercury_payout", external_id: "T", value_date: "2026-12-09", payload: { usd_amount: 1000, corridor: "NGN-USD" } }, { ...ctx, charges: { mercuryPayoutFeeUsd: 7.5 } });
+  assert.equal(line(consoleFee.documents.find((d) => d.company === "STABYL-PAY"), "50110").debit, 7.5);
+  assert.equal(build("otc.mercury_payout", { usd_amount: 1000, corridor: "NGN-USD" }).documents.some((d) => d.lines.some((l) => l.account_no === "50110")), false);
+  // R2 on B-Inc: fee_usd, else mercury_fee_usd; R1 posts no fee
+  const r2 = build("otc.payout_resent", { usd_amount: 1000, route: "B-INC", corridor: "NGN-USD", fee_usd: 4 });
+  assert.equal(line(r2.documents.find((d) => d.company === "STABYL-PAY"), "13016").credit, 4);
+  assert.equal(line(r2.documents.find((d) => d.company === "STABYL-INC"), "13011").debit, 4);
+  const r1 = build("otc.payout_returned", { usd_amount: 1000, route: "B-INC", corridor: "NGN-USD", mercury_fee_usd: 4 });
+  assert.equal(r1.documents.some((d) => d.lines.some((l) => l.account_no === "13016")), false);
 });
 
 check("A2b books a third-party maker's fee to 40210 (PRODUCT = PRO); a desk-side fee is refused", () => {
@@ -559,11 +611,14 @@ check("Route A arbitrage: USDT sold on Pro (A2X), re-routed to an LP (C3R); 4013
   const SP = "STABYL-PAY";
   const a = { route: "A", corridor: "NGN-USD" };
   const b = { route: "B-DIRECT", corridor: "NGN-USD" };
-  const js = chain([
+  const setup = [
     ["otc.client_deposit", { amount_ngn: 10005000, corridor: "NGN-USD" }],
     ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, rail: "STABYLPRO", ...a }],
     ["otc.desk_funded", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, ...a }],
     ["otc.desk_purchase", { amount_ngn: 9896549.25, asset: "USDT", amount_received: 6896.55, ...a }],
+  ];
+  const js = chain([
+    ...setup,
     // Sold back at 1460: NGN 10,068,963
     ["otc.desk_arbitrage_sale", { asset: "USDT", amount_sold: 6896.55, proceeds_ngn: 10068963, ...a }],
     // The LP charges 1440 for the same USD 6,896.55: NGN 9,931,032; NGN 137,931 is left
@@ -590,6 +645,20 @@ check("Route A arbitrage: USDT sold on Pro (A2X), re-routed to an LP (C3R); 4013
   assert.ok(build("otc.desk_arbitrage_sale", { asset: "OUSD", amount_sold: 1, proceeds_ngn: 1460, ...a }).errors.some((e) => e.includes("USDT or USDC")));
   assert.equal(stageCode(RULES.find((r) => r.code === "otc.desk_arbitrage_sale"), {}), "A2X");
   assert.equal(stageCode(RULES.find((r) => r.code === "otc.conversion_rerouted"), {}), "C3R");
+
+  // Sell only what the LP needs: NGN 9,931,032 ÷ 1460 = 6,802.08 USDT (rounded up); the gain stays in the coin
+  const lpOnly = chain([
+    ...setup,
+    ["otc.desk_arbitrage_sale", { asset: "USDT", amount_sold: 6802.08, proceeds_ngn: 9931036.8, ...a }],
+    ["otc.conversion_rerouted", { usd_owed: 6896.55, sale_rate: 9931036.8 / 6802.08, proceeds_ngn: 9931036.8, lp_rate: 1440, lp_code: "LP01", ...b }],
+  ]);
+  assert.deepEqual(netOf(lpOnly, SP, "10321"), [94.47, 94.47], "94.47 USDT stays on the desk's hot wallet");
+  assert.deepEqual(netOf(lpOnly, SP, "40130"), [-94.47, -94.47], "the same gain");
+  assert.deepEqual(netOf(lpOnly, SP, "10310"), [4.8, 0], "only the rounding is left in naira");
+  assert.deepEqual(lpOnly.at(-1).warnings, []);
+  // Sold too little: C3R warns that the desk's other naira pays the rest
+  const tooLittle = build("otc.conversion_rerouted", { usd_owed: 6896.55, sale_rate: 1460, proceeds_ngn: 9000000, lp_rate: 1440, lp_code: "LP01", ...b });
+  assert.ok(tooLittle.warnings.some((w) => /raised NGN 9,000,000; LP01 is paid NGN 9,931,032: NGN 931,032 comes from the desk's other naira/.test(w)), tooLittle.warnings.join(" | "));
 });
 
 check("Route A variant LP: USDT → external LP (11510) → LP confirms payout; 10321, 11510 and 21020 clear", () => {
@@ -719,6 +788,23 @@ check("D3 refuses cNGN (CD1–CD2 charges its fee); deposits land in the hot wal
   assert.equal(line(cd, "40430").amount_fcy, 10000);
   assert.equal(cd.lines.find((l) => l.account_no === "10324" && l.dims.WALLET === "TREASURY").amount_fcy, 49990000);
   assert.ok(build("cngn.client_deposit", { amount_cngn: 50000000, treasury_amount: 50000000 }).errors.some((e) => e.includes("treasury_amount")), "the fee isn't client money to sweep");
+});
+
+check("Bridge float: a payout that leaves Stabyl's own USD at Bridge below the minimum warns; client USD doesn't count", () => {
+  const docs = (t, p) => build(t, p).documents;
+  // OUSD → USD at Bridge (A3c): 6,895.86 in, own; the payout is 6,896.55, the 0.69 spread short
+  const offramp = docs("otc.bridge_offramp", { ousd_sent: 6895.86, usd_received: 6895.86, route: "A", corridor: "NGN-USD" });
+  const payout = docs("otc.bridge_payout", { usd_amount: 6896.55, payment_rail: "WIRE", route: "A", corridor: "NGN-USD" });
+  const short = bridgeFloatCheck(payout, [offramp]);
+  assert.equal(short.after, -0.69);
+  assert.match(short.warnings[0], /USD 6,895\.86; this takes USD 6,896\.55, leaving USD -0\.69\. Client money at Bridge would pay the difference\. Move USD 0\.69 from Operating Bank – USD \(10220\)/);
+  assert.deepEqual(bridgeFloatCheck(payout, [offramp], { opening: 100 }).warnings, [], "the opening balance covers it");
+  assert.match(bridgeFloatCheck(payout, [offramp], { opening: 100, minimum: 500 }).warnings[0], /below the USD 500\.00 minimum.*Move USD 400\.69/);
+  // A Pro client's USD at Bridge (HOLDER = CLIENT) isn't Stabyl's float
+  const clientUsd = docs("pro.usd_deposit", { client_id: "CL-2207", amount_usd: 50000, account: "BRIDGE" });
+  assert.equal(bridgeFloatCheck(payout, [offramp, clientUsd]).after, -0.69);
+  // Money coming in isn't checked
+  assert.deepEqual(bridgeFloatCheck(offramp, []).warnings, []);
 });
 
 check("Withdrawals: blocked past the client's 21110 balance, warned past the hot wallet's", () => {

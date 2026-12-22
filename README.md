@@ -134,7 +134,9 @@ After A2 the desk holds the USDT (USDC on BANK) it bought for the fill. When Sta
 - **The gain** is the naira left on 10310 at the sale rate. Worked example: USD 6,896.55 bought at 1435, sold at 1460 for NGN 10,068,963; the LP charges 1440, NGN 9,931,032; NGN 137,931 is left, a gain of USD 94.47. The leftover naira stays on 10310 as the desk's own. 40130 carries ROUTE = the new route and RAIL = the LP, and counts in route margin and in the tracker's Gross P&L (valued at the fill's actual rate).
 - **After C3R the fill is route B.** It needs that route's payout steps without B1 (C3R paid the LP): B2D, or B2VR + B2VP, or B2IR + B2IP, then C4 as usual (the original margin, linked to the original C3). Those steps, and R1 / R2, take the route and the LP's code from the C3R. Route A steps after A2 (A3…, A4, A3D, A4B, A3L) and B1 are refused on a re-routed fill, and the payout-liability control lists its 21020 under the LP, IFX or Mercury.
 - **Refused:** A2X before A2, after the coin moved on (a swap, off-ramp or LP leg), or twice on a fill; C3R on a route A leg, without an LP code, twice on a fill, or when the LP needs more naira than the sale raised. The C3R can be approved only once its A2X is posted.
-- **API:** `POST /api/v1/trades/{trade_id}/arbitrage` `{ fill?, amount_sold?, proceeds_ngn, lp_rate, route, lp_code, value_date?, external_id?, direct? }` stages both (external IDs `<external_id>-A2X` and `-C3R`); if the C3R fails, both are rejected and the call returns 422 with the reasons. `?dry_run=true` returns `reroute: { usd_owed, sale_rate, ngn_to_lp, ngn_left, gain_usd, gain_ngn }`. The two events can also be sent to `/events` one after the other (the C3R with `funding_journal_id` of the A2X, or its `trade_id`).
+- **API:** `POST /api/v1/trades/{trade_id}/arbitrage` `{ fill?, amount_sold?, proceeds_ngn?, sale_rate?, lp_rate, route, lp_code, value_date?, external_id?, direct? }` stages both (external IDs `<external_id>-A2X` and `-C3R`); if the C3R fails, both are rejected and the call returns 422 with the reasons. `?dry_run=true` returns `reroute: { usd_owed, sale_rate, ngn_to_lp, ngn_left, gain_usd, gain_ngn, amount_sold, coin_kept }`. The two events can also be sent to `/events` one after the other (the C3R with `funding_journal_id` of the A2X, or its `trade_id`).
+- **Keep the gain in the coin.** Send `sale_rate` (the order-book price, NGN per coin) and leave out `amount_sold`. The endpoint then sells only the coin the LP needs: USD owed × `lp_rate` ÷ `sale_rate`, rounded up to the cent. `proceeds_ngn` defaults to that × `sale_rate`. The rest of the coin A2 bought stays on the desk's hot wallet (HOLDER = OWN), so the gain is held in USDT/USDC, not naira, with no FX exposure on 10310. 40130 is the same: with 6,896.55 owed, LP at 1440 and the sale at 1460, it sells 6,802.08 USDT and keeps 94.47, and 40130 is USD 94.47. The response's `sizing` shows the figures. Once the Pro fill is done, send the actual `amount_sold` and `proceeds_ngn` if they differ. The console's Arbitrage form has the same option.
+- **Shortfall warning.** If the A2X raised less naira than the LP is paid, C3R warns that the desk's other naira on 10310 pays the rest. The dry run refuses it.
 
 ## Document numbers
 
@@ -173,6 +175,8 @@ The **Clients** page lists OTC clients. Each client has an ID (`CL-nnnn`, assign
 - **A batch C3** converts deposits from several trades under a new trade ID of its own. It still posts **by client**: one set of lines per trade, each with its CUSTOMER and the trade ID in the narration ("Customer funds converted – TRD-261212-0002 (batch TRD-261212-0005)").
   - The lines per trade are 21010 at that client's own deposit rate, 21020 USD owed, and 40110 / 40120 / 40190.
   - Client money and revenue reconcile by customer, and the totals equal the unsplit batch.
+  - **In the console:** on the OTC tracker, click **Batch convert**, or open New entry → OTC desk → C3 Conversion executed. Then tick the deposits of the trades to convert together. With every trade locked, the form fills in the summed principal, fee and USD owed. A trade's own Convert button converts that trade alone.
+  - **Trade tracker:** each client trade in the batch shows "Converted in batch <batch trade ID>" with its share of the naira, and follows the batch's state (settling, then complete once the batch's payout and C4 are posted). The batch trade's card lists the client trades it holds. Searching any of these trade IDs finds the others.
   - The locks supply each client's principal, fee and USD owed (rounded down per client). The batch's totals must match the locks, and `usd_owed` is filled in from them when left out.
   - A trade with no lock splits only its client money.
   - Locks converted in a batch count as executed in the locked-quotes report.
@@ -240,11 +244,12 @@ All 14 controls in the guide's table run from **OTC controls** in the console (`
 | Facility | 25010, 25020; 11010 open items each backed by a P2 | KongaPay facility statement (principal and interest) |
 | Execution variance | 40190 ÷ C3 USD volume by day, route and rail, in bps | — (alert above the threshold) |
 | Route margin | (40110 + 40120 + 40130 − 40190 − 50110…50160) ÷ USD volume, month to date, by route, costs by rail | — (against the target per route) |
-| Fixed-cost allocation (monthly) | C5 and P7 posted with ROUTE and CORRIDOR on every line; a Stabyl, Inc. recharge (Cr 13016) posted | — |
+| Fixed-cost allocation (monthly) | C5 and P7 posted with ROUTE and CORRIDOR on every line; a Stabyl, Inc. recharge of shared costs (Cr 13016) posted. Mercury payout fees are recharged on each B2-Inc payout and R2 re-send (Stabyl, Inc. Dr 13011 / Cr 10510; Stabyl Payments Dr 50110 RAIL = MERCURY / Cr 13016), at cost: `mercury_fee_usd`, else the console's Mercury payout fee | — |
 | FX sanity | 79010 with PRODUCT = OTC, per company | — |
 | Payout ageing | 21020 open items older than T+2 business days; payouts with no open liability | — |
 
 - **A reconciliation passes only against a statement dated the same day.** A missing or older statement fails, and says which date the latest one is. A second statement for the same source and date replaces the first. Lists of items (pending payouts, LP tickets) can be pasted as CSV `ref,amount`.
+- **Bridge float warning.** Any journal that takes Stabyl's own USD out of Bridge (10330, HOLDER = OWN: A4–A5, R2, BP) warns on preview and staging when it leaves that balance below the console's **Bridge float minimum** (Accounts → Rates & BC → OTC charges; default 0). The balance counts posted and staged journals plus the opening balance. Pro clients' USD (HOLDER = CLIENT) doesn't count: below zero means client money paid the difference. The trade's conversion spread (A3a–A3c) leaves its payout short of the USD it brought to Bridge, and Bridge's fees are paid from the same balance, while the margin that covers them stays in naira. So top the float up from Operating Bank – USD (10220). It is a warning, so the payout still posts.
 - **Run and save** records the day's results (`CTL-…`). **Sign-off** is by someone other than the person who ran it (maker-checker), and needs a note when there are exceptions.
 - **Thresholds the guide leaves open** are settings, not code (`GET/PUT /api/v1/controls/settings`): tolerances, the execution-variance alert (default 25 bps), route-margin targets (none set), payout ageing (T+2) and the Bridge order form (`bridge_fee_schedule`, set under Accounts → OTC charges).
 - **11520 is not in the chart of accounts.** The LP control reconciles 11510 and 21510, and picks up 11520 once it is added to `domain.js`.
@@ -381,6 +386,18 @@ Open decisions C1 (keeping the incentive on client cNGN), C4 (a withdrawal fee),
 
 In Stabyl Payments, 13013 clears at its book rate and the naira moves at the BC daily rate, so the difference is realised FX on 79010, tagged with `product` (default OTC) and `corridor` (default NGN-USD). The amount can be part of the balance but not more: staging refuses a payer that owes nothing or an amount above the open balance in the platform's ledger. Read the balance from BC first, because unposted drafts count toward it. Documents are numbered `GL-YYMMDD-nnnn`.
 
+**Fee recharges** are kept apart from the trade balances: KongaPay's payout fee, recharged by Settyl on A1, B1, P2 and C2R, and Mercury's payout fee, recharged by Stabyl, Inc. on B2-Inc and R2. They sit on the partner's 13011 Due From – Stabyl Payments against Stabyl Payments' 13014 (Settyl) or 13016 (Stabyl, Inc.). Settle them with `"balance": "RECHARGE"` (the default, `TRADE`, settles the table above). Only Stabyl Payments owes a recharge, so `payer` is always `STABYL-PAY`:
+
+| Pair | Partner | Stabyl Payments |
+|---|---|---|
+| Settyl (NGN) | Dr 10131 KongaPay (OWN) / Cr 13011 | Dr 13014 Due To – Settyl (book rate, difference to 79010) / Cr 10210 |
+| Stabyl, Inc. (USD) | Dr 10510 Mercury / Cr 13011 | Dr 13016 Due To – Stabyl, Inc. / Cr 10220 |
+
+```json
+{ "event_type": "ic.settlement", "external_id": "MERC-IC-202612", "value_date": "2026-12-31",
+  "payload": { "partner": "STABYL-INC", "payer": "STABYL-PAY", "balance": "RECHARGE", "amount_usd": 10, "period": "2026-12" } }
+```
+
 ## Seeded scenario (Dec 2026)
 
 - OTC Route B-direct trade using the guide's per-transaction figures, fully settled (C2 → C3 → B1 → B2 → C4)
@@ -395,6 +412,27 @@ In Stabyl Payments, 13013 clears at its book rate and the naira moves at the BC 
 - Stabyl Pro deposits, fees and withdrawals with unswept fees showing in the client-money test; USD in and out through Bridge (D2, W2); an Atrium credit trade funded the next day (T5 → T6) and a defaulted one closed out at a $300 loss (T5 → T7); cNGN minting and redemption, a client deposit and withdrawal, Vantage accruals with the Friday payment staged, a Polytope rebate accrued and paid in USDT; Rebalancing flows; a manual journal waiting for a checker
 - Bridge October and November 2026: the transaction history and both invoices (INV23477, INV25757) keyed. October is closed (BM, BI, BP posted; $575.49 to dispute, $2,563.15 of minimum not billed); November's BM is posted and its BI staged ($35.88 to dispute, $19,044.30 of minimum not billed). Also a USD-NGN virtual-account on-ramp (D6) and a manual journal accruing October's unbilled SWIFT and FedNow fees
 - Treasury: October Bridge USDB rewards and the switch to OUSD (BR1, BR3); the guide's October Open Standard example (OS2 $34,000 → OS4 $120 true-up → OS3 34,120 OUSD on 9 Nov → OS5 to treasury); November accrued with its 9 Dec receipt staged; a USDC → OUSD conversion via Codex (OS6)
+
+## Trade scenarios posted to Business Central (Postman)
+
+`postman/Stabyl-trade-scenarios.postman_collection.json` posts a worked trade for every OTC, Stabyl Pro and cNGN flow to Business Central, one folder per scenario. Each step is a platform event sent with `direct: true`, so it is staged, approved and posted in one call. That needs the technical user's API key. Every response is checked: it must be `posted`, with BC G/L entries for each document, plus the key lines of the step.
+
+| Folders | What they post |
+|---|---|
+| 01–17 OTC | Route B-direct, B-via (paid into Wema, C2S), B-Inc (Providus, C2S). Route A via Bridge, Augustus (BANK) and an external LP (paid to KongaPay directly). Arbitrage (A2X + C3R). Payout returned and re-sent (R1, R2). A daily batch C3. A partial fill with the rest refunded, and one completed later (fill 2). A top-up (C2B). A cancellation and an excess refund (C2R). An FX forward (lock settling after T+2). The pre-funded cycle (P1–P7). The NGN-GBP and NGN-EUR corridors. The month's settlement fee (C5). The maker's exchange fee (A2b) appears in 04, 06 and 07, covering NGN, USDT and USDC and the EXTERNAL and LP counterparties. The USD-NGN corridor is not included. |
+| P1–P7 Stabyl Pro | NGN, USD and stablecoin deposits and withdrawals (W1 GROSS and NET; W2 wire and SWIFT). Rebalancing through Codex before the USDT withdrawal (RB2, RB3). The Bridge virtual-account on-ramp (D6) on every asset (USDC, USDT, OUSD) and rail (FEDNOW, ACH, WIRE, SWIFT, FPS), with the fee from the console, as sent, or `bridge_fee_usd`. Multigate GHS and XOF. Credit trades (T5 → T6, T5 → T7). Trading fees for every counterparty and their sweep. |
+| N1–N4 cNGN | Mint and redeem (M1–M5, PORTAL and STRAILS). A client deposit and withdrawal. Vantage accruals and the weekly payment with its true-up. Polytope accruals paid in USDT, USDC and NGN. |
+| W1–W3 | Intercompany settlement of what is open. The month's Bridge invoice (BM, BI keyed from the ledger, BP). The controls, read-only. |
+
+Value dates are today − 10, − 3, − 2 and − 1, so every date is in the past and inside BC's allowed posting window. Set `runDate` to run as of another day. Each run takes new external IDs and Document Nos, so the collection can be run again. On a rerun, W2 skips a month already invoiced.
+
+```sh
+postman collection run postman/Stabyl-trade-scenarios.postman_collection.json --env-var apiKey=<technical user key>
+# a local server instead: --env-var baseUrl=http://localhost:8787/api/v1
+# in simulated mode, add --env-var expectSimulated=true
+```
+
+Edit the scenarios in `postman/scripts/build-trade-scenarios.mjs`, then run `node postman/scripts/build-trade-scenarios.mjs` to regenerate the JSON.
 
 ## Code map
 

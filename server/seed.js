@@ -58,7 +58,7 @@ const EVENTS = [
   ["otc.lp_funded", "KPAY-STL-882460", "2026-12-09", { trade_id: "TRD-20261209-0038", amount_ngn: 4948267.45, usd_due: 3448.27, rate: 1435, lp_code: "LP03", route: "B-INC", corridor: "NGN-USD" }, "post"],
   ["otc.mercury_received", "MERC-RCPT-20261209-0038", "2026-12-09", { usd_amount: 3448.27, lp_code: "LP03", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0038" }, "post"],
   ["otc.margin_remitted", "KPAY-STL-882466", "2026-12-09", { amount_ngn: 54232.55, corridor: "NGN-USD", trade_id: "TRD-20261209-0038" }, "post"],
-  ["otc.mercury_payout", "MERC-PO-20261209-0038", "2026-12-09", { usd_amount: 3448.27, beneficiary: "Medline Industries LP", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0038" }, "approve"],
+  ["otc.mercury_payout", "MERC-PO-20261209-0038", "2026-12-09", { usd_amount: 3448.27, mercury_fee_usd: 5, beneficiary: "Medline Industries LP", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0038" }, "approve"],
   // OTC – a rate locked today that settles in 7 days: not regular-way, listed in open locked quotes (D3)
   ["otc.rate_agreed", "BLT-LOCK-20261209-0063", "2026-12-09", { trade_id: "TRD-20261209-0063", client_id: "CL-1131", client_name: "Kaduna Agro Processing", principal_ngn: 15000000, fee_ngn: 7500, client_sell_rate: 1448, quoted_buy_rate: 1429, expected_settlement_date: "2026-12-16", route: "A", corridor: "NGN-USD" }, "record"],
   // USD-NGN (reversed corridor): the client pays $10,000 into its Bridge virtual account, on-ramped to USDT (C2),

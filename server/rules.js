@@ -73,6 +73,8 @@ export const OTC_CHARGE_DEFAULTS = {
   vantageRatePct: 9, // V2: Vantage incentive, % a year on the end-of-day cNGN balance, actual/365
   polytopeRebateBps: 2, // PR1: Polytope rebate on qualifying volume
   onrampDeveloperFeeBps: 15, // D6: Stabyl's developer fee kept on a Bridge on-ramp (40260) when the payload sends none
+  bridgeFloatMinUsd: 0, // Warn when a payout from Bridge leaves Stabyl's own USD there (10330, HOLDER = OWN) below this
+  mercuryPayoutFeeUsd: 0, // B2-Inc payout and an R2 re-send on B-Inc: Mercury's fee per payout, recharged to Stabyl Payments at cost
 };
 const chargesOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS, ...(ctx?.charges || {}) });
 // KongaPay NGN payout fee on a date: the latest schedule entry starting on or before it
@@ -263,6 +265,8 @@ const payoutLeg = (p, usd, dir, description, feeUsd = 0, ctx = null) => {
       : [L("21020", "C", "USD", usd, p.client_id ? { CUSTOMER: p.client_id } : {}, description)]
     : payoutDebit(p, usd, description);
   if (p.route === "B-INC") {
+    // A re-send (R2) pays Mercury's fee again: fee_usd, else mercury_fee_usd, else the console's
+    const m = back ? mercuryRecharge(0) : mercuryRecharge(mercuryFeeOf(p, ctx, p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "" ? p.fee_usd : undefined));
     return {
       rail: "MERCURY",
       documents: [
@@ -271,10 +275,12 @@ const payoutLeg = (p, usd, dir, description, feeUsd = 0, ctx = null) => {
           lines: [
             L("10510", back ? "D" : "C", "USD", usd, { HOLDER: "OWN" }, back ? "Returned payout into Mercury" : description),
             L(IC.DUE_TO[SP], back ? "C" : "D", "USD", usd, {}, "IC – Stabyl Payments", { ic_partner: SP }),
+            ...m.inc,
           ],
         },
-        { company: SP, lines: [L(IC.DUE_FROM["STABYL-INC"], back ? "D" : "C", "USD", usd, {}, "IC – Stabyl, Inc. (Mercury)", { ic_partner: "STABYL-INC" }), ...payable] },
+        { company: SP, lines: [L(IC.DUE_FROM["STABYL-INC"], back ? "D" : "C", "USD", usd, {}, "IC – Stabyl, Inc. (Mercury)", { ic_partner: "STABYL-INC" }), ...payable, ...m.sp] },
       ],
+      memo: m.memo,
     };
   }
   const v = variantOf(p);
@@ -343,6 +349,64 @@ const kongapayRecharge = (p, ctx) => {
     memo: [["KongaPay payout fee", kp, "NGN"], ...(markup ? [[`Markup (${pct}%)`, markup, "NGN"]] : []), ["Recharged to Stabyl Payments", total, "NGN"]],
   };
 };
+
+// Mercury's fee on a payout Stabyl, Inc. makes for Stabyl Payments (B2-Inc payout, R2 re-send on
+// B-Inc). Stabyl, Inc. pays it from Mercury and recharges it at cost in the same journal: Stabyl,
+// Inc. Dr 13011 Due From – Stabyl Payments / Cr 10510; Stabyl Payments Dr 50110 (RAIL = MERCURY) /
+// Cr 13016 Due To – Stabyl, Inc. The fee is a payable of its own, kept off 13012 / 13015, which carry
+// the trade's USD. The payload's fee (mercury_fee_usd) overrides the console's; 0 posts nothing.
+const mercuryRecharge = (fee) => {
+  const f = r2(num(fee));
+  if (f < 0) throw new Error("mercury_fee_usd must be zero or more");
+  if (!f) return { inc: [], sp: [], memo: [] };
+  const label = "Mercury payout fee recharged";
+  return {
+    inc: [
+      L(IC.DUE_FROM[SP], "D", "USD", f, {}, `IC – ${label}`, { ic_partner: SP }),
+      L("10510", "C", "USD", f, { HOLDER: "OWN" }, "Mercury payout fee"),
+    ],
+    sp: [
+      L("50110", "D", "USD", f, { RAIL: "MERCURY" }, label),
+      L(IC.DUE_TO["STABYL-INC"], "C", "USD", f, {}, "IC – Stabyl, Inc. (Mercury fee)", { ic_partner: "STABYL-INC" }),
+    ],
+    memo: [["Mercury payout fee, recharged to Stabyl Payments at cost", f, "USD"]],
+  };
+};
+// ic.settlement with balance RECHARGE: Stabyl Payments pays the fee recharges it owes (KongaPay's
+// payout fee to Settyl in NGN, Mercury's to Stabyl, Inc. in USD). Partner Dr bank / Cr 13011 Due
+// From – Stabyl Payments; Stabyl Payments Dr 13014 (book rate, FX to 79010) or 13016 / Cr bank.
+const icRechargeSettlement = (p, ctx) => {
+  const partner = p.partner;
+  if (!["SETTYL", "STABYL-INC"].includes(partner)) throw new Error("partner must be SETTYL or STABYL-INC (the other side is always Stabyl Payments)");
+  if (p.payer !== SP) throw new Error(`Only Stabyl Payments owes a recharge: payer must be STABYL-PAY, not ${p.payer}`);
+  const ngn = partner === "SETTYL";
+  const ccy = ngn ? "NGN" : "USD";
+  const amt = r2(num(ngn ? p.amount_ngn : p.amount_usd));
+  if (!(amt > 0)) throw new Error(`${ngn ? "amount_ngn" : "amount_usd"} must be positive`);
+  const dueFrom = IC.DUE_FROM[SP], dueTo = IC.DUE_TO[partner];
+  const bal = ctx.book(partner, dueFrom, ccy); // debit = Stabyl Payments owes the recharge
+  const owed = r2(bal ? bal.fcy : 0);
+  if (owed < 0.005) throw new Error(`Stabyl Payments owes no recharge to ${partner} (${partner} ${dueFrom} open ${ccy} ${owed.toFixed(2)})`);
+  if (amt > owed + 0.005) throw new Error(`${ccy} ${amt.toFixed(2)} exceeds the open recharge of ${ccy} ${owed.toFixed(2)}`);
+  const label = `IC recharge settlement ${p.period || ""}`.trim();
+  const own = { HOLDER: "OWN" };
+  const bank = ngn ? { partner: "10131", sp: "10210" } : { partner: "10510", sp: "10220" };
+  return {
+    common: { PRODUCT: p.product || "OTC", CORRIDOR: p.corridor || "NGN-USD" },
+    documents: [
+      { company: partner, lines: [L(bank.partner, "D", ccy, amt, own, label), L(dueFrom, "C", ccy, amt, {}, `${label} – Stabyl Payments`, { ic_partner: SP })] },
+      {
+        company: SP,
+        lines: [
+          ...(ngn ? relieve(ctx, dueTo, "D", amt, null, {}, `${label} – Settyl`, { ic_partner: partner }) : [L(dueTo, "D", ccy, amt, {}, `${label} – Stabyl, Inc.`, { ic_partner: partner })]),
+          L(bank.sp, "C", ccy, amt, own, label),
+        ],
+      },
+    ],
+    headline: { amount: amt, currency: ccy, counterparty: `Stabyl Payments → ${partner} (recharges)` },
+  };
+};
+const mercuryFeeOf = (p, ctx, override) => num(override ?? p.mercury_fee_usd, num(chargesOf(ctx).mercuryPayoutFeeUsd));
 
 const gasLines = (gasUsd, dims, label = "Gas paid on-chain") =>
   num(gasUsd) > 0
@@ -977,7 +1041,11 @@ export const RULES = [
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: route, RAIL: p.lp_code, CUSTOMER: p.client_id },
         documents: [{ company: SP, lines }],
         headline: { amount: usd, currency: "USD", counterparty: p.lp_code },
-        warnings: gain < 0 ? [`The arbitrage loses USD ${fmtAmt(-gain)}: the LP's rate (${fmtRate(lpRate)}) is above the sale rate (${fmtRate(saleRate)})`] : [],
+        warnings: [
+          ...(gain < 0 ? [`The arbitrage loses USD ${fmtAmt(-gain)}: the LP's rate (${fmtRate(lpRate)}) is above the sale rate (${fmtRate(saleRate)})`] : []),
+          // The sale (A2X) raised less naira than the LP is paid: 10310 pays the rest from the desk's other naira
+          ...(left != null && left < -0.005 ? [`The arbitrage sale (A2X) raised NGN ${fmtAmt(proceeds)}; ${p.lp_code} is paid NGN ${fmtAmt(ngnPaid)}: NGN ${fmtAmt(-left)} comes from the desk's other naira on 10310. Sell more of the coin, or fund 10310 first`] : []),
+        ],
         memo: {
           title: `Re-routed A → ${route} (arbitrage)`,
           rows: [
@@ -1338,12 +1406,13 @@ export const RULES = [
     step: "B2-Inc (payout)",
     product: "OTC",
     title: "Route B-Inc: Stabyl, Inc. pays the beneficiary from Mercury",
-    description: "Stabyl, Inc. pays the payee from Mercury on Stabyl Payments' behalf, clearing the intercompany balance from the receipt: Stabyl, Inc. Dr 13012 / Cr 10510; Stabyl Payments Dr 21020 / Cr 13015. Mercury fees are Stabyl, Inc.'s expense and are recharged monthly, not posted here.",
+    description: "Stabyl, Inc. pays the payee from Mercury on Stabyl Payments' behalf, clearing the intercompany balance from the receipt: Stabyl, Inc. Dr 13012 / Cr 10510; Stabyl Payments Dr 21020 / Cr 13015. Mercury's payout fee (mercury_fee_usd, else the console's) is paid by Stabyl, Inc. and recharged to Stabyl Payments at cost in the same journal: Stabyl, Inc. Dr 13011 / Cr 10510; Stabyl Payments Dr 50110 (RAIL = MERCURY) / Cr 13016.",
     entities: ["STABYL-INC", "STABYL-PAY"],
     required: ["usd_amount"],
-    sample: { usd_amount: 6896.55, beneficiary: "Shenzhen Parts Co.", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0024" },
-    build(p) {
+    sample: { usd_amount: 6896.55, mercury_fee_usd: 5, beneficiary: "Shenzhen Parts Co.", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0024" },
+    build(p, ctx) {
       const usd = num(p.usd_amount);
+      const m = mercuryRecharge(mercuryFeeOf(p, ctx));
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route || "B-INC", RAIL: "MERCURY" },
         documents: [
@@ -1352,6 +1421,7 @@ export const RULES = [
             lines: [
               L(IC.DUE_TO[SP], "D", "USD", usd, {}, "IC – payout for Stabyl Payments", { ic_partner: SP }),
               L("10510", "C", "USD", usd, { HOLDER: "OWN" }, `Mercury payout to ${p.beneficiary || "beneficiary"}`),
+              ...m.inc,
             ],
           },
           {
@@ -1359,9 +1429,11 @@ export const RULES = [
             lines: [
               ...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"} (via Stabyl, Inc.)`),
               L(IC.DUE_FROM["STABYL-INC"], "C", "USD", usd, {}, "IC – Stabyl, Inc.", { ic_partner: "STABYL-INC" }),
+              ...m.sp,
             ],
           },
         ],
+        memo: m.memo.length ? { title: "Mercury fee", rows: m.memo } : null,
         headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
       };
     },
@@ -1676,7 +1748,7 @@ export const RULES = [
     product: "OTC",
     title: "Returned payout paid out again (beneficiary or client refund)",
     description:
-      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330 (variant BANK 10450, fee 50110; variant LP 11510, fee 50120 against 21510); B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee posts as on the first payout: Bridge accrues its payment_rail fee from the order form (Dr 50130 / Cr 20120; fee_usd overrides it), LP 50120 against 21510, IFX 50110 (fee_usd); Mercury fees are recharged monthly, not posted here. To re-convert to naira instead, book a new USD→NGN trade.",
+      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330 (variant BANK 10450, fee 50110; variant LP 11510, fee 50120 against 21510); B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee posts as on the first payout: Bridge accrues its payment_rail fee from the order form (Dr 50130 / Cr 20120; fee_usd overrides it), LP 50120 against 21510, IFX 50110 (fee_usd); Mercury's fee is recharged by Stabyl, Inc. at cost (Stabyl, Inc. Dr 13011 / Cr 10510; Stabyl Payments Dr 50110 RAIL = MERCURY / Cr 13016; fee_usd, else mercury_fee_usd, else the console's). To re-convert to naira instead, book a new USD→NGN trade.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", payee: "BENEFICIARY", beneficiary: "Shenzhen Parts Co.", fee_usd: 3.45 },
@@ -1685,10 +1757,11 @@ export const RULES = [
       const payee = String(p.payee || "BENEFICIARY").toUpperCase();
       if (!["BENEFICIARY", "CLIENT"].includes(payee)) throw new Error("payee must be BENEFICIARY or CLIENT");
       const to = payee === "CLIENT" ? `USD refund to ${p.client_name || p.client_id || "client"}` : `Payout re-sent to ${p.beneficiary || "beneficiary"}`;
-      const { rail, documents } = payoutLeg(p, usd, "paid", to, num(p.fee_usd), ctx);
+      const { rail, documents, memo } = payoutLeg(p, usd, "paid", to, num(p.fee_usd), ctx);
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: rail },
         documents,
+        memo: memo?.length ? { title: "Mercury fee", rows: memo } : null,
         headline: { amount: usd, currency: "USD", counterparty: payee === "CLIENT" ? p.client_name || p.client_id || "Client" : p.beneficiary },
       };
     },
@@ -3061,12 +3134,15 @@ export const RULES = [
     product: null,
     title: "Intercompany cash settlement",
     description:
-      "Settles an open intercompany balance in cash, at least monthly (guide: Intercompany). Stabyl Payments ⇄ Settyl settles in NGN: KongaPay 10131 (HOLDER = OWN) in Settyl, Operating Bank – NGN 10210 in Stabyl Payments; Stabyl Payments' 13013 clears at its book rate and the difference from the daily rate goes to 79010. Stabyl Payments ⇄ Stabyl, Inc. settles in USD: Mercury 10510 and Operating Bank – USD 10220. payer is the entity that owes the balance; the amount may not exceed what it owes. product (default OTC) and corridor (default NGN-USD) tag the FX line.",
+      "Settles an open intercompany balance in cash, at least monthly (guide: Intercompany). Stabyl Payments ⇄ Settyl settles in NGN: KongaPay 10131 (HOLDER = OWN) in Settyl, Operating Bank – NGN 10210 in Stabyl Payments; Stabyl Payments' 13013 clears at its book rate and the difference from the daily rate goes to 79010. Stabyl Payments ⇄ Stabyl, Inc. settles in USD: Mercury 10510 and Operating Bank – USD 10220. payer is the entity that owes the balance; the amount may not exceed what it owes. balance TRADE (the default) settles the trade accounts (the partner's 13012, Stabyl Payments' 13013 / 13015); balance RECHARGE settles the fee recharges kept apart from them (KongaPay's payout fee from Settyl, Mercury's from Stabyl, Inc.): the partner's 13011 against Stabyl Payments' 13014 (at its book rate, the difference to 79010) or 13016. Only Stabyl Payments owes a recharge, so payer is STABYL-PAY. product (default OTC) and corridor (default NGN-USD) tag the FX line.",
     entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
     required: ["partner", "payer"],
-    sample: { partner: "SETTYL", payer: "STABYL-PAY", amount_ngn: 7686.78, period: "2026-12", bank_ref: "KPAY-IC-202612" },
+    sample: { partner: "SETTYL", payer: "STABYL-PAY", amount_ngn: 7686.78, balance: "TRADE", period: "2026-12", bank_ref: "KPAY-IC-202612" },
     build(p, ctx) {
       const partner = p.partner;
+      const which = String(p.balance || "TRADE").toUpperCase();
+      if (!["TRADE", "RECHARGE"].includes(which)) throw new Error("balance must be TRADE or RECHARGE");
+      if (which === "RECHARGE") return icRechargeSettlement(p, ctx);
       if (!["SETTYL", "STABYL-INC"].includes(partner)) throw new Error("partner must be SETTYL or STABYL-INC (the other side is always Stabyl Payments)");
       if (![SP, partner].includes(p.payer)) throw new Error(`payer must be STABYL-PAY or ${partner}`);
       const ngn = partner === "SETTYL";

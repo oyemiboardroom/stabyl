@@ -605,8 +605,9 @@ function NewEntryForm({ search }) {
   const c2Usd = mode === "event" && code === "otc.client_deposit" && !!srcCurrency(payload.corridor);
 
   // OTC desk starts a trade with its rate lock (C1); every later step is entered from the trade
-  // tracker, which opens this page on that step with the trade picked
-  const productRules = (rules || []).filter((r) => r.product === product && (product !== "OTC" || r.code === "otc.rate_agreed" || r.code === code));
+  // tracker, which opens this page on that step with the trade picked. C3 is offered here too: a
+  // batch converts deposits from several trades, which no one trade's Convert button can pick
+  const productRules = (rules || []).filter((r) => r.product === product && (product !== "OTC" || r.code === "otc.rate_agreed" || r.code === "otc.conversion_executed" || r.code === code));
   const curl = `curl -X POST ${window.location.origin}/api/v1/events \\
   -H "Authorization: Bearer $STABYL_API_KEY" \\
   -H "Content-Type: application/json" \\

@@ -65,3 +65,27 @@ export function withdrawalChecks(eventType, documents, ledger) {
   }
   return { errors, warnings };
 }
+
+// Bridge float (warns): Stabyl's own USD at Bridge (10330, HOLDER = OWN, plus the opening balance)
+// after a journal that takes it out: a Route A payout (A4–A5), a re-send (R2), the Bridge invoice
+// paid (BP). 10330 also holds Pro clients' USD (HOLDER = CLIENT), so Bridge pays from the pool
+// whatever the split: below zero means client money paid the difference. Conversion spreads and
+// Bridge's fees drain the own balance; the trade margins that cover them stay in naira, so the
+// float needs topping up from Operating Bank – USD (10220). minimum is the console's floor.
+export const BRIDGE_FLOAT_ACCOUNT = "10330";
+const isOwnBridge = (l) => l.account_no === BRIDGE_FLOAT_ACCOUNT && l.dims?.HOLDER === "OWN";
+export function bridgeFloatCheck(documents, ledger, { opening = 0, minimum = 0 } = {}) {
+  const warnings = [];
+  const out = -linesOf(documents).filter(isOwnBridge).reduce((s, l) => s + signed(l), 0);
+  if (out <= 0.005) return { warnings };
+  const before = Math.round((Number(opening || 0) + ledger.flatMap(linesOf).filter(isOwnBridge).reduce((s, l) => s + signed(l), 0)) * 100) / 100;
+  const after = Math.round((before - out) * 100) / 100;
+  const floor = Number(minimum || 0);
+  if (after < floor - 0.005) {
+    const top = Math.round((floor - after) * 100) / 100;
+    warnings.push(
+      `Bridge float: Stabyl's own USD at Bridge (10330, HOLDER = OWN; posted and staged, with the opening balance) is USD ${fmt(before)}; this takes USD ${fmt(out)}, leaving USD ${fmt(after)}${floor > 0 ? `, below the USD ${fmt(floor)} minimum` : ""}. ${after < -0.005 ? "Client money at Bridge would pay the difference. " : ""}Move USD ${fmt(top)} from Operating Bank – USD (10220) to Bridge first`,
+    );
+  }
+  return { warnings, before, after };
+}

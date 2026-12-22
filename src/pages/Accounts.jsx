@@ -632,7 +632,7 @@ function OtcCharges({ initial, className }) {
         method: "PUT",
         body: {
           // Only this panel's fields: the Pro and cNGN panel saves its own
-          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "facilityRatePct"].map((k) => [k, c[k]])),
+          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "facilityRatePct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd"].map((k) => [k, c[k]])),
           bridgeFeeSchedule: c.bridgeFeeSchedule || [],
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
@@ -733,6 +733,8 @@ function OtcCharges({ initial, className }) {
           {field({ k: "facilityRatePct", label: "KongaPay facility interest rate (P6)", suffix: "% p.a.", hint: "Accrued daily, actual/365, on the facility applied to each pre-funded trade (70110 / 25020). Each accrual keeps the rate it was posted at." })}
           {field({ k: "costOfFundsMarkupPct", label: "Cost-of-funds markup (P7)", suffix: "%", hint: "Added to the facility interest Settyl recharges each month (to 40520)." })}
           {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn; split by the allocations." })}
+          {field({ k: "bridgeFloatMinUsd", label: "Bridge float minimum", suffix: "USD", hint: "A payout or invoice paid from Bridge warns when it leaves Stabyl's own USD there (10330, HOLDER = OWN) below this. Conversion spreads and Bridge fees use it up; top it up from 10220. 0 warns only below zero, when client money would pay." })}
+          {field({ k: "mercuryPayoutFeeUsd", label: "Mercury payout fee (B2-Inc, R2)", suffix: "USD", hint: "Paid by Stabyl, Inc. from Mercury on each payout it makes for Stabyl Payments, and recharged at cost in the same journal (Stabyl Payments 50110, RAIL = MERCURY / 13016). mercury_fee_usd overrides it." })}
         </div>
         <BridgeSchedule rows={c.bridgeFeeSchedule || []} onChange={(rows) => setC({ ...c, bridgeFeeSchedule: rows })} className="md:col-span-2" />
       </div>

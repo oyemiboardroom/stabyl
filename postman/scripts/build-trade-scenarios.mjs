@@ -1,0 +1,718 @@
+// Builds postman/Stabyl-trade-scenarios.postman_collection.json: every OTC, Stabyl Pro and cNGN
+// flow the console posts, as worked trades, each step sent with direct: true (staged, approved and
+// posted to Business Central in one call by the technical user).
+//   node postman/scripts/build-trade-scenarios.mjs
+// Edit the scenarios here, not the JSON.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "Stabyl-trade-scenarios.postman_collection.json");
+
+// ── request builders ──────────────────────────────────────────────────────────────────────────
+// A step: one platform event posted direct. save: { variable: "path.in.response" }; checks:
+// [label, actual expression, expected value] run after the shared checks. The response is `r`;
+// helpers: dr(account, company?) / cr(account, company?) sum a G/L account's debits / credits
+// (in the line's currency), has(account) says whether any line posts to it, memo(text) finds a
+// memo row.
+let scenario = "";
+const step = (name, event_type, date, payload, { save = {}, checks = [], ext = null, allowRecorded = false } = {}) => ({ kind: "event", name, event_type, date, payload, save, checks, ext, allowRecorded });
+const call = (name, method, url, { body = null, save = {}, checks = [], script = "", pre = "" } = {}) => ({ kind: "call", name, method, url, body, save, checks, script, pre });
+
+const OTC = { client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435 };
+const TEN_M = { principal_ngn: 10000000, fee_ngn: 5000 }; // USD owed 6,896.55; NGN paid 9,896,549.25; margin 108,450.75
+const USD_TEN_M = 6896.55;
+
+// ── OTC ───────────────────────────────────────────────────────────────────────────────────────
+const otc = [
+  {
+    id: "01",
+    name: "01 Route B-direct, regular-way",
+    description: "C1 → C2 → C3 (LP01) → B1 → B2-direct with the LP's fee → C4. The guide's per-transaction example: NGN 10,000,000 + 5,000 fee at 1450 / 1430 / 1435.",
+    steps: [
+      step("C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", corridor: "NGN-USD", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t01: "payload.trade_id" } }),
+      step("C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t01}}", amount_ngn: 10005000 }, { checks: [["Cr 21010 NGN 10,005,000", "cr('21010')", 10005000]] }),
+      step("C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t01}}", ...TEN_M, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01" }, { checks: [["Cr 21020 USD owed", "cr('21020')", USD_TEN_M], ["Cr 40110 spread", "cr('40110')", 137933.5]] }),
+      step("B1 LP paid in naira", "otc.lp_funded", "d0", { trade_id: "{{t01}}", lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 11510 USD due from LP01", "dr('11510')", USD_TEN_M]] }),
+      step("B2-direct LP confirms the payout", "otc.lp_confirmed", "d0", { trade_id: "{{t01}}", usd_amount: USD_TEN_M, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 21020", "dr('21020')", USD_TEN_M], ["LP fee to 50120", "dr('50120')", 5]] }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t01}}" }, { checks: [["Dr 10210 margin", "dr('10210')", 108450.75]] }),
+    ],
+  },
+  {
+    id: "02",
+    name: "02 Route B-via, paid into Wema",
+    description: "The client pays into Settyl's Wema account (C2 received_into WEMA); the naira is swept into the KongaPay settlement account (C2S) before the LP is paid. The LP pays IFX, which pays the beneficiary.",
+    steps: [
+      step("C1 Rate locked (USD 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1112", client_name: "Ogun Textiles Ltd", corridor: "NGN-USD", destination_amount: 5000, fee_ngn: 3500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t02: "payload.trade_id" } }),
+      step("C2 Client deposit into Wema", "otc.client_deposit", "d0", { trade_id: "{{t02}}", amount_ngn: 7253500, received_into: "WEMA" }, { checks: [["Dr 10140 Wema (Settyl)", "dr('10140','SETTYL')", 7253500]] }),
+      step("C2S Swept from Wema to 10130", "otc.client_funds_swept", "d0", { trade_id: "{{t02}}", from: "WEMA" }, { checks: [["Dr 10130", "dr('10130','SETTYL')", 7253500], ["Cr 10140", "cr('10140','SETTYL')", 7253500]] }),
+      step("C3 Conversion (B-via, LP02)", "otc.conversion_executed", "d0", { trade_id: "{{t02}}", principal_ngn: 7250000, actual_buy_rate: 1435, route: "B-VIA", rail: "LP02" }, { checks: [["Cr 21020 USD 5,000", "cr('21020')", 5000]] }),
+      step("B1 LP02 paid in naira", "otc.lp_funded", "d0", { trade_id: "{{t02}}", lp_code: "LP02", route: "B-VIA" }),
+      step("B2-via IFX receives the USD", "otc.ifx_received", "d0", { trade_id: "{{t02}}", usd_amount: 5000, lp_code: "LP02", route: "B-VIA" }, { checks: [["Dr 10350 IFX", "dr('10350')", 5000]] }),
+      step("B2-via IFX pays the beneficiary", "otc.ifx_payout", "d0", { trade_id: "{{t02}}", usd_amount: 5000, ifx_fee_usd: 15, beneficiary: "Ningbo Textile Machinery", route: "B-VIA" }, { checks: [["Dr 21020", "dr('21020')", 5000]] }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t02}}" }),
+    ],
+  },
+  {
+    id: "03",
+    name: "03 Route B-Inc, paid into Providus",
+    description: "No rate lock. The client pays into Providus, swept to 10130. The LP pays Stabyl, Inc.'s Mercury account and Mercury pays out through the intercompany accounts; Mercury's $5 payout fee is recharged by Stabyl, Inc. to Stabyl Payments at cost (50110 RAIL = MERCURY / 13016).",
+    steps: [
+      step("C2 Client deposit into Providus", "otc.client_deposit", "d0", { client_id: "CL-1120", client_name: "Enugu Medical Supplies", corridor: "NGN-USD", amount_ngn: 5002500, received_into: "PROVIDUS" }, { save: { t03: "payload.trade_id" }, checks: [["Dr 10141 Providus (Settyl)", "dr('10141','SETTYL')", 5002500]] }),
+      step("C2S Swept from Providus to 10130", "otc.client_funds_swept", "d0", { trade_id: "{{t03}}", from: "PROVIDUS" }),
+      step("C3 Conversion (B-Inc, LP03)", "otc.conversion_executed", "d0", { trade_id: "{{t03}}", principal_ngn: 5000000, fee_ngn: 2500, ...OTC, route: "B-INC", rail: "LP03" }, { checks: [["Cr 21020 USD 3,448.27", "cr('21020')", 3448.27]] }),
+      step("B1 LP03 paid in naira", "otc.lp_funded", "d0", { trade_id: "{{t03}}", lp_code: "LP03", route: "B-INC" }),
+      step("B2-Inc Mercury receives the USD", "otc.mercury_received", "d0", { trade_id: "{{t03}}", usd_amount: 3448.27, lp_code: "LP03", route: "B-INC" }, { checks: [["Dr 10510 Mercury (Stabyl, Inc.)", "dr('10510','STABYL-INC')", 3448.27]] }),
+      step("B2-Inc Mercury pays the beneficiary (fee recharged)", "otc.mercury_payout", "d0", { trade_id: "{{t03}}", usd_amount: 3448.27, mercury_fee_usd: 5, beneficiary: "Medline Industries LP", route: "B-INC" }, { checks: [["Cr 10510 payout + Mercury fee", "cr('10510','STABYL-INC')", 3453.27], ["Cr 13015 trade's IC clears", "cr('13015','STABYL-PAY')", 3448.27], ["Dr 13011 fee recharged (Stabyl, Inc.)", "dr('13011','STABYL-INC')", 5], ["Dr 50110 Mercury fee (Stabyl Payments)", "dr('50110','STABYL-PAY')", 5], ["Cr 13016 Due To – Stabyl, Inc.", "cr('13016','STABYL-PAY')", 5]] }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t03}}" }),
+    ],
+  },
+  {
+    id: "04",
+    name: "04 Route A via Bridge",
+    description: "The desk buys USDT on Stabyl Pro (A1, A2); a third-party maker filled the order, so its exchange fee in naira is Stabyl Pro revenue (A2b, counterparty EXTERNAL). USDT → USDC (Codex) → OUSD (OpenFX) → Bridge off-ramp → wire payout from OUSD.",
+    steps: [
+      step("C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", corridor: "NGN-USD", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t04: "payload.trade_id" } }),
+      step("C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t04}}", amount_ngn: 10005000 }),
+      step("C3 Conversion (A, Stabyl Pro)", "otc.conversion_executed", "d0", { trade_id: "{{t04}}", ...TEN_M, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO" }),
+      step("A1 Desk funded on Stabyl Pro", "otc.desk_funded", "d0", { trade_id: "{{t04}}" }, { checks: [["Dr 10310 desk NGN", "dr('10310')", 9896549.25]] }),
+      step("A2 Desk buys USDT", "otc.desk_purchase", "d0", { trade_id: "{{t04}}", amount_ngn: 9896549.25, asset: "USDT", amount_received: USD_TEN_M, route: "A" }, { ext: "A2", checks: [["Dr 10321 USDT", "dr('10321')", USD_TEN_M]] }),
+      step("A2b Maker's exchange fee, NGN, EXTERNAL", "otc.desk_maker_fee", "d0", { trade_id: "{{t04}}", order_ref: "PM-SC-04-A2-{{runTag}}", maker_id: "CL-2207", asset: "NGN", fee_amount: 4948.27, counterparty: "EXTERNAL" }, { checks: [["PRODUCT PRO", "r.product", "PRO"], ["Cr 40210 NGN 4,948.27", "cr('40210')", 4948.27]] }),
+      step("A3a USDT → USDC (Codex)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04}}", from_asset: "USDT", to_asset: "USDC", amount_sent: USD_TEN_M, amount_received: 6895.86, gas_usd: 1.2, rail: "CODEX", route: "A" }),
+      step("A3b USDC → OUSD (OpenFX)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04}}", from_asset: "USDC", to_asset: "OUSD", amount_sent: 6895.86, amount_received: 6895.86, gas_usd: 0.85, rail: "OPENFX", route: "A" }),
+      step("A3c Bridge off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t04}}", ousd_sent: 6895.86, usd_received: 6895.86, gas_usd: 0.9, route: "A" }),
+      step("A4–A5 Bridge wire payout from OUSD", "otc.bridge_payout", "d0", { trade_id: "{{t04}}", usd_amount: USD_TEN_M, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "Guangzhou Agri Machinery", route: "A" }, { checks: [["Cr 10330 principal", "cr('10330')", USD_TEN_M], ["Bridge fee accrued to 50130", "has('50130')", true]] }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t04}}" }),
+    ],
+  },
+  {
+    id: "05",
+    name: "05 Route A via Augustus (BANK)",
+    description: "Variant BANK: the desk buys USDC, sends it to Augustus FBO (10450), which off-ramps and pays the beneficiary.",
+    steps: [
+      step("C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1090", client_name: "Benue Pharma Ltd", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t05: "payload.trade_id" } }),
+      step("C3 Conversion (A, variant BANK)", "otc.conversion_executed", "d0", { trade_id: "{{t05}}", ...TEN_M, ...OTC, route: "A", variant: "BANK", rail: "AUGUSTUS" }),
+      step("A1 Desk funded", "otc.desk_funded", "d0", { trade_id: "{{t05}}" }),
+      step("A2 Desk buys USDC", "otc.desk_purchase", "d0", { trade_id: "{{t05}}", amount_ngn: 9896549.25, asset: "USDC", amount_received: USD_TEN_M, route: "A" }, { checks: [["Dr 10322 USDC", "dr('10322')", USD_TEN_M]] }),
+      step("A3d USDC to Augustus, off-ramped", "otc.bank_offramp", "d0", { trade_id: "{{t05}}", usdc_sent: USD_TEN_M, usd_received: USD_TEN_M, gas_usd: 0.4, route: "A", variant: "BANK" }, { checks: [["Dr 10450 Augustus", "dr('10450')", USD_TEN_M]] }),
+      step("A4b Augustus pays the beneficiary", "otc.bank_payout", "d0", { trade_id: "{{t05}}", usd_amount: USD_TEN_M, fee_usd: 15, beneficiary: "Shenzhen Parts Co.", route: "A", variant: "BANK" }, { checks: [["Dr 21020", "dr('21020')", USD_TEN_M]] }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t05}}" }),
+    ],
+  },
+  {
+    id: "06",
+    name: "06 Route A via external LP, paid to KongaPay directly",
+    description: "The client pays KongaPay's own account (KONGAPAY_DIRECT, 11110 in transit); KongaPay credits Settyl (C2S). Variant LP: the desk's USDT goes to LP01, which pays the beneficiary (B2-direct). The maker's fee here is in USDT from an LP (counterparty LP).",
+    steps: [
+      step("C2 Client paid KongaPay directly", "otc.client_deposit", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", amount_ngn: 10005000, received_into: "KONGAPAY_DIRECT" }, { save: { t06: "payload.trade_id" }, checks: [["Dr 11110 (Settyl)", "dr('11110','SETTYL')", 10005000]] }),
+      step("C2S KongaPay credits Settyl", "otc.client_funds_swept", "d0", { trade_id: "{{t06}}", from: "KONGAPAY_DIRECT" }),
+      step("C3 Conversion (A, variant LP, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t06}}", ...TEN_M, ...OTC, route: "A", variant: "LP", rail: "LP01" }),
+      step("A1 Desk funded", "otc.desk_funded", "d0", { trade_id: "{{t06}}" }),
+      step("A2 Desk buys USDT", "otc.desk_purchase", "d0", { trade_id: "{{t06}}", amount_ngn: 9896549.25, asset: "USDT", amount_received: USD_TEN_M, route: "A" }, { ext: "A2" }),
+      step("A2b Maker's exchange fee, USDT, LP", "otc.desk_maker_fee", "d0", { trade_id: "{{t06}}", order_ref: "PM-SC-06-A2-{{runTag}}", maker_id: "LP01", asset: "USDT", fee_amount: 3.45, counterparty: "LP" }, { checks: [["Cr 40210 USDT 3.45", "cr('40210')", 3.45]] }),
+      step("A3l USDT sent to LP01", "otc.lp_stablecoin_sent", "d0", { trade_id: "{{t06}}", usdt_sent: USD_TEN_M, usd_credited: USD_TEN_M, lp_code: "LP01", gas_usd: 1.1, route: "A", variant: "LP" }, { checks: [["Dr 11510 LP01", "dr('11510')", USD_TEN_M]] }),
+      step("B2-direct LP01 pays the beneficiary", "otc.lp_confirmed", "d0", { trade_id: "{{t06}}", usd_amount: USD_TEN_M, lp_code: "LP01", route: "A" }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t06}}" }),
+    ],
+  },
+  {
+    id: "07",
+    name: "07 Route A arbitrage",
+    description: "After A2 the desk sells the USDC back on Stabyl Pro at 1460 (A2X) and the fill is re-routed to LP01 at 1440 (C3R), both posted by the arbitrage endpoint with direct: true. LP01 confirms the payout (B2-direct). The maker's fee on the A2 is in USDC (EXTERNAL).",
+    steps: [
+      step("C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1131", client_name: "Kaduna Agro Processing", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t07: "payload.trade_id" } }),
+      step("C3 Conversion (A)", "otc.conversion_executed", "d0", { trade_id: "{{t07}}", ...TEN_M, ...OTC, route: "A", rail: "STABYLPRO" }),
+      step("A1 Desk funded", "otc.desk_funded", "d0", { trade_id: "{{t07}}" }),
+      step("A2 Desk buys USDC", "otc.desk_purchase", "d0", { trade_id: "{{t07}}", amount_ngn: 9896549.25, asset: "USDC", amount_received: USD_TEN_M, route: "A" }, { ext: "A2" }),
+      step("A2b Maker's exchange fee, USDC, EXTERNAL", "otc.desk_maker_fee", "d0", { trade_id: "{{t07}}", order_ref: "PM-SC-07-A2-{{runTag}}", maker_id: "CL-2207", asset: "USDC", fee_amount: 3.45, counterparty: "EXTERNAL" }, { checks: [["Cr 40210 USDC 3.45", "cr('40210')", 3.45]] }),
+      call("A2X + C3R Arbitrage (sell at 1460, LP01 at 1440)", "POST", "/trades/{{t07}}/arbitrage", {
+        body: { direct: true, value_date: "{{d0}}", external_id: "PM-SC-07-ARB-{{runTag}}", route: "B-DIRECT", lp_code: "LP01", lp_rate: 1440, proceeds_ngn: 10068963 },
+        script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));
+const r = pm.response.json();
+const js = r.journals || [r.sale, r.reroute].filter(Boolean);
+pm.test("no errors", () => pm.expect(r.errors || [], JSON.stringify(r.errors)).to.be.empty);
+pm.test("A2X and C3R posted", () => { pm.expect(js.length).to.eql(2); js.forEach((j) => pm.expect(j.status, j.id + " " + JSON.stringify(j.errors || j.bc?.response?.error || "")).to.eql("posted")); });`,
+      }),
+      step("B2-direct LP01 pays the beneficiary", "otc.lp_confirmed", "d0", { trade_id: "{{t07}}", usd_amount: USD_TEN_M, lp_code: "LP01", route: "B-DIRECT" }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t07}}" }),
+    ],
+  },
+  {
+    id: "07b",
+    name: "07b Route A arbitrage, gain kept in USDT",
+    description: "As 07, but the desk sells only the USDT LP01 needs: the arbitrage endpoint gets sale_rate 1460 and no amount_sold, so it sells NGN 9,931,032 ÷ 1460 = 6,802.08 USDT (rounded up) and keeps 94.47 USDT on the desk's hot wallet. 40130 is the same USD 94.47; only NGN 4.80 of rounding is left in naira. A dry run shows the sizing first.",
+    steps: [
+      step("C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1145", client_name: "Lekki Freight Services", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t07b: "payload.trade_id" } }),
+      step("C3 Conversion (A)", "otc.conversion_executed", "d0", { trade_id: "{{t07b}}", ...TEN_M, ...OTC, route: "A", rail: "STABYLPRO" }),
+      step("A1 Desk funded", "otc.desk_funded", "d0", { trade_id: "{{t07b}}" }),
+      step("A2 Desk buys USDT", "otc.desk_purchase", "d0", { trade_id: "{{t07b}}", amount_ngn: 9896549.25, asset: "USDT", amount_received: USD_TEN_M, route: "A" }, { ext: "A2" }),
+      call("A2X + C3R dry run (sell only what LP01 needs)", "POST", "/trades/{{t07b}}/arbitrage", {
+        body: { dry_run: true, value_date: "{{d0}}", route: "B-DIRECT", lp_code: "LP01", lp_rate: 1440, sale_rate: 1460 },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+pm.test("valid", () => pm.expect(r.valid, JSON.stringify(r.errors)).to.eql(true));
+pm.test("sells 6,802.08 USDT", () => pm.expect(r.sizing && r.sizing.amount_sold).to.eql(6802.08));
+pm.test("keeps 94.47 USDT", () => pm.expect(r.reroute.coin_kept).to.eql(94.47));
+pm.test("gain USD 94.47", () => pm.expect(r.reroute.gain_usd).to.eql(94.47));`,
+      }),
+      call("A2X + C3R Arbitrage (sell only what LP01 needs)", "POST", "/trades/{{t07b}}/arbitrage", {
+        body: { direct: true, value_date: "{{d0}}", external_id: "PM-SC-07b-ARB-{{runTag}}", route: "B-DIRECT", lp_code: "LP01", lp_rate: 1440, sale_rate: 1460 },
+        script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));
+const r = pm.response.json();
+const js = [r.sale, r.reroute].filter(Boolean);
+pm.test("no errors", () => pm.expect(r.errors || [], JSON.stringify(r.errors)).to.be.empty);
+pm.test("A2X and C3R posted", () => { pm.expect(js.length).to.eql(2); js.forEach((j) => pm.expect(j.status, j.id + " " + JSON.stringify(j.errors || j.bc?.response?.error || "")).to.eql("posted")); });
+const ln = (j, no) => (j && j.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("Cr 10321 USDT 6,802.08 sold", () => pm.expect(ln(r.sale, "10321").reduce((s, l) => s + (l.credit > 0 ? l.amount_fcy : 0), 0)).to.eql(6802.08));
+pm.test("Cr 40130 gain 94.47", () => pm.expect(ln(r.reroute, "40130").reduce((s, l) => s + l.credit, 0)).to.eql(94.47));
+pm.test("no shortfall warning", () => pm.expect((r.reroute && r.reroute.warnings || []).filter((w) => /raised NGN/.test(w))).to.be.empty);`,
+      }),
+      step("B2-direct LP01 pays the beneficiary", "otc.lp_confirmed", "d0", { trade_id: "{{t07b}}", usd_amount: USD_TEN_M, lp_code: "LP01", route: "B-DIRECT" }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t07b}}" }),
+    ],
+  },
+  {
+    id: "08",
+    name: "08 Payout returned and re-sent",
+    description: "Route A via Bridge, paid by SWIFT. The payout comes back (R1, Bridge's return fee accrued) and is sent again (R2).",
+    steps: [
+      step("C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1145", client_name: "Lekki Freight Services", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t08: "payload.trade_id" } }),
+      step("C3 Conversion (A)", "otc.conversion_executed", "d0", { trade_id: "{{t08}}", ...TEN_M, ...OTC, route: "A", rail: "STABYLPRO" }),
+      step("A1 Desk funded", "otc.desk_funded", "d0", { trade_id: "{{t08}}" }),
+      step("A2 Desk buys USDT", "otc.desk_purchase", "d0", { trade_id: "{{t08}}", amount_ngn: 9896549.25, asset: "USDT", amount_received: USD_TEN_M, route: "A" }),
+      step("A3a USDT → USDC (Codex)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t08}}", from_asset: "USDT", to_asset: "USDC", amount_sent: USD_TEN_M, amount_received: 6895.86, gas_usd: 1.2, rail: "CODEX", route: "A" }),
+      step("A3b USDC → OUSD (Codex)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t08}}", from_asset: "USDC", to_asset: "OUSD", amount_sent: 6895.86, amount_received: 6895.86, gas_usd: 0.85, rail: "CODEX", route: "A" }),
+      step("A3c Bridge off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t08}}", ousd_sent: 6895.86, usd_received: 6895.86, gas_usd: 0.9, route: "A" }),
+      step("A4–A5 Bridge SWIFT payout", "otc.bridge_payout", "d0", { trade_id: "{{t08}}", usd_amount: USD_TEN_M, payment_rail: "SWIFT", source_asset: "OUSD", payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A" }),
+      step("R1 Payout returned", "otc.payout_returned", "d1", { trade_id: "{{t08}}", usd_amount: USD_TEN_M, route: "A", beneficiary: "Shenzhen Parts Co.", reason: "Beneficiary account closed" }, { checks: [["Cr 21020 reopened", "cr('21020')", USD_TEN_M], ["Dr 10330 back at Bridge", "dr('10330')", USD_TEN_M]] }),
+      step("R2 Payout re-sent", "otc.payout_resent", "d1", { trade_id: "{{t08}}", usd_amount: USD_TEN_M, route: "A", payee: "BENEFICIARY", beneficiary: "Shenzhen Parts Co." }, { checks: [["Dr 21020", "dr('21020')", USD_TEN_M]] }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d1", { trade_id: "{{t08}}" }),
+    ],
+  },
+  {
+    id: "09",
+    name: "09 Daily batch",
+    description: "Three clients lock and pay; one C3 converts the three deposits together (funding_journal_ids). It gets a trade ID of its own, which B1, B2 and C4 use. 21010 clears by client; the payout clears 21020 by client.",
+    steps: [
+      step("C1 Client 1 locks USD 5,000", "otc.rate_agreed", "d0", { client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", corridor: "NGN-USD", destination_amount: 5000, fee_ngn: 2500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t09a: "payload.trade_id" } }),
+      step("C1 Client 2 locks USD 3,000", "otc.rate_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", corridor: "NGN-USD", destination_amount: 3000, fee_ngn: 1500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t09b: "payload.trade_id" } }),
+      step("C1 Client 3 locks USD 2,000", "otc.rate_agreed", "d0", { client_id: "CL-1090", client_name: "Benue Pharma Ltd", corridor: "NGN-USD", destination_amount: 2000, fee_ngn: 1000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t09c: "payload.trade_id" } }),
+      step("C2 Client 1 deposit", "otc.client_deposit", "d0", { trade_id: "{{t09a}}", amount_ngn: 7252500 }, { save: { j09a: "id" } }),
+      step("C2 Client 2 deposit", "otc.client_deposit", "d0", { trade_id: "{{t09b}}", amount_ngn: 4351500 }, { save: { j09b: "id" } }),
+      step("C2 Client 3 deposit", "otc.client_deposit", "d0", { trade_id: "{{t09c}}", amount_ngn: 2901000 }, { save: { j09c: "id" } }),
+      step("C3 Batch conversion of the three (B-direct, LP01)", "otc.conversion_executed", "d0", { funding_journal_ids: ["{{j09a}}", "{{j09b}}", "{{j09c}}"], principal_ngn: 14500000, fee_ngn: 5000, usd_owed: 10000, ...OTC, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" }, { save: { t09: "payload.trade_id" }, checks: [["three legs", "(r.payload.legs || []).length", 3], ["Cr 21020 USD 10,000", "cr('21020')", 10000]] }),
+      step("B1 LP01 paid in naira", "otc.lp_funded", "d0", { trade_id: "{{t09}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("B2-direct LP01 pays the three beneficiaries", "otc.lp_confirmed", "d0", { trade_id: "{{t09}}", usd_amount: 10000, lp_code: "LP01", route: "B-DIRECT" }, { checks: [["21020 cleared by client (3 lines)", "lines('21020').length", 3]] }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t09}}" }),
+    ],
+  },
+  {
+    id: "10",
+    name: "10 Partial fill, rest refunded",
+    description: "A USD 10,000 lock is filled for half; the unfilled rest is refunded to the client (C2R UNFILLED).",
+    steps: [
+      step("C1 Rate locked (USD 10,000)", "otc.rate_agreed", "d0", { client_id: "CL-1112", client_name: "Ogun Textiles Ltd", corridor: "NGN-USD", destination_amount: 10000, fee_ngn: 7500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t10: "payload.trade_id" } }),
+      step("C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t10}}", amount_ngn: 14507500 }),
+      step("C3 Half filled (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t10}}", principal_ngn: 7250000, fee_ngn: 3750, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01" }, { checks: [["Cr 21020 USD 5,000", "cr('21020')", 5000]] }),
+      step("B1 LP01 paid in naira", "otc.lp_funded", "d0", { trade_id: "{{t10}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t10}}", usd_amount: 5000, lp_code: "LP01", route: "B-DIRECT" }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t10}}" }),
+      step("C2R Unfilled rest refunded", "otc.client_refund", "d0", { trade_id: "{{t10}}", reason: "UNFILLED", amount_ngn: 7253750, corridor: "NGN-USD" }, { checks: [["Dr 21010 NGN 7,253,750", "dr('21010')", 7253750]] }),
+    ],
+  },
+  {
+    id: "11",
+    name: "11 Partial fill completed later",
+    description: "Half the deposit converts (fill 1), the rest later the same trade (fill 2: its Document Nos carry 2C3, 2B1, 2C4).",
+    steps: [
+      step("C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t11: "payload.trade_id" } }),
+      step("C3 Fill 1 (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t11}}", principal_ngn: 5000000, fee_ngn: 2500, ...OTC, route: "B-DIRECT", rail: "LP01" }, { save: { j11f1: "id" }, checks: [["Document No. …-1C3", "/-1C3$/.test(r.document_no)", true]] }),
+      step("B1 Fill 1, LP01 paid", "otc.lp_funded", "d0", { trade_id: "{{t11}}", funding_journal_id: "{{j11f1}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("B2-direct Fill 1 paid out", "otc.lp_confirmed", "d0", { trade_id: "{{t11}}", usd_amount: 3448.27, lp_code: "LP01", route: "B-DIRECT" }),
+      step("C4 Fill 1 margin", "otc.margin_remitted", "d0", { trade_id: "{{t11}}", funding_journal_id: "{{j11f1}}" }),
+      step("C3 Fill 2 (B-direct, LP01)", "otc.conversion_executed", "d1", { trade_id: "{{t11}}", principal_ngn: 5000000, fee_ngn: 2500, client_sell_rate: 1450, actual_buy_rate: 1436, route: "B-DIRECT", rail: "LP01" }, { save: { j11f2: "id" }, checks: [["fill 2", "r.payload.fill_seq", 2], ["Document No. …-2C3", "/-2C3$/.test(r.document_no)", true]] }),
+      step("B1 Fill 2, LP01 paid", "otc.lp_funded", "d1", { trade_id: "{{t11}}", funding_journal_id: "{{j11f2}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("B2-direct Fill 2 paid out", "otc.lp_confirmed", "d1", { trade_id: "{{t11}}", usd_amount: 3448.27, lp_code: "LP01", route: "B-DIRECT" }),
+      step("C4 Fill 2 margin", "otc.margin_remitted", "d1", { trade_id: "{{t11}}", funding_journal_id: "{{j11f2}}" }),
+    ],
+  },
+  {
+    id: "12",
+    name: "12 Short deposit and top-up",
+    description: "The client pays NGN 10,000,000 of NGN 14,507,500, then tops up the rest (C2B). One C3 converts both at their blended rate.",
+    steps: [
+      step("C1 Rate locked (USD 10,000)", "otc.rate_agreed", "d0", { client_id: "CL-1120", client_name: "Enugu Medical Supplies", corridor: "NGN-USD", destination_amount: 10000, fee_ngn: 7500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d1}}" }, { save: { t12: "payload.trade_id" } }),
+      step("C2 Short deposit", "otc.client_deposit", "d0", { trade_id: "{{t12}}", amount_ngn: 10000000 }),
+      step("C2B Top-up", "otc.client_deposit", "d1", { trade_id: "{{t12}}", amount_ngn: 4507500 }, { checks: [["deposit 2 (C2B)", "/C2B$/.test(r.document_no)", true]] }),
+      step("C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d1", { trade_id: "{{t12}}", principal_ngn: 14500000, fee_ngn: 7500, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01" }),
+      step("B1 LP01 paid in naira", "otc.lp_funded", "d1", { trade_id: "{{t12}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("B2-direct LP01 pays out", "otc.lp_confirmed", "d1", { trade_id: "{{t12}}", usd_amount: 10000, lp_code: "LP01", route: "B-DIRECT" }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d1", { trade_id: "{{t12}}" }),
+    ],
+  },
+  {
+    id: "13",
+    name: "13 Cancelled, and an excess deposit",
+    description: "a) The client cancels before execution: refunded less a cancellation fee (C2R CANCELLED). b) The client pays NGN 47,500 more than the trade: the excess is refunded after it settles (C2R EXCESS).",
+    steps: [
+      step("a C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1131", client_name: "Kaduna Agro Processing", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t13a: "payload.trade_id" } }),
+      step("a C2R Cancelled, refunded less the fee", "otc.client_refund", "d0", { trade_id: "{{t13a}}", reason: "CANCELLED", amount_ngn: 9980000, cancellation_fee_ngn: 25000, route: "B-DIRECT", corridor: "NGN-USD" }, { checks: [["Dr 21010 the whole deposit", "dr('21010')", 10005000]] }),
+      step("b C1 Rate locked (USD 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1145", client_name: "Lekki Freight Services", corridor: "NGN-USD", destination_amount: 5000, fee_ngn: 2500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t13b: "payload.trade_id" } }),
+      step("b C2 Client deposit (NGN 47,500 over)", "otc.client_deposit", "d0", { trade_id: "{{t13b}}", amount_ngn: 7300000 }),
+      step("b C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t13b}}", principal_ngn: 7250000, fee_ngn: 2500, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01" }),
+      step("b B1 LP01 paid", "otc.lp_funded", "d0", { trade_id: "{{t13b}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("b B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t13b}}", usd_amount: 5000, lp_code: "LP01", route: "B-DIRECT" }),
+      step("b C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t13b}}" }),
+      step("b C2R Excess refunded", "otc.client_refund", "d0", { trade_id: "{{t13b}}", reason: "EXCESS", amount_ngn: 47500, route: "B-DIRECT", corridor: "NGN-USD" }, { checks: [["Dr 21010 NGN 47,500", "dr('21010')", 47500]] }),
+    ],
+  },
+  {
+    id: "14",
+    name: "14 FX forward (lock settles after T+2)",
+    description: "The rate is locked on dLock to settle on d0 (more than T+2: not regular-way). The C3 moves the market move since the lock day out of the spread (40110) to 79050.",
+    steps: [
+      step("C1 Rate locked, settles later than T+2", "otc.rate_agreed", "dLock", { client_id: "CL-1077", client_name: "Kanem Agro Exports", corridor: "NGN-USD", destination_amount: 10000, fee_ngn: 7500, client_sell_rate: 1448, quoted_buy_rate: 1429, expected_settlement_date: "{{d0}}" }, { save: { t14: "payload.trade_id" }, checks: [["not regular-way", "JSON.stringify(r.memo || r.payload).includes('FX forward')", true]] }),
+      step("C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t14}}", amount_ngn: 14487500 }),
+      step("C3 Conversion (B-direct, LP01): forward move to 79050", "otc.conversion_executed", "d0", { trade_id: "{{t14}}", principal_ngn: 14480000, fee_ngn: 7500, actual_buy_rate: 1434, route: "B-DIRECT", rail: "LP01" }, { checks: [["forward measured", "Array.isArray(r.payload.forward) && r.payload.forward.length", 1]] }),
+      step("B1 LP01 paid", "otc.lp_funded", "d0", { trade_id: "{{t14}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t14}}", usd_amount: 10000, lp_code: "LP01", route: "B-DIRECT" }),
+      step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t14}}" }),
+    ],
+  },
+  {
+    id: "15",
+    name: "15 Pre-funded",
+    description: "Settyl draws on the KongaPay facility (P1) and pays LP01 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the facility repaid with the interest posted (P5) and that interest recharged to Stabyl Payments with the 5% markup (P7). The daily P6 job accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
+    steps: [
+      step("C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d1}}" }, { save: { t15: "payload.trade_id" } }),
+      step("P1 Facility drawdown for the trade", "otc.facility_drawdown", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, { checks: [["Dr 10131 (Settyl)", "dr('10131','SETTYL')", 9896549.25]] }),
+      step("P2 LP01 pre-funded from the facility", "otc.prefunded_funding", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", prefunding_days: 1 }, { checks: [["interest enrolled (P6)", "!!r.interest_schedule && !(r.interest_schedule.problems || []).length", true]] }),
+      step("C3 Conversion, pre-funded (11010)", "otc.conversion_executed", "d0", { trade_id: "{{t15}}", ...TEN_M, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", prefunded: true }, { checks: [["Dr 11010 receivable", "dr('11010')", 10005000]] }),
+      step("B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t15}}", usd_amount: USD_TEN_M, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT" }),
+      step("P3 Client pays part 1", "otc.prefunded_client_paid", "d1", { trade_id: "{{t15}}", amount_ngn: 6000000, corridor: "NGN-USD" }),
+      step("P3B Client pays the rest", "otc.prefunded_client_paid", "d1", { trade_id: "{{t15}}", amount_ngn: 4005000, corridor: "NGN-USD" }),
+      step("P4 Released to own funds", "otc.prefunded_released", "d1", { trade_id: "{{t15}}", amount_ngn: 10005000 }),
+      step("C4 Margin remitted (from own funds)", "otc.margin_remitted", "d1", { trade_id: "{{t15}}", prefunded: true }, { checks: [["Cr 10131 own funds (Settyl)", "cr('10131','SETTYL')", 108450.75]] }),
+      call("P6 Interest accrued on the trade", "GET", "/journals?q={{t15}}&limit=100&view=summary", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const p6 = (pm.response.json().data || []).filter((j) => j.event_type === "otc.facility_interest" && j.status === "posted");
+const total = Math.round(p6.reduce((s, j) => s + Number(j.amount || 0), 0) * 100) / 100;
+pm.test("daily interest posted (P6)", () => pm.expect(p6.length).to.be.above(0));
+pm.collectionVariables.set("p6Total", String(total));
+console.log("P6", p6.length, "days, NGN", total);`,
+      }),
+      step("P5 Facility repaid with the interest", "otc.facility_repaid", "d2", { trade_id: "{{t15}}", amount_ngn: 9896549.25, interest_ngn: "{{p6Total}}", facility_ref: "KPAY/ICL/2026/001" }, { checks: [["no interest left owing", "(r.warnings || []).some((w) => /is owed/.test(w))", false]] }),
+      step("P7 Cost of funds recharged", "otc.cost_of_funds_recharge", "d2", { period: "{{period}}", interest_ngn: "{{p6Total}}", markup_pct: 5, route: "B-DIRECT", corridor: "NGN-USD" }, { checks: [["recharged to Stabyl Payments", "(r.documents || []).some((d) => d.company === 'STABYL-PAY')", true]] }),
+    ],
+  },
+  {
+    id: "16",
+    name: "16 Other corridors (NGN-GBP, NGN-EUR)",
+    description: "Naira in, paid out in GBP and EUR through LP01.",
+    steps: [
+      step("GBP C1 Rate locked (GBP 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", corridor: "NGN-GBP", destination_amount: 5000, fee_ngn: 5000, client_sell_rate: 1950, quoted_buy_rate: 1930, expected_settlement_date: "{{d0}}" }, { save: { t16g: "payload.trade_id" } }),
+      step("GBP C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t16g}}", amount_ngn: 9755000 }),
+      step("GBP C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t16g}}", principal_ngn: 9750000, fee_ngn: 5000, actual_buy_rate: 1935, route: "B-DIRECT", rail: "LP01" }),
+      step("GBP B1 LP01 paid", "otc.lp_funded", "d0", { trade_id: "{{t16g}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("GBP B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t16g}}", usd_amount: 5000, lp_code: "LP01", route: "B-DIRECT" }),
+      step("GBP C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t16g}}" }),
+      step("EUR C1 Rate locked (EUR 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", corridor: "NGN-EUR", destination_amount: 5000, fee_ngn: 5000, client_sell_rate: 1700, quoted_buy_rate: 1680, expected_settlement_date: "{{d0}}" }, { save: { t16e: "payload.trade_id" } }),
+      step("EUR C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t16e}}", amount_ngn: 8505000 }),
+      step("EUR C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t16e}}", principal_ngn: 8500000, fee_ngn: 5000, actual_buy_rate: 1685, route: "B-DIRECT", rail: "LP01" }),
+      step("EUR B1 LP01 paid", "otc.lp_funded", "d0", { trade_id: "{{t16e}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("EUR B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t16e}}", usd_amount: 5000, lp_code: "LP01", route: "B-DIRECT" }),
+      step("EUR C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t16e}}" }),
+    ],
+  },
+  {
+    id: "17",
+    name: "17 Monthly settlement service fee",
+    description: "Settyl's settlement service fee for the month (C5, the console's monthly amount), split across routes by the principal each converted.",
+    steps: [
+      step("C5 Settlement service fee", "otc.settlement_service_fee", "d2", { period: "{{period}}", allocations: [{ route: "A", corridor: "NGN-USD", principal_ngn: 50000000 }, { route: "B-DIRECT", corridor: "NGN-USD", principal_ngn: 75000000 }] }, { checks: [["two 50150 lines", "lines('50150').length", 2]] }),
+    ],
+  },
+];
+
+// ── Stabyl Pro ────────────────────────────────────────────────────────────────────────────────
+const pro = [
+  {
+    id: "P1",
+    name: "P1 NGN client",
+    description: "Naira in through the KongaPay virtual account, out gross and net of Stabyl's fee; the day's naira trading fees and their sweep to own funds.",
+    steps: [
+      step("D1 NGN deposit", "pro.ngn_deposit", "d0", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 25000000 }, { checks: [["Cr 21110 NGN 25,000,000", "cr('21110')", 25000000]] }),
+      step("W1 NGN withdrawal, GROSS", "pro.ngn_withdrawal", "d0", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 1000000, stabyl_fee_ngn: 100, presentation: "GROSS" }),
+      step("W1 NGN withdrawal, NET", "pro.ngn_withdrawal", "d0", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 500000, stabyl_fee_ngn: 100, presentation: "NET" }),
+      step("T2 NGN trading fees (EXTERNAL)", "pro.trading_fee", "d0", { trade_date: "{{d0}}", asset: "NGN", fee_amount: 9800, counterparty: "EXTERNAL", trades: 214 }, { checks: [["Cr 40210 NGN 9,800", "cr('40210')", 9800]] }),
+      step("T3 NGN fees swept to own funds", "pro.fee_sweep", "d0", { asset: "NGN", amount: 9800 }),
+    ],
+  },
+  {
+    id: "P2",
+    name: "P2 USD client",
+    description: "USD in at Bridge and at Augustus; out by wire (with a client charge) and by SWIFT. Bridge's rail fees accrue to 20120.",
+    steps: [
+      step("D2 USD deposit at Bridge", "pro.usd_deposit", "d0", { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 50000, account: "BRIDGE" }, { checks: [["Dr 10330 (CLIENT)", "dr('10330')", 50000]] }),
+      step("D2 USD deposit at Augustus", "pro.usd_deposit", "d0", { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 25000, account: "AUGUSTUS" }, { checks: [["Dr 10450", "dr('10450')", 25000]] }),
+      step("W2 USD withdrawal by wire, client charged", "pro.usd_withdrawal", "d1", { withdrawal_ref: "WDP2A-{{rt}}", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, payment_rail: "WIRE", client_charge_usd: 10 }, { checks: [["Bridge wire fee accrued", "has('20120')", true]] }),
+      step("W2 USD withdrawal by SWIFT", "pro.usd_withdrawal", "d1", { withdrawal_ref: "WDP2B-{{rt}}", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 10000, payment_rail: "SWIFT" }),
+    ],
+  },
+  {
+    id: "P3",
+    name: "P3 Stablecoin client, with rebalancing",
+    description: "USDT in, part swept to the treasury wallet. The hot wallet is topped up through Codex (RB2 release, RB3 settle: USDC 100,040 → USDT 100,000, $40 spread to 50135) before the client withdraws USDT 100,000.",
+    steps: [
+      step("D3 USDT deposit, 50,000 to treasury", "pro.stablecoin_deposit", "d0", { client_id: "CL-2207", client_name: "Lagoon Capital", asset: "USDT", amount: 150000, treasury_amount: 50000, sweep_gas_usd: 0.6, tx_hash: "0x9f3c…a71e" }, { checks: [["Cr 21110 USDT 150,000", "cr('21110')", 150000]] }),
+      step("RB2 USDC released to Codex", "rebalancing.release", "d1", { withdrawal_ref: "WDP3-{{rt}}", asset: "USDC", amount: 100040, rail: "CODEX", gas_usd: 1.4, trigger: "WITHDRAWAL" }),
+      step("RB3 USDT received from Codex", "rebalancing.settle", "d1", { withdrawal_ref: "WDP3-{{rt}}", sent_asset: "USDC", amount_sent: 100040, received_asset: "USDT", amount_received: 100000, rail: "CODEX", trigger: "WITHDRAWAL", gas_usd: 1.6 }, { checks: [["$40 spread to 50135", "dr('50135')", 40]] }),
+      step("W3 USDT withdrawal", "pro.stablecoin_withdrawal", "d1", { withdrawal_ref: "WDP3-{{rt}}", client_id: "CL-2207", client_name: "Lagoon Capital", asset: "USDT", amount: 100000, mtm_charge: 50, network_fee: 1.5, gas_usd: 1.1 }),
+    ],
+  },
+  {
+    id: "P4",
+    name: "P4 Client USD on-ramped through a Bridge virtual account (D6)",
+    description: "Every asset (USDC, USDT, OUSD) and payment rail (FEDNOW, ACH, WIRE, SWIFT, FPS); the developer fee from the console (0.15%) or as sent; Bridge's fee from the order form or as sent (bridge_fee_usd).",
+    steps: [
+      step("D6 USDC / FEDNOW, console developer fee", "pro.bridge_va_onramp", "d0", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 20000, asset: "USDC", payment_rail: "FEDNOW", va_reference: "PM-VA-1-{{runTag}}" }, { checks: [["Dr 10322 USDC (CLIENT) 19,970", "dr('10322')", 20000], ["Cr 40260 developer fee $30", "cr('40260')", 30], ["Cr 21110 USDC 19,970", "cr('21110')", 19970]] }),
+      step("D6 USDT / ACH", "pro.bridge_va_onramp", "d0", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 15000, asset: "USDT", payment_rail: "ACH", va_reference: "PM-VA-2-{{runTag}}" }, { checks: [["Cr 21110 USDT", "cr('21110')", 14977.5], ["Dr 10321 USDT", "dr('10321')", 15000]] }),
+      step("D6 OUSD / WIRE", "pro.bridge_va_onramp", "d0", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 30000, asset: "OUSD", payment_rail: "WIRE", va_reference: "PM-VA-3-{{runTag}}" }, { checks: [["Dr 10323 OUSD", "dr('10323')", 30000], ["Cr 21110 OUSD", "cr('21110')", 29955]] }),
+      step("D6 USDC / SWIFT", "pro.bridge_va_onramp", "d1", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 40000, asset: "USDC", payment_rail: "SWIFT", va_reference: "PM-VA-4-{{runTag}}" }, { checks: [["SWIFT fee accrued (20120)", "has('20120')", true]] }),
+      step("D6 USDT / FPS", "pro.bridge_va_onramp", "d1", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 5000, asset: "USDT", payment_rail: "FPS", va_reference: "PM-VA-5-{{runTag}}" }),
+      step("D6 USDC, developer fee as sent", "pro.bridge_va_onramp", "d1", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 23526, asset: "USDC", amount_credited: 23490.71, developer_fee: 35.29, payment_rail: "FEDNOW", va_reference: "PM-VA-6-{{runTag}}" }, { checks: [["Cr 40260 $35.29", "cr('40260')", 35.29], ["Cr 21110 23,490.71", "cr('21110')", 23490.71]] }),
+      step("D6 USDT, Bridge fee as sent (bridge_fee_usd)", "pro.bridge_va_onramp", "d1", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 10000, asset: "USDT", payment_rail: "WIRE", bridge_fee_usd: 12.5, va_reference: "PM-VA-7-{{runTag}}" }, { checks: [["one 20120 line of $12.50", "lines('20120').length === 1 && cr('20120')", 12.5]] }),
+    ],
+  },
+  {
+    id: "P5",
+    name: "P5 Multigate (GHS, XOF)",
+    description: "Cedi and CFA franc collected through Multigate (pay-in fee from own funds, the client's deposit fee as revenue) and paid out (flat payout fee).",
+    steps: [
+      step("D5 GHS deposit", "pro.multigate_deposit", "d0", { client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 150000, deposit_fee: 450 }),
+      step("W4 GHS payout", "pro.multigate_payout", "d1", { withdrawal_ref: "WDGHS-{{rt}}", client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 60000 }, { checks: [["GHS 10 fee to 50110", "dr('50110')", 10]] }),
+      step("D5 XOF deposit", "pro.multigate_deposit", "d0", { client_id: "CL-2241", client_name: "Dakar Agri Commodities", asset: "XOF", amount: 5000000, deposit_fee: 12500 }),
+      step("W4 XOF payout", "pro.multigate_payout", "d1", { withdrawal_ref: "WDXOF-{{rt}}", client_id: "CL-2241", client_name: "Dakar Agri Commodities", asset: "XOF", amount: 2000000 }, { checks: [["XOF 1,100 fee to 50110", "dr('50110')", 1100]] }),
+    ],
+  },
+  {
+    id: "P6",
+    name: "P6 Credit trades",
+    description: "Atrium trades on credit and funds it the next day (T5 → T6). Another credit client defaults and is closed out: part recovered, part written off (T5 → T7).",
+    steps: [
+      step("T5 Credit trade, ATRIUM, NGN", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", asset: "NGN", amount: 15000000 }, { checks: [["Dr 11710", "dr('11710')", 15000000]] }),
+      step("T6 Atrium funds the trade", "pro.credit_trade_funded", "d1", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 }, { checks: [["Cr 11710", "cr('11710')", 15000000]] }),
+      step("T5 Credit trade, EXTERNAL, USDC", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", client_id: "CL-2291", client_name: "Meridian Liquidity", counterparty: "EXTERNAL", asset: "USDC", amount: 20000 }),
+      step("T7 Close-out: 19,700 recovered, 100 written off", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 100 }, { checks: [["write-off to 60110", "dr('60110')", 100]] }),
+    ],
+  },
+  {
+    id: "P7",
+    name: "P7 Trading fees, every counterparty",
+    description: "The day's fee summary by asset and counterparty (EXTERNAL, LP, ATRIUM), and a coin fee swept to own funds.",
+    steps: [
+      step("T2 USDT fees (EXTERNAL)", "pro.trading_fee", "d1", { trade_date: "{{d1}}", asset: "USDT", fee_amount: 42.5, counterparty: "EXTERNAL", trades: 37 }),
+      step("T2 USDC fees (LP)", "pro.trading_fee", "d1", { trade_date: "{{d1}}", asset: "USDC", fee_amount: 18, counterparty: "LP", trades: 9 }),
+      step("T2 NGN fees (ATRIUM)", "pro.trading_fee", "d1", { trade_date: "{{d1}}", asset: "NGN", fee_amount: 12000, counterparty: "ATRIUM", trades: 21 }),
+      step("T3 USDT fees swept to own funds", "pro.fee_sweep", "d1", { asset: "USDT", amount: 42.5 }),
+    ],
+  },
+];
+
+// ── cNGN ──────────────────────────────────────────────────────────────────────────────────────
+const cngn = [
+  {
+    id: "N1",
+    name: "N1 Mint and redeem",
+    description: "Naira sent to mint cNGN through the portal (M1) and minted the next day (M2: the rate moved, realised FX); a same-day STRAILS mint at par; a redemption (M3 → M4) and a standalone gas payment (M5).",
+    steps: [
+      step("M1 Mint sent (PORTAL)", "cngn.mint_sent", "d0", { amount_ngn: 100000000, mint_ref: "PM-MINT-1-{{runTag}}", route: "PORTAL" }, { checks: [["Dr 11640", "dr('11640')", 100000000]] }),
+      step("M2 Minted, next day", "cngn.minted", "d1", { amount_cngn: 100000000, mint_ref: "PM-MINT-1-{{runTag}}", tx_hash: "0x51be…02cd" }, { checks: [["Cr 11640", "cr('11640')", 100000000]] }),
+      step("M1 Mint sent (STRAILS)", "cngn.mint_sent", "d1", { amount_ngn: 50000000, mint_ref: "PM-MINT-2-{{runTag}}", route: "STRAILS" }),
+      step("M2 Minted, same day at par", "cngn.minted", "d1", { amount_cngn: 50000000, mint_ref: "PM-MINT-2-{{runTag}}", tx_hash: "0x77aa…19be" }, { checks: [["no realised FX", "has('79010')", false]] }),
+      step("M3 Redemption sent", "cngn.redemption_sent", "d1", { amount_cngn: 40000000, redemption_ref: "PM-RDM-1-{{runTag}}", tx_hash: "0x9a40…77e1", gas_usd: 0.04 }, { checks: [["Dr 11650", "dr('11650')", 40000000]] }),
+      step("M4 Naira received", "cngn.redemption_received", "d2", { amount_ngn: 40000000, redemption_ref: "PM-RDM-1-{{runTag}}" }, { checks: [["Cr 11650", "cr('11650')", 40000000]] }),
+      step("M5 Gas", "cngn.gas", "d2", { gas_usd: 0.03, tx_hash: "0x4c12…a9f0", purpose: "Fee sweep to own-funds wallet" }, { checks: [["Dr 50140", "dr('50140')", 0.03]] }),
+    ],
+  },
+  {
+    id: "N2",
+    name: "N2 Client deposit and withdrawal",
+    description: "A client deposits cNGN 50,000,000 (2 bps fee moved CLIENT → OWN; 10,000,000 swept to the treasury wallet) and withdraws 20,000,000 with the gas recovered.",
+    steps: [
+      step("CD1–CD2 cNGN deposit", "cngn.client_deposit", "d0", { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 50000000, treasury_amount: 10000000, sweep_gas_usd: 0.05 }, { checks: [["deposit fee cNGN 10,000 to 40430", "cr('40430')", 10000]] }),
+      step("CD3 cNGN withdrawal, gas recovered", "cngn.client_withdrawal", "d1", { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 20000000, gas_usd: 0.04, gas_recovered_cngn: 60 }),
+    ],
+  },
+  {
+    id: "N3",
+    name: "N3 Vantage incentive",
+    description: "Three daily accruals on the end-of-day cNGN balance (V2), then the weekly payment (V3) a little above the accrual: the difference trues up 40410.",
+    steps: [
+      step("V2 Accrual day 1", "cngn.vantage_accrual", "d0", { eod_balance_cngn: 150000000, client_balance_cngn: 50000000, days: 1 }),
+      step("V2 Accrual day 2", "cngn.vantage_accrual", "d1", { eod_balance_cngn: 150000000, client_balance_cngn: 30000000, days: 1 }),
+      step("V2 Accrual day 3", "cngn.vantage_accrual", "d2", { eod_balance_cngn: 110000000, client_balance_cngn: 30000000, days: 1 }),
+      step("V3 Weekly payment, statement above the accrual", "cngn.vantage_payment", "d2", { week_ending: "{{d2}}", amount_cngn: 101200, statement_ref: "PM-VANTAGE-{{runTag}}", tx_hash: "0x7d03…c4b8" }, { checks: [["true-up on 40410", "has('40410')", true]] }),
+    ],
+  },
+  {
+    id: "N4",
+    name: "N4 Polytope rebate",
+    description: "The rebate accrues on each day's qualifying volume (PR1, 2 bps) and is paid in USDT, USDC and naira (PR2; the naira payment trues up 40420).",
+    steps: [
+      step("PR1 Accrual day 1", "cngn.polytope_accrual", "d0", { report_date: "{{d0}}", qualifying_volume_ngn: 500000000 }, { checks: [["Cr 40420 NGN 100,000", "cr('40420')", 100000]] }),
+      step("PR1 Accrual day 2", "cngn.polytope_accrual", "d1", { report_date: "{{d1}}", qualifying_volume_ngn: 400000000 }),
+      step("PR1 Accrual day 3", "cngn.polytope_accrual", "d2", { report_date: "{{d2}}", qualifying_volume_ngn: 300000000 }),
+      step("PR2 Day 1 paid in USDT", "cngn.polytope_payment", "d2", { report_date: "{{d0}}", asset: "USDT", amount: 69.69, receivable_ngn: 100000 }),
+      step("PR2 Day 2 paid in USDC", "cngn.polytope_payment", "d2", { report_date: "{{d1}}", asset: "USDC", amount: 55.75, receivable_ngn: 80000 }),
+      step("PR2 Day 3 paid in naira, short", "cngn.polytope_payment", "d2", { report_date: "{{d2}}", asset: "NGN", amount: 59500, receivable_ngn: 60000 }, { checks: [["true-up on 40420", "dr('40420')", 500]] }),
+    ],
+  },
+];
+
+// ── wrap-up ───────────────────────────────────────────────────────────────────────────────────
+const wrapup = [
+  {
+    id: "W1",
+    name: "W1 Intercompany settlement",
+    description: "Settles in cash what is open between the companies (ic.settlement), from the posted balances of each partner's Due To – Stabyl Payments (13012; debit = owed by Stabyl Payments), less anything still waiting to post. Stabyl, Inc. ⇄ Stabyl Payments settles in either direction, in USD. Settyl ⇄ Stabyl Payments settles in NGN when Stabyl Payments owes Settyl (the C5 and P7 recharges). When Settyl's side is a credit, it is client naira Settyl holds for trades still open, which clears through the trades (A1, B1, C4, C2R) and is not paid across in cash: that is logged, not settled. The fee recharges kept apart on each partner's 13011 (KongaPay's payout fee from Settyl, Mercury's from Stabyl, Inc.) are paid by Stabyl Payments with balance RECHARGE.",
+    steps: [
+      call("Settyl's Due To / Due From – Stabyl Payments", "GET", "/balances?company=SETTYL", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));\n${"{{IC_DUE}}"}\nicDue("SETTYL");` }),
+      call("Stabyl, Inc.'s Due To / Due From – Stabyl Payments", "GET", "/balances?company=STABYL-INC", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));\n${"{{IC_DUE}}"}\nicDue("STABYL-INC");` }),
+      call("ICS Settle what is open (direct)", "POST", "/events/batch", {
+        body: "{{icBatch}}",
+        pre: `const due = ["SETTYL", "STABYL-INC"].flatMap((c) => [pm.collectionVariables.get("icDue_" + c), pm.collectionVariables.get("icRch_" + c)]).filter(Boolean).map((s) => JSON.parse(s));
+const d2 = pm.collectionVariables.get("d2"), tag = pm.collectionVariables.get("runTag"), rt = pm.collectionVariables.get("rt"), period = pm.collectionVariables.get("period");
+const events = due.map((x, i) => ({ event_type: "ic.settlement", external_id: "PM-SC-W1-ICS" + (i + 1) + "-" + tag, value_date: d2, payload: { partner: x.partner, payer: x.payer, balance: x.balance || "TRADE", [x.partner === "SETTYL" ? "amount_ngn" : "amount_usd"]: x.amount, period, bank_ref: "PM-IC" + (i + 1) + "-" + rt } }));
+pm.collectionVariables.set("icCount", String(events.length));
+pm.collectionVariables.set("icBatch", JSON.stringify({ direct: true, events }));
+console.log("IC settlements", JSON.stringify(events));`,
+        script: `pm.test("HTTP 207", () => pm.response.to.have.status(207));
+const r = pm.response.json();
+pm.test("every settlement posted", () => (r.results || []).forEach((x) => pm.expect(x.status, x.external_id + " " + JSON.stringify(x.errors || x.error || "")).to.eql("posted")));
+if (!(r.results || []).length) console.log("Nothing open to settle between the companies");`,
+      }),
+    ],
+  },
+  {
+    id: "W2",
+    name: "W2 Bridge invoice cycle",
+    description: "Bridge bills the month (period = d0's month): the minimum-fee accrual (BM), then an invoice keyed from the ledger — the month's accrued fees in one line plus the minimum's shortfall, so the minimum is billed and its accrual released — posted as BI (Dr 20120 / Cr 20110 AP, true-up to 50130), and paid from 10330 (BP). A month already invoiced is skipped, and BM when the month's minimum is already accrued, so the collection can run again.",
+    steps: [
+      call("Bridge ledger for the month", "GET", "/bridge/invoices/{{period}}/recon", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const invoiced = (r.ledger?.invoice_journals || []).some((j) => !["rejected", "failed"].includes(j.status));
+pm.collectionVariables.set("bridgeLedger", JSON.stringify({ fees_accrued: r.ledger?.fees_accrued || 0, minimum: r.minimum || 0 }));
+if (invoiced) { console.log("Bridge " + r.period + " is already invoiced: W2 skipped"); pm.execution.setNextRequest("Client funds"); }
+// One minimum accrual (BM) a month: when it is already in, the invoice re-measures it
+else if ((r.ledger?.minimum_journals || []).some((j) => !["rejected", "failed"].includes(j.status))) { console.log("Bridge minimum for " + r.period + " already accrued: BM skipped"); pm.execution.setNextRequest("Key the invoice from the ledger"); }`,
+      }),
+      step("BM Minimum-fee accrual for the month", "otc.bridge_minimum_accrual", "d2", { period: "{{period}}" }, { allowRecorded: true }),
+      call("Key the invoice from the ledger", "POST", "/bridge/invoices", {
+        body: "{{invoiceBody}}",
+        pre: `// The month's fees as accrued, and the minimum's shortfall billed on its own line
+const led = JSON.parse(pm.collectionVariables.get("bridgeLedger") || "{}");
+const fees = Math.round(Number(led.fees_accrued || 0) * 100) / 100;
+const minimum = Math.round(Number(led.minimum || 0) * 100) / 100;
+const shortfall = Math.max(0, Math.round((minimum - fees) * 100) / 100);
+const lines = [{ name: "Other usage and account fees", qty: 1, rate: fees, amount: fees }];
+if (shortfall) lines.push({ name: "Monthly minimum", qty: 1, rate: shortfall, amount: shortfall });
+const tag = pm.collectionVariables.get("rt");
+pm.collectionVariables.set("invoiceNo", "PMINV" + tag);
+pm.collectionVariables.set("invoiceBody", JSON.stringify({ invoice_no: "PMINV" + tag, period: pm.collectionVariables.get("period"), invoice_date: pm.collectionVariables.get("d2"), total: Math.round((fees + shortfall) * 100) / 100, lines }));
+console.log("invoice", pm.collectionVariables.get("invoiceBody"));`,
+        script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));`,
+      }),
+      call("BI Stage the invoice journal", "POST", "/bridge/invoices/{{invoiceNo}}/stage", {
+        body: { value_date: "{{d2}}", external_id: "PM-SC-W2-BI-{{runTag}}" },
+        script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));
+const r = pm.response.json();
+pm.test("staged", () => pm.expect(r.status, JSON.stringify(r.errors || "")).to.eql("draft"));
+pm.collectionVariables.set("biJournal", r.id);`,
+      }),
+      call("BI Approve", "POST", "/journals/{{biJournal}}/approve", { script: `pm.test("approved", () => pm.expect(pm.response.json().status).to.eql("queued"));` }),
+      call("BI Post to BC", "POST", "/journals/{{biJournal}}/post", {
+        script: `const r = pm.response.json();
+pm.test("BI posted", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || "")).to.eql("posted"));
+const simulated = pm.variables.get("expectSimulated") === "true";
+pm.test(simulated ? "simulated BC" : "live BC, not simulated", () => pm.expect(r.bc && r.bc.mode).to.eql(simulated ? "simulated" : "live"));
+const lines = (r.documents || []).flatMap((d) => d.lines);
+pm.test("20120 accruals cleared to 20110 AP", () => { pm.expect(lines.some((l) => l.account_no === "20120" && l.debit > 0)).to.be.true; pm.expect(lines.some((l) => l.account_no === "20110" && l.credit > 0)).to.be.true; });`,
+      }),
+      step("BP Invoice paid from 10330", "otc.bridge_invoice_paid", "d2", { invoice_no: "{{invoiceNo}}" }, { checks: [["Dr 20110 AP", "dr('20110') > 0", true], ["Cr 10330", "cr('10330') > 0", true]] }),
+    ],
+  },
+  {
+    id: "W3",
+    name: "W3 Checks (read-only)",
+    description: "The controls after the run. These change nothing.",
+    steps: [
+      call("Client funds", "GET", "/controls/client-funds", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
+      call("cNGN control", "GET", "/controls/cngn?as_of={{d2}}", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
+      call("OTC tracker: the run's trades", "GET", "/trade-tracker?q=PM-SC", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
+      call("Pro tracker", "GET", "/pro-tracker", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
+      call("Reconcile with BC", "GET", "/controls/bc-fx-reconciliation?as_of={{d2}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+if (r.skipped) console.log("BC reconciliation skipped:", r.skipped);`,
+      }),
+    ],
+  },
+];
+
+// ── Postman JSON ──────────────────────────────────────────────────────────────────────────────
+const DATES = `// Dates for the run: all in the past (BC and the daily rates have them) and inside BC's allowed
+// posting window. runDate (yyyy-mm-dd), if set, stands in for today.
+function initRun(force) {
+  if (!force && pm.collectionVariables.get("runTag")) return;
+  const base = pm.collectionVariables.get("runDate") || new Date().toISOString().slice(0, 10);
+  const day = (n) => new Date(Date.parse(base + "T00:00:00Z") - n * 86400000).toISOString().slice(0, 10);
+  pm.collectionVariables.set("runTag", String(Date.now()));
+  // rt: the run tag's last 8 digits, for references that become BC Document Nos (20 characters at most)
+  pm.collectionVariables.set("rt", String(Date.now()).slice(-8));
+  pm.collectionVariables.set("dLock", day(10));
+  pm.collectionVariables.set("d0", day(3));
+  pm.collectionVariables.set("d1", day(2));
+  pm.collectionVariables.set("d2", day(1));
+  pm.collectionVariables.set("period", day(3).slice(0, 7));
+}`;
+
+const SHARED_TEST = `// Shared checks for every event posted direct (POST /events)
+if (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath())) {
+  let ev = {};
+  try { ev = JSON.parse(pm.variables.replaceIn(pm.request.body.raw)); } catch (e) {}
+  const r = pm.response.json();
+  // X-Scenario-Expect lists the statuses a step may end in (a BM with nothing to accrue is recorded)
+  const allowed = (pm.request.headers.get("X-Scenario-Expect") || (ev.event_type === "otc.rate_agreed" ? "recorded" : "posted")).split(",");
+  const expected = allowed.includes(r.status) ? r.status : allowed[0];
+  pm.test("HTTP 201", () => pm.response.to.have.status(201));
+  pm.test(ev.event_type + " " + allowed.join(" or "), () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || "")).to.eql(expected));
+  if (expected === "posted" && r.status === "posted") {
+    const simulated = pm.variables.get("expectSimulated") === "true";
+    pm.test(simulated ? "simulated BC" : "live BC, not simulated", () => pm.expect(r.bc && r.bc.mode).to.eql(simulated ? "simulated" : "live"));
+    pm.test("BC G/L entry range for every document", () => (r.documents || []).forEach((d) => { const e = (r.bc.entries || []).find((x) => x.document_no === d.document_no); pm.expect(e, d.document_no).to.be.an("object"); pm.expect(e.gl_entry_to).to.be.at.least(e.gl_entry_from); }));
+  }
+  if ((r.warnings || []).length) console.log(ev.external_id, "warnings:", JSON.stringify(r.warnings));
+}`;
+
+const HELPERS = `const r = pm.response.json();
+const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);
+const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;
+const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;
+const has = (no) => lines(no).length > 0;`;
+
+// W1: what a partner's 13012 (Due To – Stabyl Payments) says is open, posted and still to post
+const IC_DUE = `function icDue(partner) {
+  pm.collectionVariables.unset("icDue_" + partner);
+  pm.collectionVariables.unset("icRch_" + partner);
+  // Fee recharges (KongaPay from Settyl, Mercury from Stabyl, Inc.) sit on the partner's 13011, apart from the trade's 13012; only Stabyl Payments owes them
+  const rc = pm.response.json().find((x) => x.account_no === "13011") || {};
+  const rPosted = Number(rc.net || 0), rOpen = Math.round((rPosted + Number(rc.pending || 0)) * 100) / 100;
+  const rAmount = Math.round(Math.min(rOpen, rPosted) * 100) / 100;
+  if (rAmount >= 0.01) {
+    pm.collectionVariables.set("icRch_" + partner, JSON.stringify({ partner, payer: "STABYL-PAY", amount: rAmount, balance: "RECHARGE" }));
+    console.log(partner + ": STABYL-PAY pays recharges " + rAmount);
+  } else console.log(partner + ": no fee recharge open (posted " + rPosted + ", with pending " + rOpen + ")");
+  const a = pm.response.json().find((x) => x.account_no === "13012") || {};
+  const posted = Number(a.net || 0), open = Math.round((posted + Number(a.pending || 0)) * 100) / 100; // debit = owed by Stabyl Payments
+  const spOwes = open > 0;
+  const amount = Math.round(Math.min(Math.abs(open), Math.abs(posted)) * 100) / 100;
+  if (amount < 0.01 || Math.sign(open) !== Math.sign(posted)) return console.log(partner + ": nothing open to settle (posted " + posted + ", with pending " + open + ")");
+  if (partner === "SETTYL" && !spOwes) return console.log("SETTYL: Settyl holds NGN " + amount + " of client naira for open trades; it clears through the trades, not in cash");
+  pm.collectionVariables.set("icDue_" + partner, JSON.stringify({ partner, payer: spOwes ? "STABYL-PAY" : partner, amount }));
+  console.log(partner + ": " + (spOwes ? "STABYL-PAY" : partner) + " pays " + amount);
+}`;
+const exec = (s) => s.split("\n");
+const raw = (body) => (typeof body === "string" ? body : JSON.stringify(body, null, 2));
+const jsonBody = (body) => ({ mode: "raw", raw: raw(body), options: { raw: { language: "json" } } });
+const url = (p) => {
+  const [pathPart, q] = p.split("?");
+  return { raw: `{{baseUrl}}${p}`, host: ["{{baseUrl}}"], path: pathPart.split("/").filter(Boolean), ...(q ? { query: q.split("&").map((kv) => ({ key: kv.split("=")[0], value: kv.split("=").slice(1).join("=") })) } : {}) };
+};
+const savesCode = (save) => Object.entries(save).map(([k, p]) => `if (r && r.${p.split(".").join("?.")}) pm.collectionVariables.set(${JSON.stringify(k)}, r.${p});`).join("\n");
+const checksCode = (checks) => checks.map(([label, actual, expected]) => `pm.test(${JSON.stringify(label)}, () => pm.expect(${actual}).to.eql(${JSON.stringify(expected)}));`).join("\n");
+
+function eventItem(sc, s) {
+  const code = s.ext || s.name.split(" ")[0].replace(/[^A-Za-z0-9]/g, "");
+  const n = (sc.counter[code] = (sc.counter[code] || 0) + 1);
+  const ext = `PM-SC-${sc.id}-${code}${n > 1 ? `-${n}` : ""}-{{runTag}}`;
+  const body = { direct: true, event_type: s.event_type, external_id: ext, value_date: `{{${s.date}}}`, payload: s.payload };
+  const tests = [HELPERS, savesCode(s.save), checksCode(s.checks)].filter(Boolean).join("\n");
+  return {
+    name: s.name,
+    event: [{ listen: "test", script: { type: "text/javascript", exec: exec(tests) } }],
+    request: { method: "POST", header: [{ key: "Content-Type", value: "application/json" }, ...(s.allowRecorded ? [{ key: "X-Scenario-Expect", value: "posted,recorded" }] : [])], body: jsonBody(body), url: url("/events"), description: `${s.event_type} — posts to Business Central.` },
+  };
+}
+function callItem(s) {
+  const events = [];
+  if (s.pre) events.push({ listen: "prerequest", script: { type: "text/javascript", exec: exec(s.pre) } });
+  const test = [s.script.replace("{{IC_DUE}}", IC_DUE), s.save && Object.keys(s.save).length ? `const r = pm.response.json();\n${savesCode(s.save)}` : "", s.checks.length ? `${HELPERS}\n${checksCode(s.checks)}` : ""].filter(Boolean).join("\n");
+  events.push({ listen: "test", script: { type: "text/javascript", exec: exec(test) } });
+  return {
+    name: s.name,
+    event: events,
+    request: { method: s.method, header: s.body ? [{ key: "Content-Type", value: "application/json" }] : [], ...(s.body ? { body: jsonBody(s.body) } : {}), url: url(s.url) },
+  };
+}
+const folder = (sc) => {
+  sc.counter = {};
+  return { name: sc.name, description: sc.description, item: sc.steps.map((s) => (s.kind === "event" ? eventItem(sc, s) : callItem(s))) };
+};
+
+const setup = {
+  name: "00 Setup",
+  description: "Starts a run (new runTag and dates) and checks the key. The run stops here if the key can't post direct.",
+  item: [
+    {
+      name: "Who am I (technical user, direct)",
+      event: [
+        { listen: "prerequest", script: { type: "text/javascript", exec: exec(`${DATES}\ninitRun(true);`) } },
+        {
+          listen: "test",
+          script: {
+            type: "text/javascript",
+            exec: exec(`pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const me = pm.response.json();
+const ok = (me.perms || []).includes("direct");
+pm.test("can post direct", () => pm.expect(ok, "this key can't post direct: use the technical user's key").to.be.true);
+if (!ok) pm.execution.setNextRequest(null);
+console.log("run", pm.collectionVariables.get("runTag"), "dates", pm.collectionVariables.get("dLock"), pm.collectionVariables.get("d0"), pm.collectionVariables.get("d1"), pm.collectionVariables.get("d2"));`),
+          },
+        },
+      ],
+      request: { method: "GET", header: [], url: url("/auth/me") },
+    },
+  ],
+};
+
+const collection = {
+  info: {
+    name: "Stabyl trade scenarios – OTC, Stabyl Pro and cNGN → BC",
+    schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    description: `Worked trades for every OTC, Stabyl Pro and cNGN flow the console posts, each step posted to Business Central with direct: true (staged, approved and posted in one call). Generated by postman/scripts/build-trade-scenarios.mjs: edit that, not this file.
+
+Set up: select an environment with \`baseUrl\` and \`apiKey\` (the technical user's key, type secret). Without one, \`baseUrl\` is production (stacc.loyacc.com).
+
+Run the whole collection in order (folder 00 starts a run: new external IDs, so it can be run again and again). Value dates are today − 10 (dLock), − 3 (d0), − 2 (d1) and − 1 (d2); set \`runDate\` to run as of another day. They must fall inside BC's allowed posting dates. Against a local server in simulated mode, set \`expectSimulated\` to true.
+
+Folders 01–17 are OTC (NGN-USD unless named; the USD-NGN corridor is not included), P1–P7 Stabyl Pro, N1–N4 cNGN, W1 settles intercompany, W2 runs the month's Bridge invoice, W3 reads the controls.`,
+  },
+  auth: { type: "bearer", bearer: [{ key: "token", value: "{{apiKey}}", type: "string" }] },
+  event: [
+    { listen: "prerequest", script: { type: "text/javascript", exec: exec(`${DATES}\ninitRun(false);`) } },
+    { listen: "test", script: { type: "text/javascript", exec: exec(SHARED_TEST) } },
+  ],
+  variable: [
+    { key: "baseUrl", value: "https://stacc.loyacc.com/api/v1" },
+    { key: "runDate", value: "" },
+    { key: "expectSimulated", value: "" },
+    ...["runTag", "rt", "dLock", "d0", "d1", "d2", "period"].map((key) => ({ key, value: "" })),
+  ],
+  item: [setup, ...otc.map(folder), ...pro.map(folder), ...cngn.map(folder), ...wrapup.map(folder)],
+};
+
+fs.writeFileSync(OUT, `${JSON.stringify(collection, null, 2)}\n`);
+const count = collection.item.reduce((n, f) => n + f.item.length, 0);
+console.log(`Wrote ${path.relative(process.cwd(), OUT)}: ${collection.item.length} folders, ${count} requests`);

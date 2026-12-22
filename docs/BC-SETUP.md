@@ -142,7 +142,7 @@ Approve a staged journal as the checker and choose **Post**. The service then:
 
 BC errors such as a posting date outside the allowed range, an unknown dimension value or an unbalanced document come back on the journal as `failed`, with BC's message. If one company posts and the next fails, the journal is marked **partly posted**. It keeps its document numbers and can only be posted again (not corrected): posting again checks BC and sends only the documents that are missing. The same applies if a request times out. Throttled requests (HTTP 429) are retried with backoff; a posting batch is never resent on 503/504, because BC may already have run it.
 
-Treasury: BR1 (Bridge USDB rewards) is dated on or before 2026-10-31, so Stabyl Payments' allowed posting dates must start by then (`--posting-window 2026-10-01..2026-12-31`). Leave 10325 without a currency code: it holds USDB and OUSD, told apart by the ASSET dimension. Postman folder *7 Treasury cycle* posts the whole cycle and reconciles it (README, Treasury events).
+Treasury: BR1 (Bridge USDB rewards) is dated on or before 2026-10-31, so Stabyl Payments' allowed posting dates must start by then (`--posting-window 2026-10-01..2026-12-31`). Leave 10325 without a currency code: it holds USDB and OUSD, told apart by the ASSET dimension. Postman folder *7 Treasury cycle* posts the whole cycle and reconciles it (README, Treasury events). `postman/Stabyl-trade-scenarios.postman_collection.json` posts a worked trade for every OTC, Stabyl Pro and cNGN flow, dated in the last ten days (README, Trade scenarios).
 
 Document numbers are at most 20 characters (BC's limit), e.g. `OTC-261210-0036`; corridor and route are on every line as dimensions.
 

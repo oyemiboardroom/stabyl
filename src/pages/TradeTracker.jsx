@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, Plus, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, Layers, Plus, RefreshCw, X } from "lucide-react";
 import { api, arbitrage } from "@/lib/api";
 import { notify } from "@/lib/toast";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -75,6 +75,10 @@ export default function TradeTracker() {
             <button type="button" className="btn btn-ghost" onClick={load}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </button>
+            {/* A batch C3: tick the deposits of several trades awaiting conversion */}
+            <Link to="/new" search={{ rule: "otc.conversion_executed" }} className="btn btn-ghost" title="One C3 over several trades' deposits: it gets its own trade ID and posts by client">
+              <Layers className="h-3.5 w-3.5" /> Batch convert
+            </Link>
             <Link to="/new" className="btn btn-primary">
               <Plus className="h-3.5 w-3.5" /> New entry
             </Link>
@@ -125,7 +129,7 @@ export default function TradeTracker() {
 function TradeCard({ t, expanded, onToggle, onChanged }) {
   const [arbFill, setArbFill] = useState(null);
   const st = STATES[t.state] || STATES.awaiting_deposit;
-  const base = t.reverse ? t.reverse.held : t.prefunded ? t.converted : t.deposited;
+  const base = t.reverse ? t.reverse.held : t.prefunded || t.batch_of?.length ? t.converted : t.deposited;
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
       <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] items-center gap-4 px-5 py-4 text-left hover:bg-secondary/40">
@@ -133,7 +137,7 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
         <div className="min-w-0">
           <p className="font-mono text-[13px] tracking-tight">{t.trade_id}</p>
           <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
-            {t.client_name || t.client_id || "No client"} · {t.route || "no route"}
+            {t.batch_of?.length ? `Batch of ${t.batch_of.join(", ")}` : t.client_name || t.client_id || "No client"} · {t.route || (t.batched_into ? "in batch" : "no route")}
             {t.prefunded ? " · pre-funded" : ""}
             {(t.received_into || []).filter((k) => k !== "KONGAPAY").map((k) => ` · paid to ${k === "KONGAPAY_DIRECT" ? "KongaPay direct" : k === "WEMA" ? "Wema" : "Providus"}`).join("")} · {formatDate(t.value_date)}
           </p>
@@ -294,7 +298,13 @@ function FillBar({ t, base }) {
           </>
         ) : (
           <>
-            {t.fills.length} fill{t.fills.length === 1 ? "" : "s"} · {ngn(t.converted)} of {ngn(base)} converted
+            {t.batched_into ? (
+              <>Converted in batch {t.batched_into.trade_id} · {ngn(t.converted)} of {ngn(base)} · payout and C4 are on the batch</>
+            ) : (
+              <>
+                {t.fills.length} fill{t.fills.length === 1 ? "" : "s"} · {ngn(t.converted)} of {ngn(base)} converted
+              </>
+            )}
             {t.unfilled > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {ngn(t.unfilled)} unfilled</span> : null}
           </>
         )}
@@ -454,7 +464,7 @@ const REROUTES = ["B-DIRECT", "B-VIA", "B-INC"];
 const todayIso = () => new Date().toISOString().slice(0, 10);
 function ArbitrageModal({ t, f, onClose, onDone }) {
   const asset = f.holding?.asset || "USDT";
-  const [form, setForm] = useState({ amount_sold: f.holding?.amount ?? "", proceeds_ngn: "", lp_rate: "", route: "B-DIRECT", lp_code: "LP01", value_date: todayIso() });
+  const [form, setForm] = useState({ amount_sold: f.holding?.amount ?? "", proceeds_ngn: "", sale_rate: "", lpOnly: false, lp_rate: "", route: "B-DIRECT", lp_code: "LP01", value_date: todayIso() });
   const [check, setCheck] = useState(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(null);
@@ -466,8 +476,11 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
   }, [onClose]);
   // Amounts may be typed with thousands separators (1,440 or 10 068 963)
   const amount = (v) => Number(String(v ?? "").replace(/[,\s]/g, ""));
-  const body = { fill: f.fill, asset, amount_sold: amount(form.amount_sold), proceeds_ngn: amount(form.proceeds_ngn), lp_rate: amount(form.lp_rate), route: form.route, lp_code: form.lp_code.trim().toUpperCase(), value_date: form.value_date };
-  const ready = body.amount_sold > 0 && body.proceeds_ngn > 0 && body.lp_rate > 0 && /^LP\d{2}$/.test(body.lp_code);
+  // Sell only what the LP needs: the server sizes the sale from the order-book price (sale_rate) and
+  // keeps the rest of the coin on the desk, so the gain stays in the coin, not naira
+  const common = { fill: f.fill, asset, lp_rate: amount(form.lp_rate), route: form.route, lp_code: form.lp_code.trim().toUpperCase(), value_date: form.value_date };
+  const body = form.lpOnly ? { ...common, sale_rate: amount(form.sale_rate) } : { ...common, amount_sold: amount(form.amount_sold), proceeds_ngn: amount(form.proceeds_ngn) };
+  const ready = (form.lpOnly ? body.sale_rate > 0 : body.amount_sold > 0 && body.proceeds_ngn > 0) && body.lp_rate > 0 && /^LP\d{2}$/.test(body.lp_code);
   // Dry run as the form changes
   useEffect(() => {
     if (!ready) return setCheck(null);
@@ -484,7 +497,7 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [ready, form.amount_sold, form.proceeds_ngn, form.lp_rate, form.route, form.lp_code, form.value_date]);
+  }, [ready, form.lpOnly, form.sale_rate, form.amount_sold, form.proceeds_ngn, form.lp_rate, form.route, form.lp_code, form.value_date]);
   async function submit() {
     setBusy(true);
     setFailed(null);
@@ -509,6 +522,8 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
     ? [
         ["USD owed to the beneficiary (unchanged)", formatMoney(rr.usd_owed, "USD")],
         ["Sale rate (NGN per USD)", rate(rr.sale_rate)],
+        ...(form.lpOnly && check?.sizing ? [[`${asset} to sell`, formatMoney(check.sizing.amount_sold, asset)], [`Naira the sale raises`, ngn(check.sale?.payload?.proceeds_ngn ?? check.sizing.amount_sold * check.sizing.sale_rate)]] : []),
+        ...(rr.coin_kept != null ? [[`${asset} kept on the desk (the desk's own)`, formatMoney(rr.coin_kept, asset)]] : []),
         [`Naira paid to ${body.lp_code} @ ${rate(body.lp_rate)}`, ngn(rr.ngn_to_lp)],
         ["Naira left on 10310 (the desk's own)", ngn(rr.ngn_left)],
         ["Arbitrage gain (40130)", `${formatMoney(rr.gain_usd, "USD")} · ${ngn(rr.gain_ngn)}`, rr.gain_usd < 0],
@@ -533,8 +548,20 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
           </button>
         </div>
         <div className="grid grid-cols-2 gap-3 px-5 py-4">
-          {field(`${asset} sold`, "amount_sold", { inputMode: "decimal" })}
-          {field("Naira received (NGN)", "proceeds_ngn", { inputMode: "decimal", placeholder: "from the Pro fill" })}
+          <label className="col-span-2 flex items-start gap-2 text-[12px]">
+            <input type="checkbox" checked={form.lpOnly} onChange={(e) => setForm((x) => ({ ...x, lpOnly: e.target.checked }))} className="mt-0.5" />
+            <span>
+              Sell only what the LP needs, and keep the gain in {asset}. The {asset} to sell is the LP's naira ÷ the order-book price, rounded up. Once the Pro fill is done, untick this and enter the actual {asset} sold and naira received if they differ.
+            </span>
+          </label>
+          {form.lpOnly ? (
+            <div className="col-span-2">{field(`Order-book price (NGN per ${asset})`, "sale_rate", { inputMode: "decimal" })}</div>
+          ) : (
+            <>
+              {field(`${asset} sold`, "amount_sold", { inputMode: "decimal" })}
+              {field("Naira received (NGN)", "proceeds_ngn", { inputMode: "decimal", placeholder: "from the Pro fill" })}
+            </>
+          )}
           {field("LP rate (NGN per USD)", "lp_rate", { inputMode: "decimal" })}
           <label className="block">
             <span className="eyebrow">Route</span>
@@ -549,7 +576,7 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
         </div>
         <div className="border-t border-border px-5 py-4">
           {!ready ? (
-            <p className="text-[12px] text-muted-foreground">Enter the naira received, the LP's rate and its code (LP01…LP99) to see the figures. Amounts must be numbers.</p>
+            <p className="text-[12px] text-muted-foreground">Enter the naira received (or the order-book price), the LP's rate and its code (LP01…LP99) to see the figures. Amounts must be numbers.</p>
           ) : !check ? (
             <p className="text-[12px] text-muted-foreground">Working out the figures…</p>
           ) : (

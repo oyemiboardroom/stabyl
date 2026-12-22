@@ -10,7 +10,7 @@ const ENDPOINTS = [
   ["POST", "/api/v1/events", "Stage one platform event. 201 with the journal (status draft, or failed with errors). 409 if external_id was already received."],
   ["POST", "/api/v1/events/batch", "Stage up to 500 events. 207 with a result per event."],
   ["POST", "/api/v1/events/preview", "Dry run: build and validate the journal without storing it."],
-  ["POST", "/api/v1/trades/{trade_id}/arbitrage", "Route A arbitrage after A2: { fill?, amount_sold?, proceeds_ngn, lp_rate, route: B-DIRECT | B-VIA | B-INC, lp_code, value_date?, external_id?, direct? } stages the arbitrage sale (A2X) and the re-route C3 (C3R) together; if the C3R fails, both are rejected (422). ?dry_run=true returns the figures: usd_owed, ngn_to_lp, ngn_left, gain_usd."],
+  ["POST", "/api/v1/trades/{trade_id}/arbitrage", "Route A arbitrage after A2: { fill?, amount_sold?, proceeds_ngn?, sale_rate? (with no amount_sold: sell only the coin the LP needs at this NGN-per-coin price, rounded up; the rest stays on the desk), lp_rate, route: B-DIRECT | B-VIA | B-INC, lp_code, value_date?, external_id?, direct? } stages the arbitrage sale (A2X) and the re-route C3 (C3R) together; if the C3R fails, both are rejected (422). ?dry_run=true returns the figures: usd_owed, ngn_to_lp, ngn_left, gain_usd."],
   ["GET", "/api/v1/journals", "Staging queue. Filters: status, product, q, account, company, from, to, limit."],
   ["GET", "/api/v1/journals/{id}", "One journal (by JRN id or external_id) with documents, lines, errors and history."],
   ["GET", "/api/v1/journals/{id}/bc-request", "The exact OData $batch request that will be sent to Business Central."],

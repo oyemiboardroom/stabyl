@@ -1,7 +1,7 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
 import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, CREDIT_TERMS_DAYS, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode } from "./engine.js";
-import { PORTAL_BALANCE, WITHDRAWALS, withdrawalChecks } from "./balanceChecks.js";
+import { BRIDGE_FLOAT_ACCOUNT, PORTAL_BALANCE, WITHDRAWALS, bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
 import { buildBcRequest, livePost, renameCustomer, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
@@ -1145,6 +1145,10 @@ export function tradeTracker(query = {}) {
   }
   const live = (j) => LEDGER_STATUSES.includes(j.status) || j.status === "recorded";
   const brief = (j) => ({ id: j.id, step: j.step, event_type: j.event_type, status: j.status, failure_stage: j.failure_stage || null, document_no: j.document_no, value_date: j.value_date, amount_ngn: ngn(j.payload?.amount_ngn) || null });
+  // A batch C3 converts several trades' deposits under a trade ID of its own: each deposit → the
+  // batch C3 that took it, so the client trades show as converted there, not awaiting conversion
+  const batchOf = new Map();
+  for (const j of js) if (j.event_type === EV.C3 && live(j)) for (const src of j.funding?.sources || []) batchOf.set(src, j);
   const rows = [];
   for (const [tradeId, all] of byTrade) {
     const ok = all.filter(live);
@@ -1155,8 +1159,12 @@ export function tradeTracker(query = {}) {
     const p = { ...(first.payload || {}), ...(lock?.payload || {}) };
     const due = lock ? lockDue(lock.payload) : null;
     const deposited = r2(deposits.reduce((t, j) => t + depositOf(j), 0));
+    // Converted in another trade's batch C3: this trade's leg of it
+    const batch = !of(EV.C3).length ? deposits.concat(prefunding).map((d) => batchOf.get(d.id)).find((b) => b && String(b.payload?.trade_id) !== tradeId) || null : null;
+    const batchLeg = batch ? (batch.payload?.legs || []).find((l) => String(l.trade_id) === tradeId) || null : null;
+    const batchedNgn = batch ? r2(batchLeg ? (batchLeg.principal_ngn != null ? ngn(batchLeg.principal_ngn) + ngn(batchLeg.fee_ngn) : ngn(batchLeg.amount_ngn)) : deposited) : 0;
     const refunded = r2(refunds.reduce((t, j) => t + ngn(j.payload?.amount_ngn) + ngn(j.payload?.cancellation_fee_ngn), 0));
-    const unfilled = deposits.length ? openIn(lotBookFor(deposits.map((j) => j.id)), "21010", true) : 0;
+    const unfilled = batch ? 0 : deposits.length ? openIn(lotBookFor(deposits.map((j) => j.id)), "21010", true) : 0;
     const prefunded = prefunding.length > 0 || c3s.some((j) => isTrue(j.payload?.prefunded));
     const pf = prefunding.length ? prefundState(ok, now().slice(0, 10)) : null;
     // Cost of funds (P6 interest + P7 markup), shared across the fills by the naira each converted
@@ -1273,6 +1281,8 @@ export function tradeTracker(query = {}) {
             : "in_progress"
       : !deposits.length && !prefunding.length && !c3s.length
       ? "awaiting_deposit"
+      : batch
+        ? "in_progress" // set from the batch trade's state below
       : !c3s.length
         ? refunded > 0.005 && unfilled <= 0.005 ? "refunded" : "awaiting_conversion"
         : unfilled > 0.005
@@ -1297,7 +1307,7 @@ export function tradeTracker(query = {}) {
           : [{ kind: "next", code: "C2", event_type: EV.C2, label: "Deposit" }, ...(rev ? [] : [{ kind: "prefund", code: "P1", event_type: P1, label: "Pre-fund" }])]),
       );
     // A top-up: the lock is short, or there is no lock (nothing due, so a further deposit is always a top-up)
-    else if ((short || !lock) && deposits.length && !prefunding.length && !c3s.length) actions.push({ kind: "topup", code: "C2", event_type: EV.C2, label: "Top-up" });
+    else if ((short || !lock) && deposits.length && !prefunding.length && !c3s.length && !batch) actions.push({ kind: "topup", code: "C2", event_type: EV.C2, label: "Top-up" });
     const sources = (unfilled > 0.005 ? deposits : prefunding.length && !c3s.length ? prefunding : []).map((j) => j.id);
     // A pre-funded trade after its payout (P1, P2, C3, payout, P6, P3, P4, C4, P5): interest accrues
     // (P6) until the facility is repaid; the client pays the receivable (P3, links to the P2) once
@@ -1362,10 +1372,14 @@ export function tradeTracker(query = {}) {
       // Where the deposits landed, and the naira not yet in 10130
       received_into: [...new Set([...deposits, ...of(P3)].map(receivedKey))],
       unswept: unswept.map(({ sources, ...u }) => u),
-      converted: rev ? rev.sold : converted,
+      converted: rev ? rev.sold : batch ? batchedNgn : converted,
+      // Converted in a batch C3 under another trade ID (its fills, payout and C4 are there)
+      batched_into: batch ? { trade_id: String(batch.payload?.trade_id || ""), c3_id: batch.id, document_no: batch.document_no || null, status: batch.status } : null,
+      // A batch trade: the client trades whose deposits its C3 converted
+      batch_of: c3s.flatMap((c) => (c.payload?.legs || []).map((l) => l.trade_id)).filter((x, i, a) => x && x !== tradeId && a.indexOf(x) === i),
       refunded,
       unfilled: rev ? rev.unsold : unfilled,
-      filled_pct: rev ? (rev.held > 0 ? Math.min(100, r2((rev.sold / rev.held) * 100)) : null) : deposited > 0 ? Math.min(100, r2((converted / deposited) * 100)) : null,
+      filled_pct: rev ? (rev.held > 0 ? Math.min(100, r2((rev.sold / rev.held) * 100)) : null) : deposited > 0 ? Math.min(100, r2(((batch ? batchedNgn : converted) / deposited) * 100)) : null,
       // USD-NGN: the naira owed to the client after the sale, moved to Settyl and paid
       reverse: rev ? { asset: rev.asset, held: rev.held, sold: rev.sold, payable_ngn: rev.payable, to_settyl_ngn: rev.moved, paid_ngn: rev.paid, margin_ngn: rev.margin, remitted_ngn: rev.remitted, gross_pnl_ngn: revEcon?.gross ?? null } : null,
       destination,
@@ -1385,10 +1399,13 @@ export function tradeTracker(query = {}) {
       issues,
     });
   }
+  // A trade converted in a batch follows the batch trade: settling until its fills complete
+  const rowOf = new Map(rows.map((r) => [r.trade_id, r]));
+  for (const r of rows) if (r.batched_into) r.state = rowOf.get(r.batched_into.trade_id)?.state === "complete" ? "complete" : "in_progress";
   const q = String(query.q || "").trim().toLowerCase();
   const filtered = rows
     .filter((r) => !query.state || query.state === "all" || (query.state === "open" ? r.state !== "complete" && r.state !== "refunded" : r.state === query.state))
-    .filter((r) => !q || [r.trade_id, r.client_id, r.client_name, ...r.fills.map((f) => f.c3.document_no)].some((v) => String(v || "").toLowerCase().includes(q)))
+    .filter((r) => !q || [r.trade_id, r.client_id, r.client_name, r.batched_into?.trade_id, ...(r.batch_of || []), ...r.fills.map((f) => f.c3.document_no)].some((v) => String(v || "").toLowerCase().includes(q)))
     .reverse();
   const counts = Object.fromEntries(TRACKER_STATES.map((s) => [s, rows.filter((r) => r.state === s).length]));
   return { as_of: now().slice(0, 10), counts, total: rows.length, rows: filtered };
@@ -1410,6 +1427,26 @@ export async function stageArbitrage(tradeId, body = {}, actor, { dryRun = false
   const lpCode = String(body.lp_code || "").toUpperCase();
   const lpRate = ngn(body.lp_rate);
   const base = String(body.external_id || `${tradeId}-${fill}-ARB-${Date.now()}`);
+  const checks = [];
+  // Sell only what the LP needs: with sale_rate (the order-book price, NGN per coin) and no
+  // amount_sold, the coin to sell is the LP's naira (USD owed × lp_rate) ÷ sale_rate, rounded up
+  // to the cent so the naira covers it, and proceeds_ngn = that × sale_rate unless sent. The rest of
+  // the coin A2 bought stays on the desk's hot wallet (HOLDER = OWN): the gain is kept in the coin,
+  // not naira. Without sale_rate the whole coin is sold, as before.
+  const saleRateIn = ngn(body.sale_rate);
+  const a2 = live.filter((j) => j.event_type === "otc.desk_purchase" && j.payload?.trade_id === c3.payload.trade_id && fillOf(j) === fill).at(-1);
+  const held = a2 ? r2(ngn(a2.payload.amount_received)) : null;
+  let sizing = null;
+  let amountSold = hasValue(body.amount_sold) ? ngn(body.amount_sold) : null;
+  let proceedsIn = hasValue(body.proceeds_ngn) ? ngn(body.proceeds_ngn) : null;
+  if (hasValue(body.sale_rate) && !(saleRateIn > 0)) checks.push("sale_rate must be positive (NGN per coin on the order book)");
+  if (saleRateIn > 0 && amountSold == null && lpRate > 0) {
+    const ngnNeeded = r2(c3Economics(c3.payload).usdOwed * lpRate);
+    amountSold = Math.ceil(r2((ngnNeeded / saleRateIn) * 100)) / 100;
+    if (held != null && amountSold - held > 0.005) checks.push(`The LP needs NGN ${fmtNum(ngnNeeded)}: ${fmtNum(amountSold)} at ${fmtNum(saleRateIn)}, more than the ${fmtNum(held)} A2 bought`);
+    if (proceedsIn == null) proceedsIn = r2(amountSold * saleRateIn);
+    sizing = { mode: "LP_ONLY", sale_rate: saleRateIn, ngn_needed: ngnNeeded, amount_sold: amountSold, coin_held: held, coin_kept: held != null ? r2(Math.max(held - amountSold, 0)) : null };
+  } else if (saleRateIn > 0 && proceedsIn == null && amountSold != null) proceedsIn = r2(amountSold * saleRateIn);
   const saleEvent = {
     event_type: ARB,
     external_id: `${base}-A2X`,
@@ -1419,8 +1456,8 @@ export async function stageArbitrage(tradeId, body = {}, actor, { dryRun = false
       ...(fill > 1 ? { fill_seq: fill } : {}),
       funding_journal_id: c3.id,
       ...(hasValue(body.asset) ? { asset: body.asset } : {}),
-      ...(hasValue(body.amount_sold) ? { amount_sold: ngn(body.amount_sold) } : {}),
-      proceeds_ngn: ngn(body.proceeds_ngn),
+      ...(amountSold != null ? { amount_sold: amountSold } : {}),
+      proceeds_ngn: proceedsIn ?? 0,
     },
   };
   const rerouteEvent = (saleId) => ({
@@ -1436,19 +1473,19 @@ export async function stageArbitrage(tradeId, body = {}, actor, { dryRun = false
     const saleRate = saleUsd ? proceedsNgn / saleUsd : null;
     const gainUsd = saleRate ? r2(usd - r2(ngnToLp / saleRate)) : null;
     const ar = Number(actualBuy(c3.payload)) || 0;
-    return { usd_owed: usd, sale_rate: saleRate ? Math.round(saleRate * 10000) / 10000 : null, ngn_to_lp: ngnToLp, ngn_left: r2(proceedsNgn - ngnToLp), gain_usd: gainUsd, gain_ngn: gainUsd != null ? r2(gainUsd * ar) : null };
+    const sold = amountSold ?? held;
+    return { usd_owed: usd, sale_rate: saleRate ? Math.round(saleRate * 10000) / 10000 : null, ngn_to_lp: ngnToLp, ngn_left: r2(proceedsNgn - ngnToLp), gain_usd: gainUsd, gain_ngn: gainUsd != null ? r2(gainUsd * ar) : null, amount_sold: sold, coin_kept: held != null && sold != null ? r2(Math.max(held - sold, 0)) : null };
   };
-  const checks = [];
   if (!REROUTES.includes(route)) checks.push(`route must be ${REROUTES.join(", ")}`);
   if (!/^LP\d{2}$/.test(lpCode)) checks.push("lp_code must be the LP's code (LP01…LP99)");
   if (!(lpRate > 0)) checks.push("lp_rate must be positive (NGN per USD the LP charges)");
   if (dryRun) {
     const sale = preview(saleEvent, { source });
     const saleLine = (sale.documents || []).flatMap((d) => d.lines || []).find((l) => l.account_no === "10310" && l.debit > 0);
-    const f = figures(ngn(body.proceeds_ngn), saleLine ? saleLine.debit : null);
-    if (f.ngn_left < -0.005) checks.push(`The LP needs NGN ${fmtNum(f.ngn_to_lp)}, more than the NGN ${fmtNum(ngn(body.proceeds_ngn))} the sale raises`);
+    const f = figures(proceedsIn ?? 0, saleLine ? saleLine.debit : null);
+    if (f.ngn_left < -0.005) checks.push(`The LP needs NGN ${fmtNum(f.ngn_to_lp)}, more than the NGN ${fmtNum(proceedsIn ?? 0)} the sale raises`);
     const warnings = f.gain_usd != null && f.gain_usd < 0 ? [`The arbitrage loses USD ${fmtNum(-f.gain_usd)}: the LP's rate is above the sale rate`] : [];
-    return { dry_run: true, valid: sale.valid && !checks.length, errors: [...sale.errors, ...checks], warnings: [...sale.warnings, ...warnings], trade_id: c3.payload.trade_id, fill, c3_id: c3.id, sale, reroute: { route, lp_code: lpCode, lp_rate: lpRate, ...f } };
+    return { dry_run: true, valid: sale.valid && !checks.length, errors: [...sale.errors, ...checks], warnings: [...sale.warnings, ...warnings], trade_id: c3.payload.trade_id, fill, c3_id: c3.id, sale, sizing, reroute: { route, lp_code: lpCode, lp_rate: lpRate, ...f } };
   }
   if (checks.length) throw new ApiError(422, checks.join("; "));
   const sale = submit(saleEvent, actor, { source });
@@ -1459,14 +1496,14 @@ export async function stageArbitrage(tradeId, body = {}, actor, { dryRun = false
     reject(sale.id, actor, `Arbitrage aborted: the re-route C3 ${reroute.id} failed (${(reroute.errors || []).join("; ")})`);
     return { trade_id: c3.payload.trade_id, fill, sale: find(sale.id), reroute: find(reroute.id), errors: reroute.errors || [] };
   }
-  if (!direct) return { trade_id: c3.payload.trade_id, fill, sale, reroute, errors: [], figures: figures(ngn(sale.payload?.proceeds_ngn), saleOf(sale).usd) };
+  if (!direct) return { trade_id: c3.payload.trade_id, fill, sale, reroute, errors: [], sizing, figures: figures(ngn(sale.payload?.proceeds_ngn), saleOf(sale).usd) };
   // direct: the sale first, so the re-route's link is posted when it is approved
   approve(sale.id, actor, { self: true });
   const postedSale = await post(sale.id, actor);
   if (postedSale.status !== "posted") return { trade_id: c3.payload.trade_id, fill, sale: postedSale, reroute, errors: [`${sale.id} didn't post: the re-route ${reroute.id} stays staged`] };
   approve(reroute.id, actor, { self: true });
   const postedReroute = await post(reroute.id, actor);
-  return { trade_id: c3.payload.trade_id, fill, sale: postedSale, reroute: postedReroute, errors: [], figures: figures(ngn(sale.payload?.proceeds_ngn), saleOf(sale).usd) };
+  return { trade_id: c3.payload.trade_id, fill, sale: postedSale, reroute: postedReroute, errors: [], sizing, figures: figures(ngn(sale.payload?.proceeds_ngn), saleOf(sale).usd) };
 }
 
 /**
@@ -2070,6 +2107,11 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
     const bal = withdrawalChecks(event.event_type, built.documents, liveJournals(excludeId).map((j) => j.documents || []));
     built.errors.push(...bal.errors);
     built.warnings.push(...bal.warnings);
+  }
+  // Stabyl's own USD at Bridge below the console's minimum after a payout from it: a warning
+  if (built.documents?.length) {
+    const float = bridgeFloatCheck(built.documents, liveJournals(excludeId).map((j) => j.documents || []), { opening: S().openings["STABYL-PAY"]?.[BRIDGE_FLOAT_ACCOUNT] || 0, minimum: otcCharges().bridgeFloatMinUsd });
+    built.warnings.push(...float.warnings);
   }
   built.clientToAdd = client.add;
   built.funding = link.funding;
@@ -3609,6 +3651,16 @@ export function otcChargesPut(body) {
   }
   if (body?.bridgeFee !== undefined) throw new ApiError(400, "bridgeFee is replaced by bridgeFeeSchedule: the Bridge order form by the date each amendment took effect");
   if (body?.bridgeFeeSchedule !== undefined) next.bridgeFeeSchedule = cleanBridgeSchedule(body.bridgeFeeSchedule);
+  if (body?.bridgeFloatMinUsd !== undefined) {
+    const v = Number(body.bridgeFloatMinUsd);
+    if (!Number.isFinite(v) || v < 0) throw new ApiError(400, "bridgeFloatMinUsd must be a USD amount of zero or more");
+    next.bridgeFloatMinUsd = Math.round(v * 100) / 100;
+  }
+  if (body?.mercuryPayoutFeeUsd !== undefined) {
+    const v = Number(body.mercuryPayoutFeeUsd);
+    if (!Number.isFinite(v) || v < 0) throw new ApiError(400, "mercuryPayoutFeeUsd must be a USD amount of zero or more");
+    next.mercuryPayoutFeeUsd = Math.round(v * 100) / 100;
+  }
   if (body?.serviceFeeMonthlyNgn !== undefined) {
     const v = Number(body.serviceFeeMonthlyNgn);
     if (!Number.isFinite(v) || v < 0) throw new ApiError(400, "serviceFeeMonthlyNgn must be a naira amount of zero or more");

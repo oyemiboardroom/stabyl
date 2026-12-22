@@ -486,7 +486,7 @@ export function fixedCostAllocation(cx, def, { period } = {}) {
     );
   }
   const recharge = all.filter((j) => j.status === "posted" && !String(j.event_type).startsWith("otc.mercury") && j.documents.some((d) => d.company === SP && d.lines.some((l) => l.account_no === IC.DUE_TO["STABYL-INC"] && l.credit > 0)));
-  rows.push(row({ label: `Stabyl, Inc. recharge to Stabyl Payments for ${p}`, account: IC.DUE_TO["STABYL-INC"], pass: recharge.length > 0 && recharge.every((j) => j.value_date <= close), explain: recharge.length ? "Posted" : "Not posted: book Stabyl, Inc.'s Mercury fees and shared costs (Stabyl Payments Dr expense / Cr 13016) before the close", items: recharge.map((j) => ({ journal_id: j.id, value_date: j.value_date })) }));
+  rows.push(row({ label: `Stabyl, Inc. recharge to Stabyl Payments for ${p}`, account: IC.DUE_TO["STABYL-INC"], pass: recharge.length > 0 && recharge.every((j) => j.value_date <= close), explain: recharge.length ? "Posted" : "Not posted: book Stabyl, Inc.'s shared costs (Stabyl Payments Dr expense / Cr 13016) before the close; Mercury payout fees are recharged on each B2-Inc payout", items: recharge.map((j) => ({ journal_id: j.id, value_date: j.value_date })) }));
   return result(def, cx, rows, { period: p, close_date: close });
 }
 
