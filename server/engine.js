@@ -1,5 +1,5 @@
 // Accounting event engine: event -> rule -> validated, balanced documents per company.
-import { accountByNo, companyById, COMPANY_DIM, isPostingAccount, isValidDimValue, OTC_CORRIDOR_ACCOUNTS, OTC_ROUTE_ACCOUNTS } from "./domain.js";
+import { accountByNo, companyById, COMPANY_DIM, DFNS_WALLETS, isPostingAccount, isValidDimValue, OTC_CORRIDOR_ACCOUNTS, OTC_ROUTE_ACCOUNTS } from "./domain.js";
 import { ruleByCode } from "./rules.js";
 
 const BC_DOC_NO_MAX = 20; // Gen. Journal Line / G/L Entry "Document No." is Code[20]
@@ -93,6 +93,14 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
   const p = event.payload || {};
   const missing = rule.required.filter((f) => p[f] === undefined || p[f] === null || p[f] === "");
   if (missing.length) errors.push(`Payload is missing required field(s): ${missing.join(", ")}`);
+  // A field with a list of options for this rule (rules.js RULE_OPTIONS) takes one of them. Checked
+  // once the rule has built, so a rule's own, more specific refusal is the one reported.
+  const optionErrors = [];
+  for (const [field, allowed] of Object.entries(rule.options || {})) {
+    const v = p[field];
+    if (!allowed || v === undefined || v === null || v === "") continue;
+    if (!allowed.includes(String(v).toUpperCase())) optionErrors.push(`${field} must be ${allowed.join(", ")} for ${rule.step} (${rule.code}), not ${v}`);
+  }
   if (errors.length) return { rule, product: rule.product, errors, warnings, documents: [] };
 
   const ctx = {
@@ -115,6 +123,7 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
   } catch (e) {
     return { rule, product: rule.product, errors: [`Rule ${rule.code} failed: ${e.message}`], warnings, documents: [] };
   }
+  if (optionErrors.length) return { rule, product: rule.product, errors: optionErrors, warnings, documents: [] };
 
   if (Array.isArray(out.warnings)) warnings.push(...out.warnings); // rule-level warnings (e.g. a policy still open)
   const product = out.product || rule.product;
@@ -183,6 +192,8 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
 
       // COMPANY (Global Dimension 1) always comes from the posting company; a rule cannot override it
       const dims = cleanDims({ [COMPANY_DIM]: company.dimCode, ...common, ...raw.dims, [COMPANY_DIM]: company.dimCode });
+      // A DFNS wallet line is in the hot wallet unless the rule puts it in the treasury wallet
+      if (DFNS_WALLETS.includes(acct.no) && !dims.WALLET) dims.WALLET = "HOT";
       const lineProduct = dims.PRODUCT || product;
       for (const code of requiredDims(acct, lineProduct)) {
         if (!dims[code]) docErrors.push(`${label} · ${acct.no} ${acct.name}: ${code} is mandatory`);

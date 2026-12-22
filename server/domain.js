@@ -54,10 +54,10 @@ export const ACCOUNTS = [
   A("10210", "Operating Bank – NGN", SP, "NGN", ["HOLDER"], { purpose: "Own funds; receives margin remitted by Settyl" }),
   A("10220", "Operating Bank – USD", SP, "USD", ["HOLDER"], { purpose: "Pays rail and payout fees" }),
   A("10310", "Desk Balance on Stabyl Pro – NGN", SP, "NGN", [], { purpose: "Desk naira on the exchange (Route A)" }),
-  A("10321", "DFNS Hot / Treasury Wallets – USDT", SP, "USDT", ["HOLDER", "ASSET"]),
-  A("10322", "DFNS Hot / Treasury Wallets – USDC", SP, "USDC", ["HOLDER", "ASSET"]),
-  A("10323", "DFNS Hot / Treasury Wallets – OUSD", SP, "OUSD", ["HOLDER", "ASSET"]),
-  A("10324", "DFNS Designated Wallets – cNGN (Base)", SP, "CNGN", ["HOLDER", "ASSET"]),
+  A("10321", "DFNS Hot / Treasury Wallets – USDT", SP, "USDT", ["HOLDER", "ASSET", "WALLET"]),
+  A("10322", "DFNS Hot / Treasury Wallets – USDC", SP, "USDC", ["HOLDER", "ASSET", "WALLET"]),
+  A("10323", "DFNS Hot / Treasury Wallets – OUSD", SP, "OUSD", ["HOLDER", "ASSET", "WALLET"]),
+  A("10324", "DFNS Designated Wallets – cNGN (Base)", SP, "CNGN", ["HOLDER", "ASSET", "WALLET"]),
   // Held USDB until the switch on 31 Oct 2026 (Treasury guide BR3), OUSD since: ASSET tells them apart
   A("10325", "Bridge Wallets – OUSD (USDB until 31 Oct 2026)", SP, null, ["HOLDER", "ASSET"], { purpose: "Auto-registered with Open Standard by Bridge" }),
   A("10326", "Rewards Wallet – OUSD", SP, "OUSD", ["HOLDER", "ASSET"], { purpose: "Receives the Open Standard fee" }),
@@ -225,6 +225,9 @@ export const DIMENSIONS = [
   },
   { code: "HOLDER", name: "Holder", values: ["CLIENT", "OWN"], mandatory: "Every bank and wallet line" },
   { code: "ASSET", name: "Asset", values: ["NGN", "USD", "USDT", "USDC", "OUSD", "USDB", "CNGN", "GHS", "XOF"], mandatory: "Wallets, 10440, 21110, 11710, 11810, 50135, 50140, 40310–40320" },
+  // DFNS wallets: what sits in the hot wallet and what is swept on to the treasury wallet. A wallet
+  // line a rule doesn't place is HOT (engine.js); a deposit's treasury_amount moves to TREASURY.
+  { code: "WALLET", name: "DFNS wallet", values: ["HOT", "TREASURY"], mandatory: "DFNS wallets 10321–10324" },
   { code: "COUNTERPARTY", name: "Counterparty", values: ["EXTERNAL", "DESK", "ATRIUM", "LP"], mandatory: "40210" },
   { code: "TRIGGER", name: "Rebalancing trigger", values: ["WITHDRAWAL", "TOPUP", "MIX"], mandatory: "50135, 50140 when PRODUCT = REBALANCING" },
   { code: "CUSTOMER", name: "Customer", values: ["Customer ID"], mandatory: "Per-transaction mode only" },
@@ -267,6 +270,8 @@ export const OUSD_WALLETS = [
 ];
 
 export const WALLET_BY_ASSET = { USDT: "10321", USDC: "10322", OUSD: "10323", CNGN: "10324" };
+// The DFNS wallet accounts that carry the WALLET dimension (hot or treasury)
+export const DFNS_WALLETS = Object.values(WALLET_BY_ASSET);
 
 // Stabyl Pro client-money accounts by asset (Pro guide §2, §8). The first is where a client
 // deposit or a credit client's payment lands; all of them count in the client-funds control.

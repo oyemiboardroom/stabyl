@@ -1,6 +1,7 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
 import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, CREDIT_TERMS_DAYS, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode } from "./engine.js";
+import { PORTAL_BALANCE, WITHDRAWALS, withdrawalChecks } from "./balanceChecks.js";
 import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
 import { buildBcRequest, livePost, renameCustomer, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
@@ -253,9 +254,9 @@ function resolveClient(event, source) {
         add = { id, name: String(p.client_name || "").trim() || id };
         warnings.push(`Client ${id} is new: it will be added to the client list when staged`);
       }
-    } else if (isConsole(source) && CLIENT_STEPS.has(event.event_type)) {
-      if (c.status !== "active") errors.push(`${c.id} (${c.name}) is inactive: reactivate it under Clients, or pick another client`);
-      p.client_name = c.name; // the list's name, so it can't drift from the ID
+    } else if (isConsole(source)) {
+      if (CLIENT_STEPS.has(event.event_type) && c.status !== "active") errors.push(`${c.id} (${c.name}) is inactive: reactivate it under Clients, or pick another client`);
+      if ("client_name" in p || CLIENT_STEPS.has(event.event_type)) p.client_name = c.name; // the list's name, so it can't drift from the ID
     }
   }
   // A deposit on a rate-locked trade is for the lock's client
@@ -2052,6 +2053,12 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {} });
   built.errors.unshift(...client.errors, ...variantErrors, ...bridge.errors, ...reverse.errors, ...deposit.errors, ...link.errors);
   built.warnings.push(...client.warnings, ...lockWarnings, ...deposit.warnings, ...reverse.warnings, ...repayment, ...(link.warnings || []));
+  // A withdrawal can't take more than the client has; a short hot wallet is a warning
+  if (WITHDRAWALS.has(event.event_type) && built.documents?.length) {
+    const bal = withdrawalChecks(event.event_type, built.documents, liveJournals(excludeId).map((j) => j.documents || []));
+    built.errors.push(...bal.errors);
+    built.warnings.push(...bal.warnings);
+  }
   built.clientToAdd = client.add;
   built.funding = link.funding;
   built.assignedTradeId = started || link.assigned || null;
@@ -2722,16 +2729,19 @@ const PRO_KIND = {
   "pro.ngn_withdrawal": "withdrawal", "pro.usd_withdrawal": "withdrawal", "pro.stablecoin_withdrawal": "withdrawal", "pro.multigate_payout": "withdrawal",
   "pro.credit_trade": "credit", "pro.credit_trade_funded": "credit", "pro.credit_trade_closeout": "credit",
   "pro.trading_fee": "fee", "pro.fee_sweep": "sweep",
+  // cNGN (its own product) counts in the client's NGN balance on the Pro portal
+  "cngn.client_deposit": "deposit", "cngn.client_withdrawal": "withdrawal",
 };
 // The rules a client's deposit and withdrawal take, by asset (the asset field only where the rule has one)
 const PRO_RAILS = (asset) =>
   asset === "NGN" ? { deposit: "pro.ngn_deposit", withdrawal: "pro.ngn_withdrawal", asset: false }
   : asset === "USD" ? { deposit: "pro.usd_deposit", withdrawal: "pro.usd_withdrawal", asset: false }
   : asset === "GHS" || asset === "XOF" ? { deposit: "pro.multigate_deposit", withdrawal: "pro.multigate_payout", asset: true }
+  : asset === "CNGN" ? { deposit: "cngn.client_deposit", withdrawal: "cngn.client_withdrawal", asset: false } // cNGN is its own product (CD1–CD3), with its deposit fee
   : { deposit: "pro.stablecoin_deposit", withdrawal: "pro.stablecoin_withdrawal", asset: true };
 export function proTracker(query = {}) {
   const today = now().slice(0, 10);
-  const all = S().journals.filter((j) => j.product === "PRO" && inThisLedger(j) && j.status !== "rejected" && PRO_KIND[j.event_type]);
+  const all = S().journals.filter((j) => (j.product === "PRO" || (j.product === "CNGN" && j.event_type.startsWith("cngn.client_"))) && inThisLedger(j) && j.status !== "rejected" && PRO_KIND[j.event_type]);
   all.sort((a, b) => String(a.value_date).localeCompare(String(b.value_date)) || String(a.created_at || "").localeCompare(String(b.created_at || "")));
   const live = (j) => LEDGER_STATUSES.includes(j.status) || j.status === "recorded";
   const spLines = (j) => (j.documents || []).filter((d) => d.company === "STABYL-PAY").flatMap((d) => d.lines || []);
@@ -2846,6 +2856,17 @@ export function proTracker(query = {}) {
         net: add(null, ({ m }) => m.client_change),
       };
     });
+    // The Pro portal's balances (TigerBeetle): NGN (NGN + cNGN) and USD (USD + the coins), at face value
+    const portal = [];
+    for (const b of balances) {
+      const ccy = PORTAL_BALANCE[b.asset] || b.asset;
+      let p = portal.find((x) => x.currency === ccy);
+      if (!p) portal.push((p = { currency: ccy, assets: [], deposited: 0, withdrawn: 0, credit: 0, fees: 0, net: 0 }));
+      p.assets.push(b.asset);
+      for (const k of ["deposited", "withdrawn", "credit", "fees", "net"]) p[k] = r2(p[k] + b[k]);
+    }
+    const rank = (c) => ({ NGN: 0, USD: 1 })[c] ?? 2;
+    portal.sort((a, b) => rank(a.currency) - rank(b.currency) || a.currency.localeCompare(b.currency));
     const mine = credit.filter((t) => t.client_id === c.client_id);
     const openCredit = mine.filter((t) => t.open > 0.005);
     const state = openCredit.some((t) => t.overdue) ? "credit_overdue" : openCredit.length ? "credit_open" : "active";
@@ -2864,6 +2885,7 @@ export function proTracker(query = {}) {
       first_date: c.moves[0].j.value_date,
       last_activity: c.moves[c.moves.length - 1].j.value_date,
       balances,
+      portal,
       movements: c.moves.map(({ m }) => strip(m)).reverse(),
       credit_trades: mine.map((t) => t.key),
       open_credit: openCredit.map(({ key, asset, open, age_days, overdue }) => ({ key, asset, open, age_days, overdue })),
@@ -2875,8 +2897,9 @@ export function proTracker(query = {}) {
   // Fees: what Stabyl earned from client money (4xxxx on Pro journals) and swept out (T3), by
   // asset, against the client-funds control's surplus (client money over 21110, less open credit)
   const control = clientFunds().pro;
-  const feeAssets = [...new Set([...moves.flatMap(({ m }) => m.fees.map((f) => f.currency)), ...moves.filter(({ m }) => m.kind === "sweep").map(({ m }) => m.asset), ...control.map((r) => r.asset)])].filter(Boolean);
-  const okMoves = moves.filter(({ j }) => live(j));
+  const proMoves = moves.filter(({ j }) => j.product === "PRO"); // cNGN's deposit fee is its own product's, not swept by T3
+  const feeAssets = [...new Set([...proMoves.flatMap(({ m }) => m.fees.map((f) => f.currency)), ...proMoves.filter(({ m }) => m.kind === "sweep").map(({ m }) => m.asset), ...control.map((r) => r.asset)])].filter(Boolean);
+  const okMoves = proMoves.filter(({ j }) => live(j));
   const fees = feeAssets
     .map((asset) => {
       const ctl = control.find((r) => r.asset === asset) || null;
@@ -2903,7 +2926,7 @@ export function proTracker(query = {}) {
     })
     .filter((r) => r.earned || r.swept || r.to_sweep || r.shortfall)
     .sort((a, b) => b.to_sweep - a.to_sweep || a.asset.localeCompare(b.asset));
-  const feeDays = moves
+  const feeDays = proMoves
     .filter(({ m }) => m.kind === "fee" || m.kind === "sweep")
     .map(({ j, m }) => ({ ...strip(m), amount: m.kind === "sweep" ? Number(j.payload?.amount) || 0 : m.fees.reduce((t, f) => t + f.amount, 0), trades: j.payload?.trades ?? null, trade_date: j.payload?.trade_date || j.value_date }))
     .reverse();
@@ -3472,7 +3495,7 @@ export function rulesCatalog() {
     } catch {
       /* ignore */
     }
-    return { code: r.code, step: r.step, product: r.product, title: r.title, description: r.description, entities: r.entities, required: r.required, sample: r.sample, sample_date: r.sampleDate || null, sample_documents, trade_step: !!r.tradeStep, starts_trade: STARTS_TRADE.has(r.code) };
+    return { code: r.code, step: r.step, product: r.product, title: r.title, description: r.description, entities: r.entities, required: r.required, sample: r.sample, sample_date: r.sampleDate || null, sample_documents, options: r.options || {}, trade_step: !!r.tradeStep, starts_trade: STARTS_TRADE.has(r.code) };
   });
 }
 

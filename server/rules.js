@@ -34,6 +34,20 @@ const walletFor = (asset) => {
   if (!w) throw new Error(`No DFNS wallet account for asset ${asset}`);
   return w;
 };
+// A deposit lands in the DFNS hot wallet; treasury_amount of it is swept on to the treasury wallet
+// (WALLET = TREASURY), still client money. At most `max` (what the client's deposit left in the hot
+// wallet).
+const treasuryShare = (p, asset, max) => {
+  const amt = r2(num(p.treasury_amount));
+  if (!(amt >= 0)) throw new Error("treasury_amount must be zero or more");
+  if (amt > max + 0.005) throw new Error(`treasury_amount ${amt} is more than the ${max} ${asset} the deposit left in the hot wallet`);
+  if (!amt) return [];
+  const w = walletFor(asset);
+  return [
+    L(w, "D", asset, amt, { HOLDER: "CLIENT", ASSET: asset, WALLET: "TREASURY" }, "Share swept to the treasury wallet"),
+    L(w, "C", asset, amt, { HOLDER: "CLIENT", ASSET: asset, WALLET: "HOT" }, "Out of the hot wallet to treasury"),
+  ];
+};
 
 // OTC charges set on the console (Accounts → Rates & BC → OTC charges). A value sent in an event's
 // payload overrides them for that event. Rules read them through ctx.charges; without one (the
@@ -2052,11 +2066,12 @@ export const RULES = [
     step: "D3",
     product: "PRO",
     title: "Client stablecoin deposit (DFNS)",
-    description: "Client sends USDT/USDC/OUSD to its DFNS deposit address; screened, swept to the hot wallet. Stabyl pays the sweep gas.",
+    description: "Client sends USDT/USDC/OUSD to its DFNS deposit address; screened (Chainalysis) and swept to the hot wallet: Dr the wallet (CLIENT, WALLET = HOT) / Cr 21110. treasury_amount of it is swept on to the treasury wallet: Dr the wallet (TREASURY) / Cr (HOT), still client money. Stabyl pays the sweep gas. cNGN is deposited as CD1–CD2 (cNGN), which charges its deposit fee.",
     entities: ["STABYL-PAY"],
     required: ["asset", "amount"],
-    sample: { client_id: "CL-2207", client_name: "Lagoon Capital", asset: "USDT", amount: 150000, sweep_gas_usd: 0.6, tx_hash: "0x9f3c…a71e" },
+    sample: { client_id: "CL-2207", client_name: "Lagoon Capital", asset: "USDT", amount: 150000, treasury_amount: 0, sweep_gas_usd: 0.6, tx_hash: "0x9f3c…a71e" },
     build(p) {
+      if (String(p.asset).toUpperCase() === "CNGN") throw new Error("cNGN is deposited as CD1–CD2 (cNGN tab: Client cNGN deposit + deposit fee), not D3");
       return {
         common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
         documents: [
@@ -2065,6 +2080,7 @@ export const RULES = [
             lines: [
               L(walletFor(p.asset), "D", p.asset, num(p.amount), { HOLDER: "CLIENT", ASSET: p.asset }, `Client ${p.asset} deposit`),
               L("21110", "C", p.asset, num(p.amount), { ASSET: p.asset }, `Client balance – ${p.asset}`),
+              ...treasuryShare(p, p.asset, num(p.amount)),
               ...gasLines(p.sweep_gas_usd, { ASSET: p.asset, RAIL: "DFNS" }, "Sweep gas"),
             ],
           },
@@ -2077,7 +2093,7 @@ export const RULES = [
     code: "pro.bridge_va_onramp",
     step: "D6",
     product: "PRO",
-    title: "USD-NGN: client USD into its Bridge virtual account, on-ramped to a stablecoin",
+    title: "USD-NGN: Client USD On-ramped (Bridge Virtual Account)",
     description:
       "The in-leg of the USD-NGN corridor: the client pays USD into its Bridge virtual account and Bridge converts it to USDC / USDT / OUSD (asset), keeping Stabyl's developer fee; the client then sells the coin for naira on Stabyl Pro (T2) and withdraws it (W1). The coin credited is client money: Dr 10322 / 10321 / 10323 (CLIENT) / Cr 21110. The developer fee is Stabyl's revenue: Dr the wallet (OWN) / Cr 40260. Bridge's fee is accrued: its total Dr 50130 in one line, Cr 20120 split by Bridge invoice line: the virtual-account fee (Virtual Account Volume Fee, 0.10% of the deposit), the rail fee (payment_rail, FedNow $0.50 by default) and orchestration (Orchestration Volume Fee %: USDC / USDT 0.05% from 13 Oct 2026; OUSD 0.5% capped at $0.01); or bridge_fee_usd in one line. Every line carries CORRIDOR = USD-NGN.",
     entities: ["STABYL-PAY"],
@@ -2801,10 +2817,10 @@ export const RULES = [
     product: "CNGN",
     title: "Client cNGN deposit + deposit fee",
     description:
-      "Client cNGN lands in the designated wallet against a client liability: Dr 10324 (CLIENT) / Cr 21110. The deposit fee (the console's, default 2 bps; fee_bps overrides it) is Dr 21110 / Cr 40430 and moves from CLIENT to OWN in the wallet. Sweep gas: Dr 50140 / Cr 10340.",
+      "Client cNGN (Base) lands in the hot wallet against a client liability: Dr 10324 (CLIENT, WALLET = HOT) / Cr 21110. The deposit fee (the console's, default 2 bps; fee_bps overrides it) is Dr 21110 / Cr 40430 and moves from CLIENT to OWN in the wallet. treasury_amount of the client's cNGN is swept on to the treasury wallet: Dr 10324 (TREASURY) / Cr (HOT). Sweep gas: Dr 50140 / Cr 10340.",
     entities: ["STABYL-PAY"],
     required: ["amount_cngn"],
-    sample: { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 50000000, sweep_gas_usd: 0.05 },
+    sample: { client_id: "CL-3104", client_name: "Kano Grains Ltd", amount_cngn: 50000000, treasury_amount: 0, sweep_gas_usd: 0.05 },
     build(p, ctx) {
       const amt = num(p.amount_cngn);
       const fee = r2((amt * num(p.fee_bps, chargesOf(ctx).cngnDepositFeeBps)) / 10000);
@@ -2817,6 +2833,7 @@ export const RULES = [
               L("10324", "D", "CNGN", amt, { HOLDER: "CLIENT", ASSET: "CNGN" }, "Client cNGN deposit"),
               L("21110", "C", "CNGN", amt, { HOLDER: "CLIENT", ASSET: "CNGN" }, "Client balance – cNGN"),
               ...cngnClientCharge(fee, "40430", "cNGN deposit fee"),
+              ...treasuryShare(p, "CNGN", r2(amt - fee)),
               ...gasLines(p.sweep_gas_usd, { ASSET: "CNGN", RAIL: "DFNS" }, "Sweep gas (Base)"),
             ],
           },
@@ -3189,5 +3206,75 @@ for (const r of RULES) {
     return p.trade_id ? { ...out, trade: { id: String(p.trade_id), step, fill: Number(p.fill_seq) || 1 } } : out;
   };
 }
+
+// The values each rule's choice fields take: New entry offers only these, and the engine refuses
+// any other. A field left out takes any value the rule itself accepts; null marks a free-text field
+// (no list) whose name is a list elsewhere.
+const CORRIDORS = ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"];
+const FORWARD = ["NGN-USD", "NGN-GBP", "NGN-EUR"]; // naira in, paid out abroad: C3, its fills, C4
+const REVERSED = ["USD-NGN"]; // USD in at Bridge, naira out: U1–U4
+const ROUTES = ["A", "B-DIRECT", "B-VIA", "B-INC"];
+const B_ROUTES = ["B-DIRECT", "B-VIA", "B-INC"];
+const COINS = ["USDT", "USDC", "OUSD"]; // DFNS hot / treasury wallets
+const DESK_COINS = ["USDT", "USDC"]; // bought and sold on Stabyl Pro by the desk
+const PRO_ASSETS = ["NGN", "USD", "USDT", "USDC", "OUSD", "GHS", "XOF"]; // Stabyl Pro client balances
+const MULTIGATE = ["GHS", "XOF"];
+const RULE_OPTIONS = {
+  "otc.rate_agreed": { corridor: CORRIDORS },
+  "otc.client_deposit": { corridor: CORRIDORS, received_into: RECEIVED_INTO, asset: DESK_COINS, payment_rail: BRIDGE_RAILS },
+  "otc.client_funds_swept": { corridor: FORWARD, from: RECEIVED_INTO.filter((k) => k !== "KONGAPAY") },
+  "otc.conversion_executed": { corridor: FORWARD, route: ROUTES, variant: ROUTE_A_VARIANTS },
+  "otc.margin_remitted": { corridor: FORWARD },
+  "otc.desk_funded": { corridor: FORWARD, route: ["A"] },
+  "otc.desk_purchase": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
+  "otc.desk_arbitrage_sale": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
+  "otc.conversion_rerouted": { corridor: FORWARD, route: B_ROUTES },
+  "otc.desk_maker_fee": { asset: ["NGN", ...DESK_COINS], counterparty: ["EXTERNAL", "LP"] },
+  "otc.stablecoin_conversion": { corridor: FORWARD, route: ["A"], from_asset: COINS, to_asset: COINS },
+  "otc.bridge_offramp": { corridor: FORWARD, route: ["A"] },
+  "otc.bridge_payout": { corridor: FORWARD, route: ["A"], payment_rail: BRIDGE_RAILS, source_asset: COINS },
+  "otc.bank_offramp": { corridor: FORWARD, route: ["A"], variant: ["BANK"] },
+  "otc.bank_payout": { corridor: FORWARD, route: ["A"], variant: ["BANK"] },
+  "otc.lp_stablecoin_sent": { corridor: FORWARD, route: ["A"], variant: ["LP"] },
+  "otc.lp_funded": { corridor: FORWARD, route: B_ROUTES },
+  "otc.lp_confirmed": { corridor: FORWARD, route: ["A", "B-DIRECT"] },
+  "otc.ifx_received": { corridor: FORWARD, route: ["B-VIA"] },
+  "otc.ifx_payout": { corridor: FORWARD, route: ["B-VIA"] },
+  "otc.mercury_received": { corridor: FORWARD, route: ["B-INC"] },
+  "otc.mercury_payout": { corridor: FORWARD, route: ["B-INC"] },
+  "otc.prefunded_funding": { corridor: FORWARD, route: ROUTES },
+  "otc.prefunded_client_paid": { corridor: FORWARD, received_into: RECEIVED_INTO },
+  "otc.facility_interest": { corridor: FORWARD },
+  "otc.client_refund": { corridor: CORRIDORS, route: ROUTES, reason: Object.keys(REFUND_REASONS) },
+  "otc.payout_returned": { corridor: FORWARD, route: ROUTES, reason: null },
+  "otc.payout_resent": { corridor: FORWARD, route: ROUTES, payee: ["BENEFICIARY", "CLIENT"] },
+  "otc.reverse_conversion": { corridor: REVERSED, route: ["A"], asset: DESK_COINS },
+  "otc.reverse_naira_to_settyl": { corridor: REVERSED, route: ["A"] },
+  "otc.reverse_naira_payout": { corridor: REVERSED, route: ["A"] },
+  "otc.reverse_margin_remitted": { corridor: REVERSED, route: ["A"] },
+  "otc.bridge_invoice": { corridor: CORRIDORS, route: ROUTES },
+  "otc.bridge_minimum_accrual": { corridor: CORRIDORS, route: ROUTES },
+  "pro.usd_deposit": { account: ["BRIDGE", "AUGUSTUS"], payment_rail: BRIDGE_RAILS },
+  "pro.stablecoin_deposit": { asset: COINS },
+  "pro.bridge_va_onramp": { asset: COINS, payment_rail: BRIDGE_RAILS },
+  "pro.multigate_deposit": { asset: MULTIGATE },
+  "pro.trading_fee": { asset: PRO_ASSETS, counterparty: ["EXTERNAL", "ATRIUM", "LP"] },
+  "pro.fee_sweep": { asset: PRO_ASSETS },
+  "pro.credit_trade": { asset: PRO_ASSETS, counterparty: ["ATRIUM", "EXTERNAL"] },
+  "pro.credit_trade_funded": { asset: PRO_ASSETS },
+  "pro.credit_trade_closeout": { asset: PRO_ASSETS },
+  "pro.ngn_withdrawal": { presentation: ["GROSS", "NET"] },
+  "pro.usd_withdrawal": { payment_rail: BRIDGE_RAILS },
+  "pro.stablecoin_withdrawal": { asset: COINS },
+  "pro.multigate_payout": { asset: MULTIGATE },
+  "treasury.rewards_transfer": { to_account: ["10323", "10325"] },
+  "treasury.ousd_conversion": { from_asset: ["USDC", "USD"], rail: ["CODEX", "OPENFX"], holder: ["OWN", "CLIENT"] },
+  "treasury.bridge_usdb_to_ousd": { holder: ["OWN", "CLIENT"] },
+  "cngn.mint_sent": { route: ["PORTAL", "STRAILS"] },
+  "cngn.polytope_payment": { asset: ["USDT", "USDC", "NGN"] },
+  "rebalancing.release": { asset: ["USDC", "OUSD", "USD"] },
+  "rebalancing.settle": { sent_asset: ["USDC", "OUSD", "USD"], received_asset: COINS },
+};
+for (const r of RULES) r.options = RULE_OPTIONS[r.code] || {};
 
 export const ruleByCode = (code) => RULES.find((r) => r.code === code);

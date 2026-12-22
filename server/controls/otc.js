@@ -1,7 +1,7 @@
 // OTC daily controls and reconciliations (OTC guide §13). One function per control; each takes a
 // context from lib.context() and returns result(): { id, status, pass, rows, … }.
 // The outside side of a reconciliation comes from statements keyed in for the same date.
-import { accountByNo, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
+import { accountByNo, DFNS_WALLETS, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
 import { c3Economics, paymentRailOf } from "../rules.js";
 import { bridgeFeeFor } from "../bridgeFees.js";
 import { BRIDGE_EVENTS, bridgeLedger } from "./bridgeInvoice.js";
@@ -240,6 +240,8 @@ export function deskAndWallets(cx, def) {
   for (const w of WALLET_ACCOUNTS) {
     const ledger = balance(cx, SP, w.account, (l) => l.currency === w.asset || w.asset === "USD", { opening: true });
     const client = balance(cx, SP, w.account, (l) => l.dims?.HOLDER === "CLIENT");
+    // DFNS wallets: hot and treasury (WALLET; a line posted before the tag is in the hot wallet)
+    const treasury = DFNS_WALLETS.includes(w.account) ? balance(cx, SP, w.account, (l) => l.dims?.WALLET === "TREASURY") : null;
     const stmts = cx.statements.filter((s) => s.type === "WALLET" && s.account === w.account && s.as_of === cx.asOf);
     const older = cx.statements.filter((s) => s.type === "WALLET" && s.account === w.account && s.as_of < cx.asOf).sort((a, b) => b.as_of.localeCompare(a.as_of))[0];
     rows.push(
@@ -257,6 +259,7 @@ export function deskAndWallets(cx, def) {
         ok: "Equal by asset",
         diff: "a transfer, swap or gas payment not posted",
         by_holder: { CLIENT: client, OWN: r2(ledger - client) },
+        ...(treasury != null ? { by_wallet: { HOT: r2(ledger - treasury), TREASURY: treasury } } : {}),
         wallets: stmts.map((s) => ({ source: s.source, balance: num(s.balance), statement_id: s.id })),
       }),
     );

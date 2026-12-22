@@ -224,6 +224,7 @@ function RowView({ x, asOf, onChange }) {
         </p>
       )}
       {x.wallets?.length > 0 && <p className="mt-1 font-mono text-[10px] text-muted-foreground">{x.wallets.map((w) => `${w.source} ${formatNumber(w.balance, 2)}`).join(" · ")}</p>}
+      {x.by_wallet && <p className="mt-1 font-mono text-[10px] text-muted-foreground">Ledger: hot {formatNumber(x.by_wallet.HOT, 2)} · treasury {formatNumber(x.by_wallet.TREASURY, 2)}</p>}
       {m && !m.clean && (
         <p className="mt-1 font-mono text-[10px] text-[hsl(32_60%_30%)]">
           {m.different.map((d) => `${d.ref}: ledger ${d.ledger} vs ${d.statement}`).concat(m.ledger_only.map((d) => `${d.ref}: ledger only`), m.statement_only.map((d) => `${d.ref}: statement only`)).join(" · ")}

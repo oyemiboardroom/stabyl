@@ -9,6 +9,7 @@ import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
 import { reconcileFxAccounts } from "./service.js";
+import { withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
 import { datesToFetch } from "./rateHistory.js";
@@ -699,6 +700,65 @@ check("D6 on-ramp: developer_fee defaults to the console's 0.15% of the USD depo
   const c2 = build("otc.client_deposit", { corridor: "USD-NGN", trade_id: "TRD-X", client_id: "CL-1", amount_usd: 30000, asset: "USDT", payment_rail: "FEDNOW" }, "2026-12-21");
   assert.deepEqual(c2.errors, []);
   assert.equal(c2.documents[0].lines.some((l) => l.account_no === "40260" && l.amount_fcy > 0), false, "no default developer fee on C2");
+});
+
+check("D3 refuses cNGN (CD1–CD2 charges its fee); deposits land in the hot wallet and treasury_amount moves to the treasury wallet", () => {
+  const cngn = build("pro.stablecoin_deposit", { client_id: "CL-2207", asset: "CNGN", amount: 150000 });
+  assert.ok(cngn.errors.some((e) => e.includes("CD1–CD2")), cngn.errors.join("; "));
+  const d3 = build("pro.stablecoin_deposit", { client_id: "CL-2207", asset: "USDT", amount: 150000, treasury_amount: 100000 }).documents[0];
+  const w = d3.lines.filter((l) => l.account_no === "10321");
+  assert.deepEqual(w.map((l) => [l.dims.WALLET, l.dims.HOLDER, l.debit > 0 ? "D" : "C", l.amount_fcy]), [["HOT", "CLIENT", "D", 150000], ["TREASURY", "CLIENT", "D", 100000], ["HOT", "CLIENT", "C", 100000]]);
+  assert.ok(build("pro.stablecoin_deposit", { asset: "USDT", amount: 100, treasury_amount: 101 }).errors.some((e) => e.includes("treasury_amount")));
+  // A wallet line a rule doesn't place is in the hot wallet
+  assert.equal(line(build("pro.stablecoin_withdrawal", { asset: "USDT", amount: 100 }).documents[0], "10321").dims.WALLET, "HOT");
+  // cNGN: the 2 bps fee leaves 49,990,000 of the client's cNGN in the hot wallet; that much can go to treasury
+  const cd = build("cngn.client_deposit", { client_id: "CL-3104", amount_cngn: 50000000, treasury_amount: 49990000 }).documents[0];
+  assert.equal(line(cd, "40430").amount_fcy, 10000);
+  assert.equal(cd.lines.find((l) => l.account_no === "10324" && l.dims.WALLET === "TREASURY").amount_fcy, 49990000);
+  assert.ok(build("cngn.client_deposit", { amount_cngn: 50000000, treasury_amount: 50000000 }).errors.some((e) => e.includes("treasury_amount")), "the fee isn't client money to sweep");
+});
+
+check("Withdrawals: blocked past the client's 21110 balance, warned past the hot wallet's", () => {
+  const docs = (t, p) => build(t, p).documents;
+  const dep = docs("cngn.client_deposit", { client_id: "CL-3104", amount_cngn: 50000000, treasury_amount: 40000000 }); // 49,990,000 to the client; 9,990,000 stays hot
+  const wd = (amount_cngn, client_id = "CL-3104") => withdrawalChecks("cngn.client_withdrawal", docs("cngn.client_withdrawal", { client_id, amount_cngn, gas_recovered_cngn: 70, gas_usd: 0.04 }), [dep]);
+  assert.deepEqual(wd(5000000), { errors: [], warnings: [] });
+  // Within the client's balance, beyond the hot wallet's: a warning naming the treasury move
+  const hot = wd(20000000);
+  assert.deepEqual(hot.errors, []);
+  assert.match(hot.warnings[0], /Hot wallet 10324 has CNGN 10,000,000\.00 .* sends CNGN 20,000,000\.00: move CNGN 10,000,000\.00 from the treasury wallet/);
+  // The gas recovered counts against the client: 49,989,940 + 70 is 10 over
+  assert.match(wd(49989940).errors[0], /CL-3104 has NGN 49,990,000\.00 \(CNGN 49,990,000\.00\) on 21110 .* takes NGN 49,990,010\.00: NGN 10\.00 short/);
+  assert.match(wd(1000, "CL-9999").errors[0], /CL-9999 has NGN 0\.00/, "another client's balance doesn't count");
+  assert.match(withdrawalChecks("pro.stablecoin_withdrawal", docs("pro.stablecoin_withdrawal", { asset: "USDT", amount: 10 }), []).errors[0], /Pick the client/);
+  // Untagged wallet lines (before WALLET) are the hot wallet's
+  const usdt = docs("pro.stablecoin_deposit", { client_id: "CL-2207", asset: "USDT", amount: 500 });
+  for (const d of usdt) for (const l of d.lines) delete l.dims.WALLET;
+  assert.deepEqual(withdrawalChecks("pro.stablecoin_withdrawal", docs("pro.stablecoin_withdrawal", { client_id: "CL-2207", asset: "USDT", amount: 400 }), [usdt]), { errors: [], warnings: [] });
+  // Bank withdrawals: the client balance only
+  assert.match(withdrawalChecks("pro.ngn_withdrawal", docs("pro.ngn_withdrawal", { client_id: "CL-2201", amount_ngn: 5000 }), []).errors[0], /CL-2201 has NGN 0\.00/);
+  assert.deepEqual(withdrawalChecks("pro.stablecoin_deposit", usdt, []), { errors: [], warnings: [] }, "deposits aren't checked");
+  // The Pro portal's balances are NGN (NGN + cNGN) and USD (USD + the coins), at face value
+  const ngn = docs("pro.ngn_deposit", { client_id: "CL-3104", amount_ngn: 1000000 });
+  assert.deepEqual(withdrawalChecks("cngn.client_withdrawal", docs("cngn.client_withdrawal", { client_id: "CL-3104", amount_cngn: 50500000, gas_recovered_cngn: 70 }), [dep, ngn]).errors, []);
+  assert.match(withdrawalChecks("pro.ngn_withdrawal", docs("pro.ngn_withdrawal", { client_id: "CL-3104", amount_ngn: 51000000 }), [dep, ngn]).errors[0], /has NGN 50,990,000\.00 \(CNGN 49,990,000\.00 \+ NGN 1,000,000\.00\)/);
+  const usdc = docs("pro.stablecoin_deposit", { client_id: "CL-2207", asset: "USDC", amount: 300 });
+  assert.deepEqual(withdrawalChecks("pro.usd_withdrawal", docs("pro.usd_withdrawal", { client_id: "CL-2207", amount_usd: 750 }), [usdt, usdc]).errors, [], "USDT 500 + USDC 300 covers USD 750");
+  assert.match(withdrawalChecks("pro.stablecoin_withdrawal", docs("pro.stablecoin_withdrawal", { client_id: "CL-2207", asset: "USDT", amount: 900 }), [usdt, usdc]).errors[0], /has USD 800\.00 \(USDT 500\.00 \+ USDC 300\.00\)/);
+});
+
+check("Each rule's choice fields take only its own options (RULE_OPTIONS)", () => {
+  const refused = (event_type, payload, field) => build(event_type, payload).errors.some((e) => e.startsWith(`${field} must be`));
+  assert.ok(refused("otc.desk_purchase", { trade_id: "TRD-X", amount_ngn: 1e6, asset: "OUSD", amount_received: 690, corridor: "NGN-USD", route: "A" }, "asset"), "the desk buys USDT or USDC");
+  assert.ok(build("pro.stablecoin_withdrawal", { asset: "NGN", amount: 1 }).errors.length > 0, "no NGN out of a DFNS wallet");
+  assert.ok(refused("cngn.mint_sent", { amount_ngn: 1e6, route: "A" }, "route"), "a mint goes through PORTAL or STRAILS");
+  assert.deepEqual(build("cngn.mint_sent", { amount_ngn: 1e6, route: "STRAILS" }).errors, []);
+  assert.ok(refused("otc.ifx_payout", { trade_id: "TRD-X", usd_amount: 1000, route: "B-DIRECT", corridor: "NGN-USD" }, "route"));
+  assert.ok(refused("otc.reverse_naira_to_settyl", { trade_id: "TRD-X", amount_ngn: 1e6, corridor: "NGN-USD", route: "A" }, "corridor") || build("otc.reverse_naira_to_settyl", { trade_id: "TRD-X", amount_ngn: 1e6, corridor: "NGN-USD", route: "A" }).errors.some((e) => e.includes("reversed corridor")));
+  // Lowercase is the same value
+  assert.ok(!refused("pro.stablecoin_deposit", { asset: "usdt", amount: 1 }, "asset"));
+  // Every rule's options are lists of the field's values (or null for free text)
+  for (const r of RULES) for (const [k, v] of Object.entries(r.options || {})) assert.ok(v === null || (Array.isArray(v) && v.length), `${r.code}.${k}`);
 });
 
 check("Bridge fee: the total in one 50130 line, the accrual split on 20120 by invoice line", () => {

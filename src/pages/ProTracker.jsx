@@ -158,10 +158,11 @@ function ClientCard({ c, credit, expanded, onToggle }) {
           </p>
         </div>
         <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 font-mono text-[11.5px]">
-          {c.balances.map((b) => (
-            <span key={b.asset} title={`Net posted to 21110 for ${c.client_id} in ${b.asset}`}>
-              <span className="text-muted-foreground">{b.asset} </span>
-              <span className={cn(b.net < 0 && "text-destructive")}>{money(b.net, b.asset)}</span>
+          {(c.portal || []).map((p) => (
+            <span key={p.currency} title={`Pro portal ${p.currency} balance: ${p.assets.join(" + ")} on 21110 for ${c.client_id}, at face value`}>
+              <span className="text-muted-foreground">{p.currency} </span>
+              <span className={cn(p.net < 0 && "text-destructive")}>{money(p.net, p.currency)}</span>
+              {(p.assets.length > 1 || p.assets[0] !== p.currency) && <span className="text-muted-foreground"> · {p.assets.join("+")}</span>}
             </span>
           ))}
           {c.open_credit.map((o) => (
@@ -182,7 +183,7 @@ function ClientCard({ c, credit, expanded, onToggle }) {
 
       {expanded && (
         <div className="border-t border-border">
-          <BalanceGrid balances={c.balances} />
+          <BalanceGrid balances={c.balances} portal={c.portal || []} />
           <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-5 py-3">
             <span className="eyebrow mr-2">Enter</span>
             {c.actions.map((a) => (
@@ -202,8 +203,20 @@ function ClientCard({ c, credit, expanded, onToggle }) {
   );
 }
 
-// Per asset: what came in, went out, was credited before funding, and the fees taken; net is what's on 21110
-function BalanceGrid({ balances }) {
+// Per asset: what came in, went out, was credited before funding, and the fees taken; net is what's on 21110.
+// Each Pro portal balance (NGN: NGN + cNGN; USD: USD + the coins) gets a total row under its assets.
+function BalanceGrid({ balances, portal }) {
+  const row = (b, label, total) => (
+    <tr key={label} className={cn("border-b border-border/60 last:border-0", total && "bg-secondary/40")}>
+      <td className={cn("px-3 py-2.5 font-mono", total && "font-medium")}>{label}</td>
+      <td className="px-3 py-2.5 text-right font-mono">{money(b.deposited, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right font-mono">{money(b.withdrawn, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right font-mono">{signed(b.credit, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right font-mono">{money(b.fees, b.asset || b.currency)}</td>
+      <td className={cn("px-3 py-2.5 text-right font-mono font-medium", b.net < 0 && "text-destructive")}>{money(b.net, b.asset || b.currency)}</td>
+    </tr>
+  );
+  const groups = portal.length ? portal : balances.map((b) => ({ currency: b.asset, assets: [b.asset] }));
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[640px] text-[12px]">
@@ -218,16 +231,10 @@ function BalanceGrid({ balances }) {
           </tr>
         </thead>
         <tbody>
-          {balances.map((b) => (
-            <tr key={b.asset} className="border-b border-border/60 last:border-0">
-              <td className="px-3 py-2.5 font-mono">{b.asset}</td>
-              <td className="px-3 py-2.5 text-right font-mono">{money(b.deposited, b.asset)}</td>
-              <td className="px-3 py-2.5 text-right font-mono">{money(b.withdrawn, b.asset)}</td>
-              <td className="px-3 py-2.5 text-right font-mono">{signed(b.credit, b.asset)}</td>
-              <td className="px-3 py-2.5 text-right font-mono">{money(b.fees, b.asset)}</td>
-              <td className={cn("px-3 py-2.5 text-right font-mono font-medium", b.net < 0 && "text-destructive")}>{money(b.net, b.asset)}</td>
-            </tr>
-          ))}
+          {groups.flatMap((g) => [
+            ...g.assets.map((a) => balances.find((b) => b.asset === a)).filter(Boolean).map((b) => row(b, b.asset)),
+            ...(g.deposited != null && (g.assets.length > 1 || g.assets[0] !== g.currency) ? [row(g, `${g.currency} balance (portal)`, true)] : []),
+          ])}
         </tbody>
       </table>
     </div>

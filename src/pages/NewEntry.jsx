@@ -12,7 +12,9 @@ import AmountInput from "@/components/AmountInput";
 import { Panel, PageHeader, Tabs, Loading } from "@/components/Panel";
 import { formatMoney } from "@/lib/format";
 
-const ASSETS = ["NGN", "USD", "USDT", "USDC", "OUSD", "CNGN"];
+// Every value a field can take; a rule's own list (rules.js RULE_OPTIONS, served with the rule as
+// options) narrows it to what that rule accepts
+const ASSETS = ["NGN", "USD", "USDT", "USDC", "OUSD", "CNGN", "GHS", "XOF"];
 const ENUMS = {
   route: ["A", "B-DIRECT", "B-VIA", "B-INC"],
   // Route A only; empty is BRIDGE (server: rules.js variantOf), so the list doesn't repeat it
@@ -36,7 +38,25 @@ const ENUMS = {
   from: ["WEMA", "PROVIDUS", "KONGAPAY_DIRECT"],
   // Bridge's rail for a payout or a virtual-account deposit (server: bridgeFees.js BRIDGE_RAILS)
   payment_rail: ["WIRE", "SWIFT", "ACH", "FEDNOW", "FPS"],
+  source_asset: ["USDT", "USDC", "OUSD"],
+  account: ["BRIDGE", "AUGUSTUS"],
+  to_account: ["10323", "10325"],
+  holder: ["CLIENT", "OWN"],
 };
+// Rules where the client starts a trade: picking one fills its default route and corridor
+const STARTS_TRADE = ["otc.rate_agreed", "otc.client_deposit"];
+// What a choice means, shown beside the code in the dropdown (the payload keeps the code)
+const OPTION_LABELS = {
+  account: { BRIDGE: "Bridge balance (10330)", AUGUSTUS: "Augustus FBO (10450)" },
+  to_account: { 10323: "DFNS wallet – OUSD (10323)", 10325: "Bridge wallets – OUSD (10325)" },
+  holder: { CLIENT: "Client funds", OWN: "Stabyl's own" },
+  received_into: { KONGAPAY: "KongaPay (10130)", WEMA: "Wema (10140)", PROVIDUS: "Providus (10141)", KONGAPAY_DIRECT: "KongaPay direct (11110)" },
+  from: { WEMA: "Wema (10140)", PROVIDUS: "Providus (10141)", KONGAPAY_DIRECT: "KongaPay direct (11110)" },
+  payee: { BENEFICIARY: "The beneficiary", CLIENT: "The client" },
+  payment_rail: { WIRE: "Wire", SWIFT: "SWIFT", ACH: "Next-day ACH", FEDNOW: "FedNow", FPS: "GBP Faster Payments" },
+};
+// The rule's list for a field: an array, null for a free-text field, undefined for the full list
+const optionsFor = (rule, key) => (rule?.options && key in rule.options ? rule.options[key] : undefined);
 // Settyl's account for each received_into, where a C2S finds the naira still to sweep
 const RECEIVING_ACCOUNT = { KONGAPAY: "10130", WEMA: "10140", PROVIDUS: "10141", KONGAPAY_DIRECT: "11110" };
 // Today's date in the user's time zone (toISOString would give UTC's date)
@@ -83,6 +103,13 @@ const hasValue = (v) => v !== undefined && v !== null && v !== "";
 // D6 Bridge on-ramp: the USD field that sets developer_fee and amount_credited
 const DEV_FEE_USD = { "pro.bridge_va_onramp": "usd_deposited" };
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+// D6: developer fee = bps of the USD deposited, amount credited = the rest (blank until there's a deposit)
+function devFeeSplit(usdValue, bps) {
+  const usd = Number(String(usdValue ?? "").replace(/[,\s]/g, ""));
+  if (!(usd > 0)) return { developer_fee: "", amount_credited: "" };
+  const developer_fee = round2((usd * bps) / 10000);
+  return { developer_fee, amount_credited: round2(usd - developer_fee) };
+}
 // quoted_rate / actual_rate / client_rate are now quoted_buy_rate / actual_buy_rate /
 // client_sell_rate: a journal stored before is
 // corrected under the new names (the server renames them too: service.js renameRates)
@@ -109,6 +136,8 @@ export default function NewEntry() {
 function NewEntryForm({ search }) {
   const navigate = useNavigate();
   const meta = useMeta();
+  const devFeeBps = Number(meta?.otc_charges?.onrampDeveloperFeeBps ?? 15);
+  const clientsRef = useRef(null);
   const [rules, setRules] = useState(null);
   const [mode, setMode] = useState("event");
   const [product, setProduct] = useState("OTC");
@@ -184,6 +213,8 @@ function NewEntryForm({ search }) {
       if (LINKED[rule.code]) delete sample.trade_id;
       else sample.trade_id = "";
     }
+    // The client is picked from the client list (or comes from the lock or link): never the sample's demo client
+    for (const k of ["client_id", "client_name"]) if (k in sample) sample[k] = "";
     // Opened from the Pro tracker: the client, asset, trade ref and amount it knows, over the sample
     if (search.prefill && rule.code === search.rule) {
       let pre = search.prefill;
@@ -251,6 +282,11 @@ function NewEntryForm({ search }) {
   }
   function setFields(patch) {
     const next = { ...payload, ...patch };
+    // client_id typed in: take the name from the client list
+    if ("client_id" in patch && !("client_name" in patch) && "client_name" in next) {
+      const c = clientsRef.current?.find((x) => x.id === String(patch.client_id || "").trim());
+      if (c) next.client_name = c.name;
+    }
     for (const [k, v] of Object.entries(patch)) if (v === undefined) delete next[k];
     // C1: the principal follows the destination amount; a naira payout (USD-NGN) has none
     if (code === "otc.rate_agreed") {
@@ -270,21 +306,10 @@ function NewEntryForm({ search }) {
         if (!("amount_ngn" in next)) next.amount_ngn = "";
       }
     }
-    // D6 Bridge on-ramp: the USD deposited sets the developer fee (the console's
-    // on-ramp developer fee, bps) and the coin credited is the rest; a fee typed in moves the credit
+    // D6 Bridge on-ramp: derived, not typed. The developer fee is the console's on-ramp
+    // developer fee (bps) of the USD deposited; the coin credited is the rest.
     const usdKey = DEV_FEE_USD[code];
-    if (usdKey) {
-      const n = (v) => Number(String(v ?? "").replace(/[,\s]/g, ""));
-      const usd = n(next[usdKey]);
-      // The USD deposited or the coin changed: work both out again from the console's rate
-      if (usdKey in patch || "asset" in patch) {
-        if (usd > 0) {
-          const bps = Number(meta?.otc_charges?.onrampDeveloperFeeBps ?? 15);
-          next.developer_fee = round2((usd * bps) / 10000);
-          next.amount_credited = round2(usd - next.developer_fee);
-        } else next.amount_credited = "";
-      } else if ("developer_fee" in patch && usd > 0 && Number.isFinite(n(next.developer_fee))) next.amount_credited = round2(usd - n(next.developer_fee));
-    }
+    if (usdKey) Object.assign(next, devFeeSplit(next[usdKey], devFeeBps));
     setPayload(next);
     setJsonText(JSON.stringify(next, null, 2));
   }
@@ -402,18 +427,34 @@ function NewEntryForm({ search }) {
           : "pick"
         : link
           ? "linked"
-          : null;
+          : "pick";
+  // Every client (inactive ones too: their names still fill in); the picker offers the active ones
   const [clients, setClients] = useState(null);
   useEffect(() => {
-    if (clientMode !== "pick" || clients) return;
-    api("/clients?status=active").then(setClients).catch(() => setClients([]));
-  }, [clientMode]);
+    if (mode !== "event" || !hasClientFields || clients) return;
+    api("/clients?status=all").then(setClients).catch(() => setClients([]));
+  }, [mode, hasClientFields]);
+  clientsRef.current = clients;
+  const activeClients = useMemo(() => clients?.filter((c) => c.status === "active") || null, [clients]);
+  // A client ID typed in: its name comes from the client list (an unknown ID is a new client, named by hand)
+  const knownClient = !clientMode && payload.client_id ? clients?.find((c) => c.id === String(payload.client_id).trim()) : null;
+  // Keep the payload on what's shown: the list's client name, and D6's derived fee and credit
+  // (a sample, a template or the console's fee rate arriving later can leave them behind)
+  const d6Split = DEV_FEE_USD[code] ? devFeeSplit(payload[DEV_FEE_USD[code]], devFeeBps) : null;
+  const d6Stale = d6Split && (String(d6Split.developer_fee) !== String(payload.developer_fee ?? "") || String(d6Split.amount_credited) !== String(payload.amount_credited ?? ""));
+  useEffect(() => {
+    if (mode !== "event") return;
+    const patch = {};
+    if (knownClient && payload.client_name !== knownClient.name) patch.client_name = knownClient.name;
+    if (d6Stale) Object.assign(patch, d6Split);
+    if (Object.keys(patch).length) setFields(patch);
+  }, [mode, knownClient?.name, payload.client_name, d6Stale]);
   function pickClient(id) {
     const c = clients?.find((x) => x.id === id);
     if (!c) return setFields({ client_id: "", client_name: "" });
     const patch = { client_id: c.id, client_name: c.name };
-    if (c.default_route && "route" in payload) patch.route = c.default_route;
-    if (c.default_corridor && "corridor" in payload) patch.corridor = c.default_corridor;
+    if (STARTS_TRADE.includes(code) && c.default_route && "route" in payload) patch.route = c.default_route;
+    if (STARTS_TRADE.includes(code) && c.default_corridor && "corridor" in payload) patch.corridor = c.default_corridor;
     setFields(patch);
   }
 
@@ -661,7 +702,7 @@ function NewEntryForm({ search }) {
                   <TradePicker mode={tradeMode} trades={trades} value={payload.trade_id} fillSeq={payload.fill_seq} onPick={pickTrade} preview={preview} editing={!!editing} picked={picked.length > 0} fixed={only && !editing ? { trade: search.trade, fill: code === "otc.conversion_executed" ? null : Number(search.fill) || null, missed, hint: code === "otc.client_deposit" ? lockNote(trades?.rows.find((t) => t.trade_id === search.trade)) : null } : null} />
                 )}
                 {link?.fromC3 && !jsonMode && <FromC3 link={link} derived={picked.length ? preview?.derived : null} />}
-                {clientMode && !jsonMode && <ClientPicker mode={clientMode} clients={clients} payload={payload} onPick={pickClient} />}
+                {clientMode && !jsonMode && <ClientPicker mode={clientMode} clients={activeClients} payload={payload} onPick={pickClient} required={STARTS_TRADE.includes(code) || CLIENT_KEYS.some((k) => rule?.required?.includes(k))} fillsDefaults={STARTS_TRADE.includes(code)} />}
 
                 {!rules ? (
                   <Loading />
@@ -673,7 +714,15 @@ function NewEntryForm({ search }) {
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
                     {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.rate_agreed" && key === "source_amount" && !c1Src) && !(code === "otc.client_deposit" && (c2Usd ? C2_NGN_KEYS.includes(key) : key in C2_USD_DEFAULTS)) && !(code === "otc.desk_purchase" && key === "rate")).map((key) =>
-                      key === "source_amount" && c1Src ? (
+                      key === "client_name" && knownClient ? (
+                        <Field key={key} label="client_name (from the client list)">
+                          <p className="field flex w-full items-center bg-secondary/40">{knownClient.name}</p>
+                        </Field>
+                      ) : DEV_FEE_USD[code] && (key === "developer_fee" || key === "amount_credited") ? (
+                        <Field key={key} label={key === "developer_fee" ? `developer_fee (${devFeeBps} bps of ${DEV_FEE_USD[code]})` : `amount_credited (${DEV_FEE_USD[code]} − developer_fee)`}>
+                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload[key]) ? formatMoney(Number(payload[key]), payload.asset || "USD") : "—"}</p>
+                        </Field>
+                      ) : key === "source_amount" && c1Src ? (
                         <PayloadField key={key} name={key} label={`source_amount (${c1Src}) *`} value={payload[key]} sample={10000} onChange={(v) => setField(key, v)} />
                       ) : key === "principal_ngn" && c1SrcDerived ? (
                         <Field key={key} label={`principal_ngn (${c1Src} × client rate)`}>
@@ -692,9 +741,9 @@ function NewEntryForm({ search }) {
                           <p className="field flex w-full items-center bg-secondary/40 font-mono">{(key === "variant" ? fillRow.variant : key === "route" ? fillRow.route : fillRow.corridor) || "—"}</p>
                         </Field>
                       ) : otcRoute && key === "route" ? (
-                        <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} />
+                        <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} allowed={optionsFor(rule, "route")} />
                       ) : otcRoute && key === "variant" ? (
-                        <VariantField key={key} payload={payload} setFields={setFields} />
+                        <VariantField key={key} payload={payload} setFields={setFields} allowed={optionsFor(rule, "variant")} routes={optionsFor(rule, "route")} />
                       ) : key === "corridor" && tradeCorr ? (
                         <Field key={key} label={`corridor (from ${tradeCorr.lock ? "the rate lock, C1" : "the first deposit"})`}>
                           <p className="field flex w-full items-center bg-secondary/40 font-mono">{tradeCorr.corridor}</p>
@@ -716,7 +765,7 @@ function NewEntryForm({ search }) {
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockQuote}</p>
                         </Field>
                       ) : (
-                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest && !c1Src) || (code === "otc.client_deposit" && key === "amount_ngn")} onChange={(v) => setField(key, v)} />
+                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={optionsFor(rule, key)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest && !c1Src) || (code === "otc.client_deposit" && key === "amount_ngn")} onChange={(v) => setField(key, v)} />
                       ),
                     )}
                   </div>
@@ -1072,7 +1121,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
 
 // Client: picked from the client list (C1, a C2 starting a new trade), or fixed by the rate lock
 // or the funding link and shown read-only
-function ClientPicker({ mode, clients, payload, onPick }) {
+function ClientPicker({ mode, clients, payload, onPick, required, fillsDefaults }) {
   const box = (children) => <div className="rounded-sm border border-border bg-secondary/30 p-3">{children}</div>;
   const readOnly = (from) =>
     box(
@@ -1098,12 +1147,12 @@ function ClientPicker({ mode, clients, payload, onPick }) {
         <Field
           label={
             <span>
-              client_name <span className="text-destructive">*</span>
+              client_name {required && <span className="text-destructive">*</span>}
             </span>
           }
         >
           <select value={payload.client_id || ""} onChange={(e) => onPick(e.target.value)} className="field w-full">
-            <option value="">{clients.length ? "— pick the client —" : "No active clients: add one"}</option>
+            <option value="">{clients.length ? (required ? "— pick the client —" : "— no client —") : "No active clients: add one"}</option>
             {current && <option value={current}>{payload.client_name || current} · {current} (not active)</option>}
             {clients.map((c) => (
               <option key={c.id} value={c.id}>
@@ -1117,7 +1166,7 @@ function ClientPicker({ mode, clients, payload, onPick }) {
         </Field>
       </div>
       <p className="mt-1.5 text-[11px] text-muted-foreground">
-        Picking a client fills its default route and corridor.{" "}
+        {fillsDefaults ? "Picking a client fills its default route and corridor. " : "From the client list. "}
         <Link to="/clients" className="text-primary underline-offset-2 hover:underline">
           Manage clients
         </Link>
@@ -1170,11 +1219,14 @@ function Prefunded({ yes }) {
 // LP) and B's sub-routes share the variant slot; a rule with no variant field gets B's beside route.
 const B_ROUTES = ["DIRECT", "VIA", "INC"];
 const isB = (r) => String(r || "").startsWith("B-");
-function RouteFields({ payload, hasVariant, setFields }) {
+function RouteFields({ payload, hasVariant, setFields, allowed }) {
   const route = payload.route || "";
   const top = isB(route) ? "B" : route;
+  // The rule's routes (all four when it has no list): A, B, or both; B's sub-routes it takes
+  const routes = allowed || ["A", "B-DIRECT", "B-VIA", "B-INC"];
+  const bRoutes = routes.filter(isB);
   const pick = (v) => {
-    if (v === "B") return setFields({ route: isB(route) ? route : "B-DIRECT", ...("variant" in payload ? { variant: undefined } : {}) });
+    if (v === "B") return setFields({ route: isB(route) && routes.includes(route) ? route : bRoutes[0], ...("variant" in payload ? { variant: undefined } : {}) });
     setFields({ route: v });
   };
   const known = ["", "A", "B"].includes(top);
@@ -1183,20 +1235,21 @@ function RouteFields({ payload, hasVariant, setFields }) {
       <Field label="route">
         <select value={top} onChange={(e) => pick(e.target.value)} className="field w-full">
           <option value="">— none —</option>
-          <option value="A">A</option>
-          <option value="B">B</option>
+          {routes.includes("A") && <option value="A">A</option>}
+          {bRoutes.length > 0 && <option value="B">B</option>}
           {!known && <option value={top}>{top}</option>}
         </select>
       </Field>
-      {!hasVariant && isB(route) && <BSubRoute route={route} setFields={setFields} />}
+      {!hasVariant && isB(route) && <BSubRoute route={route} setFields={setFields} subs={bRoutes} />}
     </>
   );
 }
-function BSubRoute({ route, setFields, label = "route B via" }) {
+function BSubRoute({ route, setFields, label = "route B via", subs }) {
+  const list = subs?.length ? subs.map((r) => r.slice(2)) : B_ROUTES;
   return (
     <Field label={label}>
       <select value={route.slice(2)} onChange={(e) => setFields({ route: `B-${e.target.value}` })} className="field w-full">
-        {B_ROUTES.map((v) => (
+        {[...new Set([...list, route.slice(2)])].filter(Boolean).map((v) => (
           <option key={v} value={v}>
             {v}
           </option>
@@ -1205,16 +1258,19 @@ function BSubRoute({ route, setFields, label = "route B via" }) {
     </Field>
   );
 }
-function VariantField({ payload, setFields }) {
-  if (isB(payload.route)) return <BSubRoute route={payload.route} setFields={setFields} label="variant (route B)" />;
+function VariantField({ payload, setFields, allowed, routes }) {
+  if (isB(payload.route)) return <BSubRoute route={payload.route} setFields={setFields} label="variant (route B)" subs={(routes || []).filter(isB)} />;
   const value = payload.variant || "";
+  // Route A's variants this rule takes; BRIDGE is the empty default
+  const variants = allowed || ["BRIDGE", "BANK", "LP"];
+  const others = variants.filter((v) => v !== "BRIDGE");
   return (
     <Field label="variant">
       <select value={value} onChange={(e) => setFields({ variant: e.target.value })} className="field w-full" disabled={payload.route !== "A"}>
         {/* Route A: empty is BRIDGE (server: rules.js variantOf) */}
-        <option value="">{payload.route === "A" ? "BRIDGE (default)" : "— pick a route first —"}</option>
+        {(payload.route !== "A" || variants.includes("BRIDGE")) && <option value="">{payload.route === "A" ? "BRIDGE (default)" : "— pick a route first —"}</option>}
         {payload.route === "A" &&
-          [...new Set(["BANK", "LP", ...(value ? [value] : [])])].map((v) => (
+          [...new Set([...others, ...(value ? [value] : [])])].map((v) => (
             <option key={v} value={v}>
               {v}
             </option>
@@ -1236,14 +1292,18 @@ function Field({ label, children }) {
 function PayloadField({ name, label: labelOverride, value, sample, required, onChange, noneLabel = "— none —", options }) {
   const label = labelOverride || `${name}${required ? " *" : ""}`;
   const kind = typeof (sample ?? value);
-  if (ENUMS[name]) {
+  const list = options === null ? null : options || ENUMS[name];
+  if (list) {
+    // A value typed in another case ("Augustus") is the list's value
+    const shown = value == null || value === "" ? "" : list.find((v) => String(v).toUpperCase() === String(value).toUpperCase()) ?? value;
+    const labels = OPTION_LABELS[name] || {};
     return (
       <Field label={label}>
-        <select value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="field w-full">
+        <select value={shown} onChange={(e) => onChange(e.target.value)} className="field w-full">
           <option value="">{noneLabel}</option>
-          {[...new Set([...(options || ENUMS[name]), ...(value ? [value] : [])])].map((v) => (
+          {[...new Set([...list, ...(shown ? [shown] : [])])].map((v) => (
             <option key={v} value={v}>
-              {v}
+              {labels[v] ? `${labels[v]} · ${v}` : list.includes(v) ? v : `${v} (not an option here)`}
             </option>
           ))}
         </select>

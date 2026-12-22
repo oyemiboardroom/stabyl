@@ -104,7 +104,9 @@ export async function load({ fresh = false } = {}) {
     if (state) return state;
     try {
       state = JSON.parse(fs.readFileSync(FILE, "utf8"));
-    } catch {
+    } catch (e) {
+      // No file yet: a first start, which seeds. A file that can't be read must not be seeded over.
+      if (e.code !== "ENOENT") throw new Error(`Could not read ${FILE}: ${e.message}`);
       state = null;
     }
     return state;
@@ -126,6 +128,16 @@ export async function load({ fresh = false } = {}) {
     console.log(`State store: copied ${FILE} into ${cfg.table} row "${cfg.id}"`);
   }
   return state;
+}
+
+// Whether the store already holds a state (the Supabase row, or the file), read afresh. Seeding
+// on start-up checks this first: a state that loaded empty but exists must never be replaced by
+// demo data (on 2026-12-22 a start that loaded nothing seeded over the local row, users and all).
+export async function exists() {
+  const cfg = supabase();
+  if (!cfg) return fs.existsSync(FILE);
+  const [row] = await sb(cfg, `id=eq.${encodeURIComponent(cfg.id)}&select=id`);
+  return !!row;
 }
 
 export function set(next) {

@@ -11,6 +11,7 @@ This guide takes the console from simulated posting to a real Microsoft Dynamics
 | 4. Publish the AL extension | VS Code | 10 min |
 | 5. `npm run bc:check` then `npm run bc:setup` | this repo | 5 min |
 | 6. `BC_MODE=live` and post a journal | this repo | 2 min |
+| 7. Starting over: delete and recreate the companies | BC, this repo | 30 min |
 
 ## 1. Sign up for the trial
 
@@ -21,7 +22,7 @@ This guide takes the console from simulated posting to a real Microsoft Dynamics
 
 ## 2. Environment and companies
 
-1. Open the admin center at `https://businesscentral.dynamics.com/<tenant>/admin`. Under **Environments → New**, create a **Sandbox** named `Sandbox` (this is `BC_ENVIRONMENT`). If the trial won't create a sandbox, use the trial's `Production` environment and set `BC_ENVIRONMENT=Production`.
+1. Open the admin center at `https://businesscentral.dynamics.com/<tenant>/admin`. Under **Environments → New**, create a **Sandbox** (ours is named `StabSandbox`). Its name is `BC_ENVIRONMENT`. If the trial won't create a sandbox, use the trial's `Production` environment and set `BC_ENVIRONMENT=Production`.
 2. Open the environment and search for **Companies → New**. In the *Create New Company* wizard, create three companies with **no sample data**, named exactly:
    - `Stabyl Payments Ltd` (local currency USD)
    - `Settyl Limited` (local currency NGN)
@@ -91,6 +92,8 @@ To publish to a sandbox:
 
 To publish to a production environment instead, run **AL: Package** and upload the `.app` file in BC under **Extension Management → Manage → Upload Extension**.
 
+To publish a later version of the extension, run `npm run bc:publish`. The extension is installed once for the whole environment, so deleting or adding companies doesn't remove it.
+
 ## 5. Check and set up the companies
 
 ```bash
@@ -112,7 +115,9 @@ npm run bc:check           # should end with "ready"
 - the financial statement lines: every Stabyl posting account is assigned to a G/L Account Category (`STATEMENT_LINES` in `server/domain.js`), with the Stabyl lines BC's standard category tree lacks (OTC Revenue, Digital Assets (Stablecoins), Client Funds Payable, Intercompany Receivables/Payables, Foreign Exchange Gains and Losses, …) added and put in report order. It then regenerates BC's four standard financial reports from those categories (Balance Sheet `M-BALANCE`, Income Statement `M-INCOME`, Cash Flow `M-CASHFLOW`, Retained Earnings `M-RETAIND`) and sets them, with their row and column definitions, to **ACTIVE**. BC creates them as **DRAFT**, a blocked status that stops the reports from being run. A line is only created in a company that holds one of its accounts. The 13010 Total account is on no line, because its children are. Regenerating rewrites those four row definitions, so put custom layouts in a copy (Financial Reports → Copy). New accounts must be added to `STATEMENT_LINES`: `npm run test:engine` fails while a posting account is on no line.
 - what the reports need to show amounts: calendar fiscal years of 12 monthly accounting periods through the end of next year (the companies were created without any), and *Financial Report Period Type* = Month in General Ledger Setup. BC's initial value there is Day, so a report with **View by = Default** showed only the work date's net change and the Income Statement looked empty.
 
-With `--set-lcy` it also sets the local currency in General Ledger Setup, which BC only allows before a company has entries. `--posting-window` sets the allowed posting dates.
+With `--set-lcy` it also sets the local currency in General Ledger Setup, which BC only allows before a company has entries. `--posting-window` sets the allowed posting dates. If `bc:check` reports that Source Currency Revaluation is on for a Stabyl account, run `npm run bc:setup -- --fix-reval`.
+
+Rates after setup: in live mode, the running API server loads every closed day from its rate history into all three companies. It does this at startup and every hour after that. To start the load straight away, call `POST /api/v1/rates/refresh` (needs `OXR_APP_ID`). The console records which days are in BC: see the Rate history table on Accounts → Rates & BC.
 
 Then make COMPANY Global Dimension 1 in each company (step 2b, item 3). Posting works without it, because every line still carries the COMPANY dimension, but MEM needs it.
 
@@ -139,6 +144,42 @@ Document numbers are at most 20 characters (BC's limit), e.g. `OTC-261210-0036`;
 
 The seeded demo journals marked *posted* were posted by the simulator. Only journals you post after switching to live reach BC. `Reset demo data` stays local.
 
+## 7. Starting over: delete and recreate the companies
+
+Use this to wipe everything posted to BC and start from empty companies. The console's **Clear data** button only empties the console. It never deletes anything in BC, so the companies have to be deleted in BC itself.
+
+### What a reset removes and what it keeps
+
+| Level | Survives deleting the companies | Lost, so it has to be redone |
+| --- | --- | --- |
+| BC environment | The Stabyl posting extension, MEM (if installed), the Entra app record on *Microsoft Entra Applications* and its permission sets | |
+| BC company | | G/L accounts and entries, dimensions and values, journal batches, statement lines and financial reports, accounting periods, local currency, allowed posting dates, Global Dimension 1, MEM entity setup, currencies and exchange rates |
+| Console (after Clear data) | Clients, rates and rate history, settings, users, number sequences | Journals, statements, control runs, reconciling items, openings, and the record of which days' rates are in BC |
+
+Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001). With empty companies, that does no harm.
+
+### Checklist
+
+1. **Stop the API server.** This makes sure nothing posts or loads rates while the companies are missing.
+2. **Delete the companies in BC.** Open the environment, search for **Companies**, then delete `Stabyl Payments Ltd`, `Settyl Limited` and `Stabyl, Inc.` one at a time. Leave CRONUS, because an environment needs at least one company.
+   - For a completely clean environment instead, reset or recreate the sandbox in the admin center. That also removes the environment-level items above, so redo step 3.4 (Entra app record in BC), step 4 (publish the extension) and step 2b.1 (install MEM) as well.
+3. **Recreate the three companies** with the same names and **no sample data** (step 2.2). Because the names are unchanged, `.env` (`BC_COMPANY_*`) stays as it is.
+4. **Rebuild each company's set-up:**
+
+   ```bash
+   npm run bc:check                     # lists what's missing in each company
+   npm run bc:setup -- --set-lcy --posting-window 2026-10-01..2026-12-31
+   npm run bc:setup -- --fix-reval      # only if bc:check flags Source Currency Revaluation
+   npm run bc:check                     # repeat until it ends with "ready"
+   ```
+
+   `--set-lcy` works only now, while the companies have no entries.
+5. **Redo MEM in each company** (step 2b, items 3–6): Global Dimension 1 = COMPANY, then the Multi-Entity Management assisted setup.
+6. **Start the API server** (`npm start`). It looks up the new company IDs when it starts.
+7. **Clear the console.** On Overview, choose **Clear data**. Do this on each console that points at this BC environment: the local server and the production API (stacc.loyacc.com) keep separate state.
+8. **Reload exchange rates.** Clear data dropped the record of which days are in BC, so the next rate load fills the new companies. To start it straight away, call `POST /api/v1/rates/refresh`, or run `npm run bc:setup -- --rates oxr:<from>..<to>`. Then check *Currency Exchange Rates* in each company.
+9. **Post one test journal** end to end (New entry → approve → Post), and check that the G/L entries appear in the right company.
+
 ## Troubleshooting
 
 | Message | Fix |
@@ -156,6 +197,8 @@ The seeded demo journals marked *posted* were posted by the simulator. Only jour
 | `... report M-BALANCE is not ACTIVE (DRAFT ...)` | Run `npm run bc:setup`, or set Status = ACTIVE on the report and its row and column definitions in Financial Reports |
 | `BC's Exch. Rate Adjustment has posted to ...` | Someone ran Exch. Rate Adjustment over Stabyl accounts. Reverse that register (or post the opposite entry), then turn the flag off |
 | `can't check BC's source-currency revaluation` | The extension is older than 1.0.0.6; publish the current one (`npm run bc:publish`) |
+| Recreated companies have no daily exchange rates | The console still believes the days were loaded. Choose **Clear data** (step 7.7), then `POST /api/v1/rates/refresh` |
+| `company not found` right after recreating the companies | The server cached the old company IDs. Restart it |
 | `Posting Date ... not within your range of allowed posting dates` | Expected for out-of-window journals; change the window in General Ledger Setup or with `--posting-window` |
 
 ## Not covered yet

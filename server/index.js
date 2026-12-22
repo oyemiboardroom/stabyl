@@ -26,7 +26,12 @@ const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist
 let readyPromise = null;
 const ready = () =>
   (readyPromise ||= (async () => {
-    if (!(await store.load())) seed();
+    if (!(await store.load())) {
+      // Seed only a store that has never held a state. One that exists but loaded empty is left
+      // alone, and the start fails (the next request tries again) rather than overwrite it.
+      if (await store.exists()) throw new Error(`The ${store.backend()} store holds a state but it loaded empty: not seeding over it`);
+      seed();
+    }
     auth.ensureUsers(); // first start: the console's users, an admin and the technical user
     if (!process.env.VERCEL) {
       for (const j of store.get().journals.filter((x) => x.status === "posting")) {
@@ -307,12 +312,14 @@ route("POST", "/api/v1/admin/reset", () => {
   return { ok: true, message: "Demo data re-seeded" };
 });
 // Empty the console: no journals, statements, runs, items or openings. Clients (master data),
-// rates (market data), settings, the record of rates loaded into BC and the number sequences are
-// kept. BC keeps what was posted, so journal, Document No., trade, request and client numbers
-// carry on rather than start again: a reused Document No. would be taken as already in BC.
+// rates (market data), settings and the number sequences are kept. BC keeps what was posted, so
+// journal, Document No., trade, request and client numbers carry on rather than start again: a
+// reused Document No. would be taken as already in BC. The record of which days' rates are in BC
+// is dropped, so the next rate load fills companies recreated in BC (docs/BC-SETUP.md, step 7);
+// where BC already has a day's rates, that load adds nothing.
 route("POST", "/api/v1/admin/clear", () => {
   const prev = store.get() || {};
-  const keep = ["clients", "seq", "rates", "rateHistory", "rateHistoryMeta", "ratesSource", "settings", "bcRates", "users", "auth"];
+  const keep = ["clients", "seq", "rates", "rateHistory", "rateHistoryMeta", "ratesSource", "settings", "users", "auth"];
   store.set({ ...store.emptyState(), ...Object.fromEntries(keep.filter((k) => prev[k] !== undefined).map((k) => [k, prev[k]])) });
   return { ok: true, message: "Console cleared" };
 });
