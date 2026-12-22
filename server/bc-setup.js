@@ -490,7 +490,13 @@ async function setUpFiscalYears(base, glsId, guid, summary) {
     summary.missing++;
     return warn(`${what}; run setup to create calendar fiscal years through ${target}`);
   }
-  await bcCall(`${base}/generalLedgerSetups(${glsId})/Microsoft.NAV.createFiscalYears`, { method: "POST" });
+  // A failure here is reported and the set-up goes on: dimensions, currencies and batches don't need periods
+  try {
+    await bcCall(`${base}/generalLedgerSetups(${glsId})/Microsoft.NAV.createFiscalYears`, { method: "POST" });
+  } catch (e) {
+    summary.problems++;
+    return bad(`${what}, and creating them failed: ${e.message}. Create them in BC (Accounting Periods → Create Year: 12 periods of 1M from ${target.slice(0, 4) - 1}-01-01, then again for ${target.slice(0, 4)}), then run setup again.`);
+  }
   periods.splice(0, periods.length, ...(await all(`api/v2.0/companies(${guid})/accountingPeriods?$select=startingDate,newFiscalYear,closed`)));
   summary.added++;
   add(`calendar fiscal years with monthly periods: ${years().join(", ")}`);

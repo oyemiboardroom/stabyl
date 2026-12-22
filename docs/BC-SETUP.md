@@ -30,6 +30,10 @@ This guide takes the console from simulated posting to a real Microsoft Dynamics
 
    Use new, empty companies rather than CRONUS. CRONUS's chart of accounts uses some of the same account numbers as headings or totals, and its local currency can't be changed once it has entries. If you choose other names, set `BC_COMPANY_*` in `.env`.
 
+3. In **each** new company, before running `bc:setup`:
+   - Open **General Journals** once. BC creates the `GENERAL` journal template when the page opens, and `bc:setup` puts the Stabyl batches under it. A company created with no set-up data has no template, so creating the batches fails.
+   - Open **Accounting Periods → Create Year**: starting date 2026-01-01 (the first year you will post in), 12 periods, period length `1M`. Run it again for each later year up to the end of next year. Then check that **New Fiscal Year** is ticked on each 1 January row, and tick it where it isn't. `bc:setup` tries to create the periods itself, but on BC 29 the *Create Fiscal Year* report creates nothing when it is run through the API.
+
    If the trial was created with another country's localization (for example the environment opens on **CRONUS UK Ltd.** with GBP), you don't need a new trial. New empty companies start without entries, so `bc:setup -- --set-lcy` (step 5) can set USD or NGN as their local currency. Leave CRONUS alone.
 
 ## 2b. Binary Stream Multi-Entity Management (MEM)
@@ -163,7 +167,7 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
 1. **Stop the API server.** This makes sure nothing posts or loads rates while the companies are missing.
 2. **Delete the companies in BC.** Open the environment, search for **Companies**, then delete `Stabyl Payments Ltd`, `Settyl Limited` and `Stabyl, Inc.` one at a time. Leave CRONUS, because an environment needs at least one company.
    - For a completely clean environment instead, reset or recreate the sandbox in the admin center. That also removes the environment-level items above, so redo step 3.4 (Entra app record in BC), step 4 (publish the extension) and step 2b.1 (install MEM) as well.
-3. **Recreate the three companies** with the same names and **no sample data** (step 2.2). Because the names are unchanged, `.env` (`BC_COMPANY_*`) stays as it is.
+3. **Recreate the three companies** with the same names and **no sample data** (step 2.2). Because the names are unchanged, `.env` (`BC_COMPANY_*`) stays as it is. In each one, open General Journals once and create the accounting periods (step 2.3).
 4. **Rebuild each company's set-up:**
 
    ```bash
@@ -199,6 +203,8 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
 | `can't check BC's source-currency revaluation` | The extension is older than 1.0.0.6; publish the current one (`npm run bc:publish`) |
 | Recreated companies have no daily exchange rates | The console still believes the days were loaded. Choose **Clear data** (step 7.7), then `POST /api/v1/rates/refresh` |
 | `company not found` right after recreating the companies | The server cached the old company IDs. Restart it |
+| `Journal Template Name ... (GENERAL) that cannot be found` | The company has no GENERAL template. Open General Journals once in that company (step 2.3), then run setup again |
+| `createFiscalYears → 400: The Accounting Period table is empty` | BC's Create Fiscal Year report creates nothing through the API. Create the periods in BC (step 2.3), then run setup again |
 | `Posting Date ... not within your range of allowed posting dates` | Expected for out-of-window journals; change the window in General Ledger Setup or with `--posting-window` |
 
 ## Not covered yet
