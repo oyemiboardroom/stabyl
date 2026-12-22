@@ -1,5 +1,5 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import { Activity, ArrowLeftRight, ClipboardCheck, FileText, Link2, Layers, LayoutDashboard, ListChecks, Plus, Scale, Terminal, UserCog, Users, Wallet } from "lucide-react";
+import { Activity, ArrowLeftRight, BarChart3, ClipboardCheck, FileText, Link2, Layers, LayoutDashboard, ListChecks, Plus, Scale, Terminal, UserCog, Users, Wallet } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { cn } from "@/lib/utils";
 import UserBlock from "@/components/layout/UserBlock";
@@ -9,7 +9,7 @@ const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/transactions", label: "Staging queue", icon: ArrowLeftRight },
   { to: "/new", label: "New entry", icon: Plus, perm: "make" },
-  { to: "/trades", label: "Trade tracker", icon: ListChecks },
+  { to: "/trades", label: "OTC tracker", icon: ListChecks },
   { to: "/pro", label: "Pro tracker", icon: Activity },
   { to: "/clients", label: "Clients", icon: Users },
   { to: "/controls", label: "OTC controls", icon: ClipboardCheck },
@@ -17,6 +17,7 @@ const NAV = [
   { to: "/matching", label: "Matching", icon: Link2 },
   { to: "/ledger", label: "Balances", icon: Wallet },
   { to: "/trial-balance", label: "Trial balance", icon: Scale },
+  { to: "/management-accounts", label: "Management accounts", icon: BarChart3 },
   { to: "/accounts", label: "Accounts & rules", icon: Layers },
   { to: "/api-reference", label: "Posting API", icon: Terminal },
   { to: "/users", label: "Users", icon: UserCog, perm: "users" },

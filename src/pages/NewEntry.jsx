@@ -57,6 +57,15 @@ const OPTION_LABELS = {
 };
 // The rule's list for a field: an array, null for a free-text field, undefined for the full list
 const optionsFor = (rule, key) => (rule?.options && key in rule.options ? rule.options[key] : undefined);
+// A C3's rail follows its route (and route A's variant): who the desk deals with to settle it
+// (README "Route A variants"; server: rules.js PAYOUT_LEG and checkVariant)
+function c3Rails(p) {
+  const lps = ENUMS.lp_code;
+  if (p.route === "A") return { BANK: ["AUGUSTUS"], LP: lps }[String(p.variant || "").toUpperCase()] || ["BRIDGE", "STABYLPRO"];
+  return { "B-DIRECT": lps, "B-VIA": ["IFX"], "B-INC": ["MERCURY"] }[p.route] || [];
+}
+// The list for a field, given what's filled in so far
+const fieldOptions = (rule, key, payload) => (key === "rail" && rule?.code === "otc.conversion_executed" ? c3Rails(payload) : optionsFor(rule, key));
 // Settyl's account for each received_into, where a C2S finds the naira still to sweep
 const RECEIVING_ACCOUNT = { KONGAPAY: "10130", WEMA: "10140", PROVIDUS: "10141", KONGAPAY_DIRECT: "11110" };
 // Today's date in the user's time zone (toISOString would give UTC's date)
@@ -142,7 +151,7 @@ function NewEntryForm({ search }) {
   const [mode, setMode] = useState("event");
   const [product, setProduct] = useState("OTC");
   const [code, setCode] = useState(search.rule || "otc.rate_agreed");
-  // Opened from the trade tracker: one step of one trade (rule + trade, and the fill or the
+  // Opened from the OTC tracker: one step of one trade (rule + trade, and the fill or the
   // journals it is funded by). The step is fixed and the trade picked; nothing else is offered.
   const only = !!(search.rule && search.trade);
   const prefill = useRef(null);
@@ -559,7 +568,7 @@ function NewEntryForm({ search }) {
         ? await api(`/journals/${editing.id}/resubmit`, { method: "POST", body: { value_date: valueDate, payload: envelope.payload } })
         : await api("/events", { method: "POST", body: envelope });
       notify(j.status === "failed" ? `${j.id} staged with errors` : `${j.id} staged: waiting for a checker`, j.status === "failed" ? "warn" : "ok");
-      // A new trade (a C1, or a C2 / P2 that starts one) goes to the trade tracker, where its next
+      // A new trade (a C1, or a C2 / P2 that starts one) goes to the OTC tracker, where its next
       // steps are; anything else to the journal staged
       if (!editing && rule?.starts_trade && !payload.trade_id) navigate({ to: "/trades" });
       else navigate({ to: "/transactions/$transactionId", params: { transactionId: j.id } });
@@ -574,6 +583,9 @@ function NewEntryForm({ search }) {
   // resolveFillDims, resolveVariant), shown, not typed
   const fillRow = tradeMode === "existing" && payload.trade_id ? trades?.rows.find((r) => r.fill && r.trade_id === payload.trade_id && r.fill === (Number(payload.fill_seq) || 1)) : null;
   const FILL_DIMS = ["route", "variant", "corridor"];
+  // A swap on a picked fill: the leg is the one the fill needs next (server: nextSwap), shown, not
+  // picked; a correction (resubmit) can still change it
+  const swapLocked = code === "otc.stablecoin_conversion" && !editing && !!fillRow?.next_swap && payload.from_asset === fillRow.next_swap.from && payload.to_asset === fillRow.next_swap.to;
   // C2 / P2 on an existing trade: the corridor is the trade's (its rate lock's, or its first
   // deposit's); shown, not typed (the server refuses another)
   const tradeRow = ["otc.client_deposit", "otc.prefunded_funding"].includes(code) && payload.trade_id ? trades?.rows.find((r) => r.trade_id === payload.trade_id) : null;
@@ -652,7 +664,7 @@ function NewEntryForm({ search }) {
                 {only && !editing && rule && (
                   <div className="flex items-start justify-between gap-3 rounded-sm border border-border bg-secondary/30 p-3">
                     <div>
-                      <p className="eyebrow">Next step from the trade tracker</p>
+                      <p className="eyebrow">Next step from the OTC tracker</p>
                       <p className="mt-1 text-[14px] font-medium tracking-tight">
                         {rule.step} · {rule.title}
                       </p>
@@ -740,6 +752,10 @@ function NewEntryForm({ search }) {
                         <Field key={key} label={`${key} (from fill ${fillRow.fill})`}>
                           <p className="field flex w-full items-center bg-secondary/40 font-mono">{(key === "variant" ? fillRow.variant : key === "route" ? fillRow.route : fillRow.corridor) || "—"}</p>
                         </Field>
+                      ) : swapLocked && (key === "from_asset" || key === "to_asset") ? (
+                        <Field key={key} label={key === "from_asset" ? `from_asset (the fill holds ${fillRow.next_swap.from})` : `to_asset (the next leg, ${fillRow.next_swap.from} → ${fillRow.next_swap.to})`}>
+                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{key === "from_asset" ? fillRow.next_swap.from : fillRow.next_swap.to}</p>
+                        </Field>
                       ) : otcRoute && key === "route" ? (
                         <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} allowed={optionsFor(rule, "route")} />
                       ) : otcRoute && key === "variant" ? (
@@ -765,7 +781,7 @@ function NewEntryForm({ search }) {
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockQuote}</p>
                         </Field>
                       ) : (
-                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={optionsFor(rule, key)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest && !c1Src) || (code === "otc.client_deposit" && key === "amount_ngn")} onChange={(v) => setField(key, v)} />
+                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={fieldOptions(rule, key, payload)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest && !c1Src) || (code === "otc.client_deposit" && key === "amount_ngn")} onChange={(v) => setField(key, v)} />
                       ),
                     )}
                   </div>
@@ -1025,7 +1041,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
   const Id = ({ id }) => <b className="font-mono font-medium text-foreground">{id}</b>;
   const box = (children) => <div className="rounded-sm border border-border bg-secondary/30 p-3">{children}</div>;
 
-  // Opened from the trade tracker on this trade's next step: the trade is set, not picked
+  // Opened from the OTC tracker on this trade's next step: the trade is set, not picked
   if (fixed)
     return box(
       <>
@@ -1035,7 +1051,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
             {fixed.fill > 1 ? <span className="text-muted-foreground"> · fill {fixed.fill}</span> : null}
           </p>
         </Field>
-        {note(fixed.missed ? "This trade has nothing open for this step any more." : fixed.hint || "From the trade tracker: this step is entered for this trade.")}
+        {note(fixed.missed ? "This trade has nothing open for this step any more." : fixed.hint || "From the OTC tracker: this step is entered for this trade.")}
       </>,
     );
   if (editing || !mode)

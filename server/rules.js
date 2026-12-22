@@ -406,17 +406,26 @@ const bridgeAccrual = (p, ctx, opts) => {
 // components: one 20120 line.
 const BC_TEXT = 100; // BC's Description length (bc.js)
 const fit = (s) => (s.length > BC_TEXT ? `${s.slice(0, BC_TEXT - 1)}…` : s);
+// A payout from OUSD carries Bridge's orchestration fee and its OUSD credit (bridgeFees.js): the fee
+// in the gross 50130 debit and its own 20120 credit, the credit as a 50130 credit and a 20120 debit
+// named after the invoice's "Open USD – Discounted Token Orchestration Volume Credit" line.
 const bridgeFeeLines = (fee, dims = {}, label = "Bridge fee") => {
-  if (!(fee.total > 0)) return [];
+  const credit = (fee.items || []).find((i) => i.key === "ORCH_CREDIT" && i.amount < 0);
+  const gross = r2(fee.total - (credit?.amount || 0));
+  if (!(gross > 0)) return [];
   const items = (fee.items || []).filter((i) => i.amount > 0);
+  const parts = fee.parts.filter(([, v]) => v > 0);
   // The narration lists the components; amounts only when the labels don't fit BC's 100 characters
-  const full = `${label}: ${fee.parts.map(([k, v]) => `${k} ${v.toFixed(2)}`).join(" + ")}`;
-  const short = `${label}: ${fee.parts.map(([, v]) => v.toFixed(2)).join(" + ")}`;
+  const full = `${label}: ${parts.map(([k, v]) => `${k} ${v.toFixed(2)}`).join(" + ")}`;
+  const short = `${label}: ${parts.map(([, v]) => v.toFixed(2)).join(" + ")}`;
+  const creditText = credit && fit(`${credit.invoice_line} (${credit.rate}) – ${label}`);
   return [
-    L("50130", "D", "USD", fee.total, { RAIL: "BRIDGE", ...dims }, fit(full.length <= BC_TEXT || fee.parts.length < 2 ? full : short)),
+    L("50130", "D", "USD", gross, { RAIL: "BRIDGE", ...dims }, fit(full.length <= BC_TEXT || parts.length < 2 ? full : short)),
+    ...(credit ? [L("50130", "C", "USD", -credit.amount, { RAIL: "BRIDGE", ...dims }, creditText)] : []),
     ...(items.length
       ? items.map((i) => L("20120", "C", "USD", i.amount, {}, fit(`${i.invoice_line}${i.rate ? ` (${i.rate})` : ""} accrued – ${label}`)))
-      : [L("20120", "C", "USD", fee.total, {}, fit(`${label} accrued (invoiced monthly)`))]),
+      : [L("20120", "C", "USD", gross, {}, fit(`${label} accrued (invoiced monthly)`))]),
+    ...(credit ? [L("20120", "D", "USD", -credit.amount, {}, creditText)] : []),
   ];
 };
 const feeMemo = (fee) => fee.parts.map(([k, v]) => [k, v, "USD"]);
@@ -1069,7 +1078,7 @@ export const RULES = [
     product: "OTC",
     title: "Route A: Bridge pays the beneficiary",
     description:
-      "Bridge pays the payee from Stabyl's USD at Bridge: Dr 21020 / Cr 10330 (OWN). Bridge bills its fee monthly, so it is accrued: Dr 50130 / Cr 20120. The fee is the order form's on the value date for payment_rail (WIRE $10, SWIFT 0.05% + $20 a payment, ACH or FPS $0.50); a payout from OUSD (source_asset, default OUSD) is credited its orchestration fee in full, any other is charged it (0.05% from 13 Oct 2026). bridge_fee_usd overrides it.",
+      "Bridge pays the payee from Stabyl's USD at Bridge: Dr 21020 / Cr 10330 (OWN). Bridge bills its fee monthly, so it is accrued: Dr 50130 / Cr 20120. The fee is the order form's on the value date for payment_rail (WIRE $10, SWIFT 0.05% + $20 a payment, ACH or FPS $0.50); a payout from OUSD (source_asset, default OUSD) is credited its orchestration fee in full, any other is charged it (0.05% from 13 Oct 2026). From OUSD both show, as the invoice bills them: the Orchestration Volume Fee % (Dr 50130 / Cr 20120) and the Open USD – Discounted Token Orchestration Volume Credit (Dr 20120 / Cr 50130), netting to nothing. bridge_fee_usd overrides it.",
     entities: ["STABYL-PAY"],
     required: ["usd_amount"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A", corridor: "NGN-USD" },
@@ -3219,6 +3228,7 @@ const COINS = ["USDT", "USDC", "OUSD"]; // DFNS hot / treasury wallets
 const DESK_COINS = ["USDT", "USDC"]; // bought and sold on Stabyl Pro by the desk
 const PRO_ASSETS = ["NGN", "USD", "USDT", "USDC", "OUSD", "GHS", "XOF"]; // Stabyl Pro client balances
 const MULTIGATE = ["GHS", "XOF"];
+const CONVERTERS = ["CODEX", "OPENFX"]; // conversion providers: A3a/A3b, OS6, RB2/RB3
 const RULE_OPTIONS = {
   "otc.rate_agreed": { corridor: CORRIDORS },
   "otc.client_deposit": { corridor: CORRIDORS, received_into: RECEIVED_INTO, asset: DESK_COINS, payment_rail: BRIDGE_RAILS },
@@ -3230,7 +3240,7 @@ const RULE_OPTIONS = {
   "otc.desk_arbitrage_sale": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
   "otc.conversion_rerouted": { corridor: FORWARD, route: B_ROUTES },
   "otc.desk_maker_fee": { asset: ["NGN", ...DESK_COINS], counterparty: ["EXTERNAL", "LP"] },
-  "otc.stablecoin_conversion": { corridor: FORWARD, route: ["A"], from_asset: COINS, to_asset: COINS },
+  "otc.stablecoin_conversion": { corridor: FORWARD, route: ["A"], from_asset: COINS, to_asset: COINS, rail: CONVERTERS },
   "otc.bridge_offramp": { corridor: FORWARD, route: ["A"] },
   "otc.bridge_payout": { corridor: FORWARD, route: ["A"], payment_rail: BRIDGE_RAILS, source_asset: COINS },
   "otc.bank_offramp": { corridor: FORWARD, route: ["A"], variant: ["BANK"] },
@@ -3268,12 +3278,12 @@ const RULE_OPTIONS = {
   "pro.stablecoin_withdrawal": { asset: COINS },
   "pro.multigate_payout": { asset: MULTIGATE },
   "treasury.rewards_transfer": { to_account: ["10323", "10325"] },
-  "treasury.ousd_conversion": { from_asset: ["USDC", "USD"], rail: ["CODEX", "OPENFX"], holder: ["OWN", "CLIENT"] },
+  "treasury.ousd_conversion": { from_asset: ["USDC", "USD"], rail: CONVERTERS, holder: ["OWN", "CLIENT"] },
   "treasury.bridge_usdb_to_ousd": { holder: ["OWN", "CLIENT"] },
   "cngn.mint_sent": { route: ["PORTAL", "STRAILS"] },
   "cngn.polytope_payment": { asset: ["USDT", "USDC", "NGN"] },
-  "rebalancing.release": { asset: ["USDC", "OUSD", "USD"] },
-  "rebalancing.settle": { sent_asset: ["USDC", "OUSD", "USD"], received_asset: COINS },
+  "rebalancing.release": { asset: ["USDC", "OUSD", "USD"], rail: CONVERTERS },
+  "rebalancing.settle": { sent_asset: ["USDC", "OUSD", "USD"], received_asset: COINS, rail: CONVERTERS },
 };
 for (const r of RULES) r.options = RULE_OPTIONS[r.code] || {};
 

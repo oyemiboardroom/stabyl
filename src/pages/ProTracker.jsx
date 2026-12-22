@@ -23,7 +23,7 @@ const CREDIT_STATES = {
   closed_out: { label: "Closed out", tone: "border-border bg-secondary/60 text-muted-foreground" },
   unmatched: { label: "No T5", tone: "tone-bad" },
 };
-// A step chip's look by its journal's status (as on the trade tracker)
+// A step chip's look by its journal's status (as on the OTC tracker)
 const CHIP = {
   posted: "tone-ok",
   queued: "tone-warn",

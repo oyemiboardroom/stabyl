@@ -35,17 +35,23 @@ export default function Overview() {
   const s = stats.data;
   const c = s?.counts || {};
 
-  async function reset() {
-    await api("/admin/reset", { method: "POST" });
-    notify("Demo data re-seeded");
+  // Both are admin actions: a refusal (403 for a maker or checker) is shown, not swallowed
+  async function adminAction(path, done) {
+    try {
+      await api(path, { method: "POST" });
+      notify(done);
+    } catch (e) {
+      notify(e.status === 403 ? `${e.message}: sign in as an admin to do this` : e.message, "bad");
+      return;
+    }
     [stats, recent, funds, ic, fxr, trs, cn, balances, otcDaily].forEach((x) => x.reload());
   }
 
+  const reset = () => adminAction("/admin/reset", "Demo data re-seeded");
+
   async function clear() {
     if (!window.confirm("Clear all journals, statements, control runs and openings? Clients, rates and settings are kept.")) return;
-    await api("/admin/clear", { method: "POST" });
-    notify("Console cleared");
-    [stats, recent, funds, ic, fxr, trs, cn, balances, otcDaily].forEach((x) => x.reload());
+    await adminAction("/admin/clear", "Console cleared");
   }
 
   return (

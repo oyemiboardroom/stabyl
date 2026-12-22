@@ -222,6 +222,8 @@ route("GET", "/api/v1/balances", ({ query }) => svc.balances(query.company || "S
 route("PUT", "/api/v1/balances/:company/:account/opening", ({ params, body }) => svc.setOpening(params.company, params.account, Number(body?.amount) || 0));
 route("GET", "/api/v1/ledger/:company/:account", ({ params }) => svc.accountHistory(params.company, params.account));
 route("GET", "/api/v1/trial-balance", ({ query }) => svc.trialBalance(query.company || "STABYL-PAY"));
+// Management accounts: ?company=STABYL-PAY|SETTYL|STABYL-INC|GROUP&from=YYYY-MM-DD&to=YYYY-MM-DD
+route("GET", "/api/v1/management-accounts", ({ query }) => svc.managementAccounts(query));
 route("GET", "/api/v1/controls/client-funds", () => svc.clientFunds());
 route("GET", "/api/v1/controls/intercompany", () => svc.intercompany());
 route("GET", "/api/v1/controls/fx-residuals", () => svc.fxResiduals());

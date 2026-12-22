@@ -13,6 +13,7 @@ import { withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
 import { datesToFetch } from "./rateHistory.js";
+import { managementAccounts } from "./managementAccounts.js";
 import { bridgeFeeFor, bridgeMinimumFor, normaliseBridgeRow, reconcileBridgeInvoice } from "./bridgeFees.js";
 import { BRIDGE_ACTIVITY_2026_10_11, BRIDGE_INVOICE_NOV_2026, BRIDGE_INVOICE_OCT_2026 } from "./fixtures/bridge-2026-10-11.js";
 
@@ -211,11 +212,13 @@ check("OTC charges from the console: KongaPay fee schedule and markup, P7 markup
   // Bridge: the console's order form on A4–A5 (wire USD 7 a payment; SWIFT 20 bps + USD 30 a payment;
   // orchestration 10 bps unless paid from OUSD), accrued to 20120
   const a45 = (extra) => buildJournal({ event_type: "otc.bridge_payout", external_id: "T", value_date: "2026-12-09", payload: { usd_amount: 10000, payments: 2, route: "A", corridor: "NGN-USD", ...extra } }, withRate);
-  const bridge = (j) => lines(j, "STABYL-PAY").filter((l) => l.account_no === "50130").reduce((t, l) => t + l.amount_fcy, 0);
+  // Net, signed: from OUSD the orchestration fee and its credit both post (Dr / Cr 50130)
+  const netOn = (j, acct) => Math.round(lines(j, "STABYL-PAY").filter((l) => l.account_no === acct).reduce((t, l) => t + (l.debit ? l.amount_fcy : -l.amount_fcy), 0) * 100) / 100;
+  const bridge = (j) => netOn(j, "50130");
   assert.equal(bridge(a45({ swift: false })), 14, "wire from OUSD: 2 × USD 7, orchestration credited");
   assert.equal(bridge(a45({ swift: true })), 80, "SWIFT: 20 bps + 2 × USD 30");
   assert.equal(bridge(a45({ source_asset: "USDC" })), 24, "wire from USDC: 2 × USD 7 + 10 bps orchestration");
-  assert.equal(lines(a45({}), "STABYL-PAY").find((l) => l.account_no === "20120").amount_fcy, 14, "accrued to 20120, not out of 10330");
+  assert.equal(-netOn(a45({}), "20120"), 14, "accrued to 20120, not out of 10330");
   // Pro and cNGN: Multigate fees, cNGN deposit fee, Vantage rate, Polytope rebate from the console
   const pro = { ...opts, charges: { ...charges, multigate: { GHS: { payinPct: 1, payoutFee: 25 } }, cngnDepositFeeBps: 5, vantageRatePct: 36.5, polytopeRebateBps: 3 } };
   const one = (event_type, payload, acct) => {
@@ -819,6 +822,21 @@ check("Bridge order form: wire $10, SWIFT $20 + 0.05% from 13 Oct, orchestration
   assert.equal(bridgeMinimumFor("2026-09"), 8600, "Sep: $8,000 for 26 days, $12,500 from the 27th");
 });
 
+check("OUSD payout: Bridge's orchestration fee and its OUSD credit both post, as the invoice bills them; net unchanged", () => {
+  const f = bridgeFeeFor("2026-12-22", { rail: "WIRE", usd: 10000 });
+  assert.equal(f.total, 10, "net: the rail fee");
+  assert.deepEqual(f.items.map((i) => [i.key, i.amount]), [["ORCH", 5], ["ORCH_CREDIT", -5], ["WIRE", 10]]);
+  const lines = (j, acct) => j.documents[0].lines.filter((l) => l.account_no === acct).map((l) => [l.debit, l.credit]);
+  const ousd = build("otc.bridge_payout", { usd_amount: 10000, payment_rail: "WIRE", source_asset: "OUSD", route: "A", corridor: "NGN-USD" }, "2026-12-22");
+  assert.deepEqual(ousd.errors, []);
+  assert.deepEqual(lines(ousd, "50130"), [[15, 0], [0, 5]], "gross fee, then the OUSD credit");
+  assert.deepEqual(lines(ousd, "20120"), [[0, 5], [0, 10], [5, 0]], "Orchestration Volume Fee %, wire fee, then the credit");
+  assert.ok(ousd.documents[0].lines.some((l) => l.account_no === "20120" && l.debit && /Discounted Token Orchestration Volume Credit/.test(l.description)));
+  const usdc = build("otc.bridge_payout", { usd_amount: 10000, payment_rail: "WIRE", source_asset: "USDC", route: "A", corridor: "NGN-USD" }, "2026-12-22");
+  assert.deepEqual(lines(usdc, "50130"), [[15, 0]], "from USDC: charged, no credit");
+  assert.deepEqual(lines(usdc, "20120"), [[0, 5], [0, 10]]);
+});
+
 check("USD-NGN (reversed corridor): C1 is entered by source_amount (USD); C2 is the client's USD on-ramped to USDT at Bridge", () => {
   const c1 = build("otc.rate_agreed", { client_id: "CL-1", corridor: "USD-NGN", source_amount: 10000, client_sell_rate: 1430, quoted_buy_rate: 1448 }, "2026-12-21");
   assert.deepEqual(c1.errors, []);
@@ -881,9 +899,11 @@ check("A4–A5 Bridge payout: the rail fee accrues Dr 50130 (RAIL BRIDGE) / Cr 2
   const j = build("otc.bridge_payout", { trade_id: "TRD-X", usd_amount: 25000, payment_rail: "WIRE", route: "A", corridor: "NGN-USD" });
   assert.deepEqual(j.errors, []);
   const d = j.documents[0];
-  assert.equal(sumOf(d, "50130"), 10);
+  // Net: from OUSD the orchestration fee (12.50) posts with its OUSD credit, so 50130 nets to the wire fee
+  const net = (doc, acct) => Math.round(doc.lines.filter((l) => l.account_no === acct).reduce((t, l) => t + l.debit - l.credit, 0) * 100) / 100;
+  assert.equal(net(d, "50130"), 10);
   assert.equal(line(d, "50130").dims.RAIL, "BRIDGE");
-  assert.equal(sumOf(d, "20120"), 10);
+  assert.equal(net(d, "20120"), -10);
   assert.equal(netOf([j], "STABYL-PAY", "10330")[0], -25000);
   const usdc = build("otc.bridge_payout", { trade_id: "TRD-X", usd_amount: 25000, payment_rail: "WIRE", source_asset: "USDC", route: "A", corridor: "NGN-USD" });
   assert.equal(sumOf(usdc.documents[0], "50130"), 22.5);
@@ -1885,6 +1905,46 @@ check("a run with an unexplained difference can't be signed off without a note",
   const run = ctl.saveRun(s, "otc-daily", { asOf: "2026-12-09", actor: "ada" });
   assert.ok(run.results.find((r) => r.id === "otc.client_funds").rows.some((x) => x.recon && x.pass === false));
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: " " }), /exception/);
+});
+
+check("management accounts: statements tie out per company and for the group, intercompany eliminated", () => {
+  const doc = (company, ...lines) => ({ company, lines: lines.map(([account_no, amt]) => ({ account_no, debit: amt > 0 ? amt : 0, credit: amt < 0 ? -amt : 0 })) });
+  const J = (value_date, status, ...documents) => ({ value_date, status, documents });
+  const s = {
+    rates: { USD: 1, NGN: 1500 },
+    openings: { "STABYL-PAY": { 10220: 1000, 30010: -1000 }, SETTYL: { 10131: 1500000, 30010: -1500000 }, "STABYL-INC": {} },
+    journals: [
+      J("2026-11-30", "posted", doc("STABYL-PAY", ["10220", 200], ["40210", -200])), // before the period: brought forward
+      J("2026-12-05", "posted", doc("STABYL-PAY", ["10220", 500], ["40210", -500])), // fee received in cash
+      J("2026-12-06", "posted", doc("STABYL-PAY", ["50110", 50], ["20110", -50])), // rail fee accrued, not paid
+      // Settyl recharges Stabyl Payments: IC income and cost, against the IC accounts
+      J("2026-12-07", "posted", doc("SETTYL", ["13011", 30000], ["40510", -30000]), doc("STABYL-PAY", ["50150", 20], ["13014", -20])),
+      J("2026-12-08", "queued", doc("STABYL-PAY", ["10220", 999], ["40210", -999])), // not posted: left out
+    ],
+  };
+  const pay = managementAccounts(s, { company: "STABYL-PAY", from: "2026-12-01", to: "2026-12-31" });
+  assert.equal(pay.income_statement.revenue.total, 500);
+  assert.equal(pay.income_statement.cost_of_sales.total, 70);
+  assert.equal(pay.income_statement.net_profit, 430);
+  assert.ok(pay.balance_sheet.balanced, `balance sheet off by ${pay.balance_sheet.difference}`);
+  assert.equal(pay.balance_sheet.total_assets, 1700);
+  assert.equal(pay.balance_sheet.equity.lines.find((l) => l.name === "Retained earnings brought forward").amount, 200);
+  assert.equal(pay.cash_flow.cash_start, 1200);
+  assert.equal(pay.cash_flow.cash_end, 1700);
+  assert.ok(pay.cash_flow.reconciles, `cash flow off by ${pay.cash_flow.difference}`);
+  assert.equal(pay.unposted_in_period, 1);
+  const st = managementAccounts(s, { company: "SETTYL", from: "2026-12-01", to: "2026-12-31" });
+  assert.equal(st.currency, "NGN");
+  assert.equal(st.income_statement.net_profit, 30000);
+  assert.ok(st.balance_sheet.balanced && st.cash_flow.reconciles);
+  const g = managementAccounts(s, { company: "GROUP", from: "2026-12-01", to: "2026-12-31" });
+  assert.equal(g.currency, "USD");
+  assert.equal(g.income_statement.net_profit, 450, "the recharge cancels: 500 fee − 50 rail fee");
+  assert.ok(!g.income_statement.revenue.lines.some((l) => l.name === "Intercompany Service Income"));
+  assert.ok(!g.balance_sheet.assets.lines.some((l) => l.name === "Intercompany Receivables"));
+  assert.ok(g.balance_sheet.balanced && g.cash_flow.reconciles);
+  assert.equal(g.balance_sheet.total_assets, 2700, "Stabyl Payments 1,700 + Settyl NGN 1,500,000 at 1,500");
+  assert.throws(() => managementAccounts(s, { company: "NOPE" }), /Unknown company/);
 });
 
 console.log(`\n${passed} checks passed`);

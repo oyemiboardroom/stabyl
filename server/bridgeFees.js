@@ -93,7 +93,7 @@ export function bridgeFeeFor(date, { kind = "PAYOUT", rail = "WIRE", usd = 0, so
   if (kind !== "RETURN" && !BRIDGE_RAILS.includes(R)) throw new Error(`payment_rail must be ${BRIDGE_RAILS.join(", ")}, not ${rail}`);
   const bps = (b) => r2((amount * num(b)) / 10000);
   const parts = [];
-  let orchestration = 0, swiftVolume = 0, vaVolume = 0, railFee = 0;
+  let orchestration = 0, swiftVolume = 0, vaVolume = 0, railFee = 0, ousdCredit = 0;
   const { bps: ousdBps, cap: ousdCap } = ousdOnrampTerms(t);
   const ousdOnramp = kind === "VA_DEPOSIT" && String(sourceAsset || "").toUpperCase() === "OUSD";
   const orchRate = ousdOnramp ? `${ousdBps / 100}%, capped at USD ${ousdCap}` : `${num(t.orchestrationBps) / 100}%`;
@@ -103,11 +103,18 @@ export function bridgeFeeFor(date, { kind = "PAYOUT", rail = "WIRE", usd = 0, so
     if (kind === "VA_DEPOSIT") {
       vaVolume = bps(t.vaDepositBps);
       orchestration = !orchestrated ? 0 : ousdOnramp ? ousdOnrampOrchestration(t, amount) : bps(t.orchestrationBps);
-    } else orchestration = credited || !orchestrated ? 0 : bps(t.orchestrationBps);
+    } else {
+      orchestration = !orchestrated ? 0 : bps(t.orchestrationBps);
+      // From OUSD: Bridge bills the fee and credits it back in full on the invoice's "Open USD –
+      // Discounted Token Orchestration Volume Credit" line. Both are kept, so the journal reads as
+      // the invoice does; the fee nets to nothing.
+      if (credited && orchestration) ousdCredit = -orchestration;
+    }
     if (R === "SWIFT") swiftVolume = bps(t.swiftBps);
     railFee = r2((R === "SWIFT" ? num(t.swiftFlatUsd) : num(t.railFlatUsd?.[R])) * n);
   }
   if (orchestration) parts.push([`Orchestration ${orchRate}`, orchestration]);
+  if (ousdCredit) parts.push([`Open USD discount −${orchRate}`, ousdCredit]);
   if (vaVolume) parts.push([`Virtual account volume ${num(t.vaDepositBps) / 100}%`, vaVolume]);
   if (swiftVolume) parts.push([`SWIFT volume ${num(t.swiftBps) / 100}%`, swiftVolume]);
   if (railFee) parts.push([kind === "RETURN" ? "Wire return" : `${R} fee${n > 1 ? ` × ${n}` : ""}`, railFee]);
@@ -116,11 +123,15 @@ export function bridgeFeeFor(date, { kind = "PAYOUT", rail = "WIRE", usd = 0, so
   const pct = (b) => `${num(b) / 100}%`;
   const items = [
     orchestration && { key: "ORCH", invoice_line: "Orchestration Volume Fee %", rate: orchRate, amount: orchestration },
+    ousdCredit && { key: "ORCH_CREDIT", invoice_line: "Open USD – Discounted Token Orchestration Volume Credit", rate: orchRate, amount: ousdCredit },
     vaVolume && { key: "VA_VOLUME", invoice_line: VOLUME_TAG.VA_VOLUME, rate: pct(t.vaDepositBps), amount: vaVolume },
     swiftVolume && { key: "SWIFT_VOLUME", invoice_line: VOLUME_TAG.SWIFT_VOLUME, rate: pct(t.swiftBps), amount: swiftVolume },
     railFee && (kind === "RETURN" ? { key: "WIRE_RETURN", invoice_line: COUNT_TAG.WIRE_RETURN, rate: n > 1 ? `× ${n}` : null, amount: railFee } : { key: R, invoice_line: COUNT_TAG[R] || `${R} fee`, rate: n > 1 ? `× ${n}` : null, amount: railFee }),
   ].filter(Boolean);
-  return { total: r2(orchestration + swiftVolume + vaVolume + railFee), orchestration, swift_volume: swiftVolume, va_volume: vaVolume, rail: railFee, parts, items, terms_from: t.from };
+  // total and orchestration are net of the OUSD credit (what Bridge is owed); the gross fee and the
+  // credit are kept apart for the journal's lines
+  const orchNet = r2(orchestration + ousdCredit);
+  return { total: r2(orchNet + swiftVolume + vaVolume + railFee), orchestration: orchNet, orchestration_gross: orchestration, orchestration_credit: ousdCredit, swift_volume: swiftVolume, va_volume: vaVolume, rail: railFee, parts, items, terms_from: t.from };
 }
 
 const daysIn = (period) => {

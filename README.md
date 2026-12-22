@@ -119,11 +119,11 @@ A route A trade settles one of three ways. The C3 carries `variant`; ROUTE stays
 | `BANK` | AUGUSTUS | A3d `otc.bank_offramp`, A4b `otc.bank_payout` | A2 buys USDC. A3d: Dr 10450 Augustus FBO (OWN) / Cr 10322; shortfall to 50135, gas 50140. A4b: Dr 21020 / Cr 10450; `fee_usd` to 50110 (RAIL AUGUSTUS). Warns before Q1 2027, when the FBO account opens |
 | `LP` | LP01…LP99 | A3l `otc.lp_stablecoin_sent`, then B2-direct `otc.lp_confirmed` | A2 buys USDT. A3l: Dr 11510 (RAIL = LP) / Cr 10321 at `usd_credited` (default the USDT's USD value; less goes to 50135). B2-direct clears 11510 against 21020 |
 
-The trade tracker expects A1, A2, A3D, A4B, C4 (BANK) or A1, A2, A3L, B2D, C4 (LP). R1 / R2 return to and pay from 10450 (fee 50110) or 11510 (fee 50120 / 21510), and the payout-liability control lists them under AUGUSTUS or the LP's code.
+The OTC tracker expects A1, A2, A3D, A4B, C4 (BANK) or A1, A2, A3L, B2D, C4 (LP). R1 / R2 return to and pay from 10450 (fee 50110) or 11510 (fee 50120 / 21510), and the payout-liability control lists them under AUGUSTUS or the LP's code.
 
 ## Route A arbitrage (re-route to B)
 
-After A2 the desk holds the USDT (USDC on BANK) it bought for the fill. When Stabyl Pro's bid is rich, the desk can sell that coin back for naira and pay a Route B LP from the naira for the **same USD owed**, keeping what's left as an arbitrage gain. In the trade tracker a route A fill whose A2 is in, with the coin still on the desk, shows **Arbitrage** beside its A3 button. The form takes the coin sold (default: what A2 bought), the naira received, the LP's rate, the route (B-DIRECT, B-VIA or B-INC) and the LP code. It previews the figures, then stages both journals for a checker.
+After A2 the desk holds the USDT (USDC on BANK) it bought for the fill. When Stabyl Pro's bid is rich, the desk can sell that coin back for naira and pay a Route B LP from the naira for the **same USD owed**, keeping what's left as an arbitrage gain. In the OTC tracker a route A fill whose A2 is in, with the coin still on the desk, shows **Arbitrage** beside its A3 button. The form takes the coin sold (default: what A2 bought), the naira received, the LP's rate, the route (B-DIRECT, B-VIA or B-INC) and the LP code. It previews the figures, then stages both journals for a checker.
 
 | Step | Event | Stabyl Payments |
 |---|---|---|

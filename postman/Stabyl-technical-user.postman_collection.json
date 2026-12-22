@@ -257,7 +257,7 @@
           }
         },
         {
-          "name": "Trade tracker",
+          "name": "OTC tracker",
           "event": [
             {
               "listen": "test",

@@ -32,8 +32,18 @@ export default function TransactionDetail() {
     setBusy(true);
     try {
       const res = await api(`/journals/${j.id}/${action}`, { method: "POST", body });
-      if (action === "post" && res.status === "failed") notify(`Business Central rejected ${j.id}`, "bad");
-      else notify(`${j.id}: ${action === "post" ? "posted to Business Central" : action === "approve" ? "approved and queued" : "rejected"}`);
+      if (action === "approve") {
+        // The approval is complete and saved; posting follows as its own step. If it fails the
+        // journal stays approved, and Post to Business Central stays here to try again later.
+        try {
+          const posted = await api(`/journals/${j.id}/post`, { method: "POST" });
+          if (posted.status === "posted") notify(`${j.id}: approved and posted to Business Central`);
+          else notify(`${j.id} approved, but Business Central rejected it`, "bad");
+        } catch (e) {
+          notify(`${j.id} approved, but posting to Business Central failed: ${e.message}. Post it again from here.`, "bad");
+        }
+      } else if (action === "post" && res.status === "failed") notify(`Business Central rejected ${j.id}`, "bad");
+      else notify(`${j.id}: ${action === "post" ? "posted to Business Central" : "rejected"}`);
       await reload();
       bcReq.reload();
     } catch (e) {

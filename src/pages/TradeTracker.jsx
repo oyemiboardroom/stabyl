@@ -68,7 +68,7 @@ export default function TradeTracker() {
     <div>
       <PageHeader
         eyebrow="OTC trades"
-        title="Trade tracker"
+        title="OTC tracker"
         description="Every OTC trade from rate lock to payout. A trade filled in parts shows each fill with the steps its route still needs. Every step posts under the trade's stamp: fill 1 as STB-<stamp>-1C3, later fills as STB-<stamp>-2C3, -3C3. Unfilled naira is what's still open on 21010: convert it with another C3, or refund it (C2R UNFILLED)."
         actions={
           <div className="flex items-center gap-2">

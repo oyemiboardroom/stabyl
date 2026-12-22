@@ -10,6 +10,7 @@ const NewEntry = lazyRouteComponent(() => import("@/pages/NewEntry"));
 const Ledger = lazyRouteComponent(() => import("@/pages/Ledger"));
 const AccountHistory = lazyRouteComponent(() => import("@/pages/AccountHistory"));
 const TrialBalance = lazyRouteComponent(() => import("@/pages/TrialBalance"));
+const ManagementAccounts = lazyRouteComponent(() => import("@/pages/ManagementAccounts"));
 const Accounts = lazyRouteComponent(() => import("@/pages/Accounts"));
 const ApiReference = lazyRouteComponent(() => import("@/pages/ApiReference"));
 const Clients = lazyRouteComponent(() => import("@/pages/Clients"));
@@ -52,6 +53,7 @@ const routeTree = rootRoute.addChildren([
   r("/ledger", Ledger),
   r("/ledger/$accountNo", AccountHistory),
   r("/trial-balance", TrialBalance),
+  r("/management-accounts", ManagementAccounts),
   r("/trades", TradeTracker),
   r("/pro", ProTracker),
   r("/clients", Clients),

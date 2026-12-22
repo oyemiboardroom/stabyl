@@ -67,8 +67,28 @@ export default function Transactions() {
     setBusy(true);
     try {
       const res = await api("/journals/bulk", { method: "POST", body: { action, ids: list.map((r) => r.id) } });
-      const verb = action === "approve" ? "approved" : action === "post" ? "sent to Business Central" : "rejected";
-      notify(`${res.ok} journal(s) ${verb}${res.failed ? ` · ${res.failed} failed: ${res.results.find((r) => !r.ok)?.error}` : ""}`, res.failed ? "warn" : "ok");
+      if (action === "approve") {
+        // Approval first, complete; then the approved journals are posted as a separate request.
+        // Any that fail to post stay approved (Ready to post) for Post to BC later.
+        const approved = res.results.filter((r) => r.ok).map((r) => r.id);
+        let post = null;
+        if (approved.length) {
+          try {
+            post = await api("/journals/bulk", { method: "POST", body: { action: "post", ids: approved } });
+          } catch (e) {
+            post = { ok: 0, failed: approved.length, results: [{ ok: false, error: e.message }] };
+          }
+        }
+        const postFailed = post ? post.failed + post.results.filter((r) => r.ok && r.status === "failed").length : 0;
+        const posted = post ? post.results.filter((r) => r.ok && r.status === "posted").length : 0;
+        const parts = [`${res.ok} approved`, approved.length ? `${posted} posted to Business Central` : null];
+        if (res.failed) parts.push(`${res.failed} not approved: ${res.results.find((r) => !r.ok)?.error}`);
+        if (postFailed) parts.push(`${postFailed} not posted (${post.results.find((r) => !r.ok)?.error || "Business Central rejected it"}): post again from Ready to post`);
+        notify(parts.filter(Boolean).join(" · "), res.failed || postFailed ? "warn" : "ok");
+      } else {
+        const verb = action === "post" ? "sent to Business Central" : "rejected";
+        notify(`${res.ok} journal(s) ${verb}${res.failed ? ` · ${res.failed} failed: ${res.results.find((r) => !r.ok)?.error}` : ""}`, res.failed ? "warn" : "ok");
+      }
       setSelected([]);
       await load();
     } finally {

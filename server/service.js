@@ -10,6 +10,7 @@ import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lo
 import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
+import { managementAccounts as buildManagementAccounts } from "./managementAccounts.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const now = () => new Date().toISOString();
@@ -1048,7 +1049,7 @@ export function trades(eventType, valueDate) {
   return { next_trade_id: nextTradeId(), rows: rows.reverse() };
 }
 
-// ── Trade tracker ────────────────────────────────────────────────────────────────────────────
+// ── OTC tracker ────────────────────────────────────────────────────────────────────────────
 // One row per trade: naira due, deposited, converted (by fill), refunded and still unfilled, and
 // each fill's steps against what its route needs. GET /api/v1/trade-tracker?state=…&q=…
 const STEP_EVENT = {
@@ -1058,11 +1059,22 @@ const STEP_EVENT = {
   "otc.margin_remitted": "C4", "otc.payout_returned": "R1", "otc.payout_resent": "R2",
   [ARB]: "A2X", [C3R]: "C3R",
 };
-// What a fill needs after its C3, by route and route A variant (optional steps: A2B maker fee,
-// A3C off-ramp, an A3 swap on BANK / LP, R1 / R2)
-const FILL_PATH = { A: ["A1", "A2", "A3", "A4A5", "C4"], "A/BANK": ["A1", "A2", "A3D", "A4B", "C4"], "A/LP": ["A1", "A2", "A3L", "B2D", "C4"], "B-DIRECT": ["B1", "B2D", "C4"], "B-VIA": ["B1", "B2VR", "B2VP", "C4"], "B-INC": ["B1", "B2IR", "B2IP", "C4"] };
+// A swap's code by its leg, as its Document No. has it: into OUSD is A3B, any other A3A
+const stepCode = (j) => (j.event_type === "otc.stablecoin_conversion" ? (j.payload?.to_asset === "OUSD" ? "A3B" : "A3A") : STEP_EVENT[j.event_type]);
+// What a fill needs after its C3, by route and route A variant (optional steps: A2B maker fee, a
+// swap on BANK / LP, R1 / R2). Route A via Bridge pays from USD at Bridge (10330), so the coin goes
+// all the way: USDT → USDC (A3A, only when A2 bought USDT), USDC → OUSD (A3B), OUSD off-ramped to
+// Bridge (A3C), then the payout (A4A5): see bridgePath.
+const FILL_PATH = { A: ["A1", "A2", "A3B", "A3C", "A4A5", "C4"], "A/BANK": ["A1", "A2", "A3D", "A4B", "C4"], "A/LP": ["A1", "A2", "A3L", "B2D", "C4"], "B-DIRECT": ["B1", "B2D", "C4"], "B-VIA": ["B1", "B2VR", "B2VP", "C4"], "B-INC": ["B1", "B2IR", "B2IP", "C4"] };
 // The event a tracker step code is entered as (A3: the next swap leg, A3a or A3b)
-const CODE_EVENT = { ...Object.fromEntries(Object.entries(STEP_EVENT).map(([ev, code]) => [code, ev])), C2: EV.C2, C3: EV.C3 };
+const CODE_EVENT = { ...Object.fromEntries(Object.entries(STEP_EVENT).map(([ev, code]) => [code, ev])), A3A: "otc.stablecoin_conversion", A3B: "otc.stablecoin_conversion", C2: EV.C2, C3: EV.C3 };
+// Route A via Bridge: A3A only when the coin A2 bought is USDT and no swap took it straight to OUSD
+function bridgePath(js, fill) {
+  const mine = (type) => js.filter((j) => j.event_type === type && fillOf(j) === fill);
+  const bought = String(mine("otc.desk_purchase").at(-1)?.payload?.asset || "USDT").toUpperCase();
+  const direct = mine("otc.stablecoin_conversion").some((j) => j.payload?.from_asset === "USDT" && j.payload?.to_asset === "OUSD");
+  return ["A1", "A2", ...(bought === "USDT" && !direct ? ["A3A"] : []), "A3B", "A3C", "A4A5", "C4"];
+}
 // A step counts as entered once it is staged, queued or posted: the next one can be entered while
 // it waits for a checker (a linked step links to a staged journal)
 const ENTERED = new Set(["draft", "queued", "posted", "recorded"]);
@@ -1084,7 +1096,7 @@ function chargeLines(journals, rate) {
           items.push({
             journal_id: j.id,
             document_no: j.document_no,
-            step: STEP_EVENT[j.event_type] || j.step || null,
+            step: stepCode(j) || j.step || null,
             status: j.status,
             account_no: l.account_no,
             account_name: accountByNo(l.account_no)?.name || null,
@@ -1155,14 +1167,14 @@ export function tradeTracker(query = {}) {
         const fill = fillOf(c3);
         const cp = c3.payload || {};
         const route = String(cp.route || "");
-        const steps = all.filter((j) => STEP_EVENT[j.event_type] && fillOf(j) === fill).map((j) => ({ ...brief(j), code: STEP_EVENT[j.event_type] }));
+        const steps = all.filter((j) => STEP_EVENT[j.event_type] && fillOf(j) === fill).map((j) => ({ ...brief(j), code: stepCode(j) }));
         const variant = variantOf(cp);
         // Arbitrage: an A2X sale, and the re-route C3 (C3R) that moves the fill to a Route B LP. The
         // fill then needs the new route's payout steps without B1 (C3R paid the LP), then C4.
         const sale = ok.find((j) => j.event_type === ARB && fillOf(j) === fill) || null;
         const reroute = ok.find((j) => j.event_type === C3R && fillOf(j) === fill) || null;
         const newRoute = reroute ? String(reroute.payload?.route || "") : null;
-        const basePath = FILL_PATH[variant && variant !== "BRIDGE" ? `A/${variant}` : route] || ["C4"];
+        const basePath = route === "A" && (!variant || variant === "BRIDGE") ? bridgePath(ok, fill) : FILL_PATH[variant && variant !== "BRIDGE" ? `A/${variant}` : route] || ["C4"];
         const need = (sale || reroute
           ? ["A1", "A2", "A2X", "C3R", ...(FILL_PATH[newRoute] || []).filter((c) => c !== "B1" && c !== "C4"), "C4"]
           : basePath
@@ -2575,6 +2587,15 @@ export function trialBalance(company = "STABYL-PAY") {
     .filter((b) => b.net !== 0)
     .map((b) => ({ account_no: b.account_no, name: b.name, category: b.category, debit: b.net > 0 ? b.net : 0, credit: b.net < 0 ? -b.net : 0 }));
   return totals({ company: c.id, company_name: c.name, currency: c.lcy, rows });
+}
+
+// Income statement, balance sheet and cash flow for one company or the group (managementAccounts.js)
+export function managementAccounts({ company, from, to } = {}) {
+  try {
+    return buildManagementAccounts(S(), { company: company || "STABYL-PAY", from, to, inLedger: inThisLedger });
+  } catch (e) {
+    throw e.status ? new ApiError(e.status, e.message) : e;
+  }
 }
 
 function groupTrialBalance() {
