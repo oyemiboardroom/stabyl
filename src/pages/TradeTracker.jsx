@@ -622,6 +622,8 @@ function StepButton({ step, title, children, primary }) {
   const search = { rule: step.event_type, trade: step.trade };
   if (step.fill) search.fill = step.fill;
   if (step.sources?.length) search.sources = step.sources.join(",");
+  // A refund (C2R) opens with its reason and amounts filled in
+  if (step.prefill) search.prefill = step.prefill;
   return (
     <Link to="/new" search={search} title={title} className={cn("btn !px-2 !py-[3px] !text-[11px]", primary ? "btn-primary" : "btn-ghost")}>
       <Plus className="h-3 w-3" /> {children}

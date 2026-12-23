@@ -1325,6 +1325,27 @@ export function tradeTracker(query = {}) {
       actions.push(...pre);
     }
     if (sources.length) actions.unshift({ kind: c3s.length ? "fill_more" : "next", code: "C3", event_type: EV.C3, label: c3s.length ? "Fill more" : "Convert", fill: c3s.length ? Math.max(...c3s.map(fillOf)) + 1 : null, sources });
+    // Naira still open on 21010 can go back to the client (C2R): before any fill, a cancellation;
+    // after one, the unfilled rest. Once the fills have converted the lock's whole principal, what
+    // is left is the lock's fee no fill took (kept as revenue, 40120) and any excess (refunded).
+    if (unfilled > 0.005 && deposits.length && !prefunding.length && !batch && !rev) {
+      const base = { code: "C2R", event_type: "otc.client_refund", sources: deposits.map((j) => j.id) };
+      const lp = lock?.payload;
+      const corridor = p.corridor || "NGN-USD";
+      if (!c3s.length) actions.push({ ...base, kind: "cancel", label: "Cancel", prefill: { trade_id: tradeId, corridor, reason: "CANCELLED", amount_ngn: unfilled, cancellation_fee_ngn: 0, route: "" } });
+      else {
+        const converted = r2(c3s.reduce((t, j) => t + ngn(j.payload?.principal_ngn), 0));
+        const lockDone = lp && converted >= ngn(lp.principal_ngn) - 0.005;
+        const feeLeft = lockDone && hasValue(lp.fee_ngn) ? Math.max(0, Math.min(unfilled, r2(ngn(lp.fee_ngn) - c3s.reduce((t, j) => t + ngn(j.payload?.fee_ngn), 0)))) : 0;
+        const rest = r2(unfilled - feeLeft);
+        // The lock is fully converted: nothing is left to fill
+        const more = lockDone ? actions.findIndex((a) => a.kind === "fill_more") : -1;
+        if (more >= 0) actions.splice(more, 1);
+        const route = c3s.map((j) => j.payload?.route).filter(Boolean).pop() || null;
+        if (feeLeft > 0.005) actions.push({ ...base, kind: "keep_fee", label: "Keep fee", prefill: { trade_id: tradeId, corridor, reason: "UNFILLED", amount_ngn: 0, cancellation_fee_ngn: feeLeft, route: route || "" } });
+        if (rest > 0.005) actions.push({ ...base, kind: "refund", label: lockDone ? "Refund excess" : "Refund unfilled", prefill: { trade_id: tradeId, corridor, reason: lockDone ? "EXCESS" : "UNFILLED", amount_ngn: rest, cancellation_fee_ngn: 0, route: "" } });
+      }
+    }
     // Client naira received outside 10130 (C2 / P3 received_into) and not yet swept into it (C2S):
     // A1 / B1 pay from 10130, so the sweep comes first
     const received = [...deposits, ...of(P3)].filter((j) => receivedKey(j) !== "KONGAPAY");
@@ -1631,6 +1652,23 @@ function resolveFunding(event, excludeId) {
         if (!hasValue(p.quoted_buy_rate)) p.quoted_buy_rate = lockQuote;
         else if (Math.abs(Number(p.quoted_buy_rate) - lockQuote) > 1e-9) errors.push(`quoted_buy_rate ${p.quoted_buy_rate} doesn't match the rate lock (C1) for ${tradeIds[0]}: ${lockQuote}. Leave it out to take the lock's`);
       }
+    }
+    // A lock that carries a customer fee: a C3 that leaves fee_ngn out takes it pro rata to the
+    // principal it converts; the fill that completes the lock takes what the earlier fills left.
+    // (A batch over several trades splits its fee by the legs instead.)
+    const lockP = tradeIds.length === 1 && !errors.length ? tradeDeposits(tradeIds[0], excludeId)?.lock?.payload : null;
+    if (lockP && hasValue(lockP.fee_ngn) && !hasValue(p.fee_ngn) && hasValue(p.principal_ngn)) {
+      const lockFee = ngn(lockP.fee_ngn), lockPrincipal = ngn(lockP.principal_ngn);
+      const fills = earlier.map((j) => j.payload || {});
+      const feeTaken = r2(fills.reduce((t, f) => t + ngn(f.fee_ngn), 0));
+      const before = r2(fills.reduce((t, f) => t + ngn(f.principal_ngn), 0));
+      const principal = ngn(p.principal_ngn);
+      const left = Math.max(0, r2(lockFee - feeTaken));
+      const completes = lockPrincipal > 0 && before + principal >= lockPrincipal - 0.005;
+      const fee = completes ? left : Math.min(left, lockPrincipal > 0 ? r2((lockFee * principal) / lockPrincipal) : 0);
+      p.fee_ngn = fee;
+      if (fee > 0.005)
+        warnings.push(`fee_ngn ${fmtNum(fee)} taken from the rate lock (C1) for ${tradeIds[0]}: ${completes ? `what the lock's fee of ${fmtNum(lockFee)} has left${feeTaken ? ` after ${fmtNum(feeTaken)} on earlier fills` : ""}` : `pro rata, NGN ${fmtNum(principal)} of ${fmtNum(lockPrincipal)}`}`);
     }
   }
 

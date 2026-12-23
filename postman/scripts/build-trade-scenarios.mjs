@@ -46,11 +46,17 @@ const otc = [
       step("C1 Rate locked (USD 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1112", client_name: "Ogun Textiles Ltd", corridor: "NGN-USD", destination_amount: 5000, fee_ngn: 3500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t02: "payload.trade_id" } }),
       step("C2 Client deposit into Wema", "otc.client_deposit", "d0", { trade_id: "{{t02}}", amount_ngn: 7253500, received_into: "WEMA" }, { checks: [["Dr 10140 Wema (Settyl)", "dr('10140','SETTYL')", 7253500]] }),
       step("C2S Swept from Wema to 10130", "otc.client_funds_swept", "d0", { trade_id: "{{t02}}", from: "WEMA" }, { checks: [["Dr 10130", "dr('10130','SETTYL')", 7253500], ["Cr 10140", "cr('10140','SETTYL')", 7253500]] }),
-      step("C3 Conversion (B-via, LP02)", "otc.conversion_executed", "d0", { trade_id: "{{t02}}", principal_ngn: 7250000, actual_buy_rate: 1435, route: "B-VIA", rail: "LP02" }, { checks: [["Cr 21020 USD 5,000", "cr('21020')", 5000]] }),
+      step("C3 Conversion (B-via, LP02), fee from the lock", "otc.conversion_executed", "d0", { trade_id: "{{t02}}", principal_ngn: 7250000, actual_buy_rate: 1435, route: "B-VIA", rail: "LP02" }, { checks: [["Cr 21020 USD 5,000", "cr('21020')", 5000], ["Cr 40120 the lock's fee NGN 3,500", "cr('40120')", 3500]] }),
       step("B1 LP02 paid in naira", "otc.lp_funded", "d0", { trade_id: "{{t02}}", lp_code: "LP02", route: "B-VIA" }),
       step("B2-via IFX receives the USD", "otc.ifx_received", "d0", { trade_id: "{{t02}}", usd_amount: 5000, lp_code: "LP02", route: "B-VIA" }, { checks: [["Dr 10350 IFX", "dr('10350')", 5000]] }),
       step("B2-via IFX pays the beneficiary", "otc.ifx_payout", "d0", { trade_id: "{{t02}}", usd_amount: 5000, ifx_fee_usd: 15, beneficiary: "Ningbo Textile Machinery", route: "B-VIA" }, { checks: [["Dr 21020", "dr('21020')", 5000]] }),
       step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t02}}" }),
+      call("Tracker: the trade is complete, nothing unfilled", "GET", "/trade-tracker?q={{t02}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collectionVariables.get("t02"));
+pm.test("complete", () => { pm.expect(row, "tracker row").to.be.ok; pm.expect(row.state).to.eql("complete"); });
+pm.test("nothing unfilled", () => pm.expect(row.unfilled).to.be.below(0.005));`,
+      }),
     ],
   },
   {

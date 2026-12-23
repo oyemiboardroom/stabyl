@@ -608,7 +608,7 @@
           }
         },
         {
-          "name": "C3 Conversion (B-via, LP02)",
+          "name": "C3 Conversion (B-via, LP02), fee from the lock",
           "event": [
             {
               "listen": "test",
@@ -620,7 +620,8 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
-                  "pm.test(\"Cr 21020 USD 5,000\", () => pm.expect(cr('21020')).to.eql(5000));"
+                  "pm.test(\"Cr 21020 USD 5,000\", () => pm.expect(cr('21020')).to.eql(5000));",
+                  "pm.test(\"Cr 40120 the lock's fee NGN 3,500\", () => pm.expect(cr('40120')).to.eql(3500));"
                 ]
               }
             }
@@ -838,6 +839,42 @@
               ]
             },
             "description": "otc.margin_remitted — posts to Business Central."
+          }
+        },
+        {
+          "name": "Tracker: the trade is complete, nothing unfilled",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collectionVariables.get(\"t02\"));",
+                  "pm.test(\"complete\", () => { pm.expect(row, \"tracker row\").to.be.ok; pm.expect(row.state).to.eql(\"complete\"); });",
+                  "pm.test(\"nothing unfilled\", () => pm.expect(row.unfilled).to.be.below(0.005));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/trade-tracker?q={{t02}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trade-tracker"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "{{t02}}"
+                }
+              ]
+            }
           }
         }
       ]

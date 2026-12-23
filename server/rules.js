@@ -1719,7 +1719,7 @@ export const RULES = [
     product: "OTC",
     title: "Client naira refunded (cancelled, unfilled or excess)",
     description:
-      "Returns client naira still open on 21010: a trade cancelled before execution (CANCELLED), the unfilled rest of a partial fill (UNFILLED), or a deposit above what the trade needed (EXCESS). Links to the C2 deposit(s), and 21010 is relieved at their book rate. Settyl Dr 13012 / Cr 10130 (HOLDER = CLIENT); Stabyl Payments Dr 21010 / Cr 13013, both at book rate, the difference to 79010. A cancellation fee the client agreed to (CANCELLED only) is kept: Dr 21010 / Cr 40120 (ROUTE needed). Unless remit_fee = false, the fee also leaves Settyl's client account for 10210 in the same journal, as C4 does for margin, so the client-funds test still passes. KongaPay's payout fee on the refund is paid by Settyl from 10131 and recharged to Stabyl Payments, as on A1.",
+      "Returns client naira still open on 21010: a trade cancelled before execution (CANCELLED), the unfilled rest of a partial fill (UNFILLED), or a deposit above what the trade needed (EXCESS). Links to the C2 deposit(s), and 21010 is relieved at their book rate. Settyl Dr 13012 / Cr 10130 (HOLDER = CLIENT); Stabyl Payments Dr 21010 / Cr 13013, both at book rate, the difference to 79010. A fee kept in cancellation_fee_ngn: one the client agreed to on cancelling (CANCELLED), or the lock's customer fee that no fill took (UNFILLED, amount_ngn 0 for a fee-only C2R). It posts Dr 21010 / Cr 40120 (ROUTE needed). An excess refund (EXCESS) keeps no fee. Unless remit_fee = false, the fee also leaves Settyl's client account for 10210 in the same journal, as C4 does for margin, so the client-funds test still passes. KongaPay's payout fee on the refund is paid by Settyl from 10131 and recharged to Stabyl Payments, as on A1.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: ["amount_ngn"],
     sample: { trade_id: "TRD-20261207-0042", funding_journal_ids: [], client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", reason: "CANCELLED", amount_ngn: 9980000, cancellation_fee_ngn: 25000, route: "B-DIRECT", corridor: "NGN-USD" },
@@ -1729,12 +1729,14 @@ export const RULES = [
       const reason = String(p.reason || "CANCELLED").toUpperCase();
       if (!REFUND_REASONS[reason]) throw new Error(`reason must be one of ${Object.keys(REFUND_REASONS).join(", ")}`);
       if (refund < 0 || fee < 0 || !(refund + fee > 0)) throw new Error("amount_ngn and cancellation_fee_ngn can't be negative, and one must be above zero");
-      if (fee > 0 && reason !== "CANCELLED") throw new Error("cancellation_fee_ngn applies only when the client cancels (reason CANCELLED)");
-      if (fee > 0 && !p.route) throw new Error("route is required with a cancellation fee: 40120 carries ROUTE");
+      // A fee kept: the client cancelled (CANCELLED), or the lock's customer fee no fill took (UNFILLED)
+      if (fee > 0 && reason === "EXCESS") throw new Error("cancellation_fee_ngn applies when the client cancels (CANCELLED) or to the lock's fee no fill took (UNFILLED), not to an excess refund");
+      if (fee > 0 && !p.route) throw new Error("route is required with a kept fee: 40120 carries ROUTE");
+      const feeLabel = reason === "UNFILLED" ? "Customer fee retained (not taken by the fills)" : "Cancellation fee retained";
       const remit = fee > 0 && !(p.remit_fee === false || p.remit_fee === "false");
       const icAmt = r2(refund + (remit ? fee : 0));
       const seq = seqLetter(p.refund_seq);
-      const label = `${REFUND_REASONS[reason]}${p.client_id ? ` ${p.client_id}` : ""}${seq ? ` (refund ${seq})` : ""}`;
+      const label = `${reason === "UNFILLED" && refund <= 0 && fee > 0 ? "Lock fee no fill took" : REFUND_REASONS[reason]}${p.client_id ? ` ${p.client_id}` : ""}${seq ? ` (refund ${seq})` : ""}`;
       // Each relief carries its own 79010 against the daily rate; net them into one line (as P3)
       const relieved = [
         ...relieve(ctx, "21010", "D", r2(refund + fee), null, {}, label),
@@ -1742,8 +1744,8 @@ export const RULES = [
       ];
       const fx = r2(relieved.filter((l) => l.account === "79010").reduce((s, l) => s + (l.side === "D" ? 1 : -1) * l.amount, 0));
       const spLines = relieved.filter((l) => l.account !== "79010");
-      if (fee) spLines.push(L("40120", "C", "NGN", fee, {}, "Cancellation fee retained"));
-      if (remit) spLines.push(L("10210", "D", "NGN", fee, { HOLDER: "OWN" }, "Cancellation fee received from Settyl"));
+      if (fee) spLines.push(L("40120", "C", "NGN", fee, {}, feeLabel));
+      if (remit) spLines.push(L("10210", "D", "NGN", fee, { HOLDER: "OWN" }, `${reason === "UNFILLED" ? "Customer" : "Cancellation"} fee received from Settyl`));
       if (fx) {
         // 21010 and 13013 relieved at the daily rate against their own book rates
         const d = relieved.find((l) => l.account === "21010"), ic = relieved.find((l) => l.account === IC.DUE_FROM.SETTYL);
@@ -1757,7 +1759,7 @@ export const RULES = [
       const settyl = [
         ...(icAmt ? [L(IC.DUE_TO[SP], "D", "NGN", icAmt, {}, "IC – Stabyl Payments", { ic_partner: SP })] : []),
         ...(refund ? [L("10130", "C", "NGN", refund, { HOLDER: "CLIENT" }, `Refund to ${p.client_name || p.client_id || "client"}`)] : []),
-        ...(remit ? [L("10130", "C", "NGN", fee, { HOLDER: "CLIENT" }, "Cancellation fee to Stabyl Payments")] : []),
+        ...(remit ? [L("10130", "C", "NGN", fee, { HOLDER: "CLIENT" }, "Fee to Stabyl Payments")] : []),
         ...kp.settyl,
       ];
       return {
@@ -1768,7 +1770,7 @@ export const RULES = [
           title: `Refund: ${REFUND_REASONS[reason].toLowerCase()}`,
           rows: [
             ["Refunded to the client", refund, "NGN"],
-            ...(fee ? [["Cancellation fee kept (40120)", fee, "NGN"], ["Fee remitted to Stabyl Payments", remit ? "Yes" : "No: it stays in Settyl's client account until remitted", ""]] : []),
+            ...(fee ? [[`${reason === "UNFILLED" ? "Customer" : "Cancellation"} fee kept (40120)`, fee, "NGN"], ["Fee remitted to Stabyl Payments", remit ? "Yes" : "No: it stays in Settyl's client account until remitted", ""]] : []),
             ...kp.memo,
           ],
         },

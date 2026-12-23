@@ -78,6 +78,7 @@ A *lot* is the C2s / P2s plus every staged, queued or posted journal linked to t
 - **Order:** a step can link to a staged, queued or posted C2 / P2 / C3, but it can only be **approved or posted once everything it links to is posted**, so BC never relieves a balance before it exists. A journal that other steps link to **can't be rejected or corrected** until they're rejected; bulk actions run oldest first (rejects newest first) to fit.
 - **C2 and P2 start a lot**, so they post at their own rate (C2 the daily rate, P2 the deal rate) and never relieve another trade's balance: no 79010.
 - **`prefunded`** on C3 and C4 is set by the link (a P2 source means pre-funded); the form shows it read-only. A contradicting value sent to the API fails.
+- **The lock's fee on a C3:** on a rate-locked trade, a C3 sent without `fee_ngn` takes the lock's fee pro rata to the principal it converts (lock fee × principal ÷ lock principal); the fill that completes the lock's principal takes whatever fee is left. A warning says how it was taken. A `fee_ngn` that is sent is kept as sent.
 - **Surplus deposit:** if the selected C2s hold more than principal + fee, the C3 converts principal + fee and the rest stays open on 21010 (a warning says how much), for a later C3 or a refund.
 - **`usd_due`** on B1 and route-B P2 is derived as `amount_ngn ÷ rate`. A `usd_due` sent that differs by more than 0.01 fails, since the document wouldn't balance at the deal rate.
 - Steps without a link (C5, P7, IC settlement, Pro and treasury events) still relieve at the pooled book rate. The controls use pooled balances, so they're unaffected.
@@ -232,6 +233,11 @@ The client pays USD in and is paid naira.
 | R2 | `otc.payout_resent` | The returned USD is paid out again: `payee` `BENEFICIARY` (corrected details) or `CLIENT` (USD refund) | Dr 21020 / Cr the same account. Optional `fee_usd` posts as on the first payout (50130, 50120 against 21510, 50110) |
 
 - **C2R links to the trade's C2 deposit(s)**, like a C3. Leave the link out and the trade's deposits are matched by `trade_id`. The amount can't exceed what is still open on 21010 in that lot, so on a partial fill it is the unfilled rest after the C3. A second refund from the same deposits posts as C2RB.
+- **A kept fee** (`cancellation_fee_ngn`, with `route`: 40120 carries ROUTE) is allowed on `CANCELLED` (the client cancels) and on `UNFILLED`, where it is the lock's customer fee that no fill took. Send `amount_ngn: 0` to keep the fee and refund nothing (Dr 21010 / Cr 40120, the fee remitted from Settyl's 10130 to 10210, no KongaPay payout fee). `EXCESS` refunds only.
+- **The tracker's buttons.** When a trade has naira open on 21010 (not batched, not pre-funded), the OTC tracker offers a C2R with the reason and amounts filled in, linked to the trade's deposits:
+  - **Cancel** before any fill.
+  - **Refund unfilled** after a partial fill.
+  - Once the fills have converted the lock's whole principal, **Keep fee** (the lock's fee no fill took, kept as revenue) and **Refund excess** (anything above it). Fill more is then no longer offered.
 - **A cancellation fee** (`cancellation_fee_ngn`, CANCELLED only, needs `route`) is kept: Dr 21010 / Cr 40120. In the same journal it also leaves Settyl's client account for 10210, as C4 does for margin, so the client-funds test still passes. Send `remit_fee: false` to leave it in Settyl until it is remitted.
 - **R1 and R2 follow the trade's C3**: `route`, `corridor`, the client and (B-direct) `lp_code` are taken from it when left out, and 21020 posts by client, as payouts do.
 - **The USD → NGN corridor is not built.** The guide gives no entries for it yet. A returned payout can only be re-sent or refunded in USD, not re-converted to naira.

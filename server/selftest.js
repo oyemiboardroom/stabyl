@@ -381,6 +381,24 @@ check("C5 and P7 split by route and corridor; allocations must add up", () => {
   assert.ok(bad.errors.some((e) => e.includes("allocations total")));
 });
 
+check("C2R UNFILLED keeps the lock's fee no fill took: Dr 21010 / Cr 40120, remitted to 10210, no payout fee; EXCESS keeps none", () => {
+  const js = chain([
+    ["otc.client_deposit", { amount_ngn: 7253500, corridor: "NGN-USD" }],
+    ["otc.conversion_executed", { principal_ngn: 7250000, fee_ngn: 0, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-VIA", rail: "LP02", corridor: "NGN-USD" }],
+    ["otc.client_refund", { reason: "UNFILLED", amount_ngn: 0, cancellation_fee_ngn: 3500, route: "B-VIA", corridor: "NGN-USD" }],
+  ]);
+  const sp = js[2].documents.find((d) => d.company === "STABYL-PAY");
+  const st = js[2].documents.find((d) => d.company === "SETTYL");
+  assert.equal(line(sp, "40120").amount_fcy, 3500);
+  assert.match(line(sp, "40120").description, /Customer fee retained/);
+  assert.equal(line(sp, "10210").amount_fcy, 3500);
+  assert.ok(!line(sp, "50110"), "no KongaPay payout fee: nothing is paid out");
+  assert.deepEqual(st.lines.filter((l) => l.account_no === "10130").map((l) => [l.amount_fcy, l.dims.HOLDER]), [[3500, "CLIENT"]]);
+  assert.deepEqual(netOf(js, "STABYL-PAY", "21010"), [0, 0], "21010 clears");
+  const excess = build("otc.client_refund", { reason: "EXCESS", amount_ngn: 100, cancellation_fee_ngn: 50, route: "B-VIA", corridor: "NGN-USD" });
+  assert.ok(excess.errors.some((e) => /not to an excess refund/.test(e)), excess.errors.join("; "));
+});
+
 check("NGN-EUR and NGN-GBP: owed in that currency on 21022 / 21023 and 11511 / 11512; naira translated through the day's rate; each clears", () => {
   for (const [corridor, ccy, payable, recv, dealRate, perUsd, later] of [["NGN-EUR", "EUR", "21022", "11511", 1685, 0.952, 0.94], ["NGN-GBP", "GBP", "21023", "11512", 1950, 0.787, 0.8]]) {
     const done = [];
@@ -1556,8 +1574,8 @@ check("partial fill: C3 on the executed part, B1 and C4, then the unfilled rest 
   assert.deepEqual(netOf(js, "STABYL-PAY", "21010"), [0, 0]);
   assert.deepEqual(netOf(js, "STABYL-PAY", "13013"), [0, 0]);
   assert.deepEqual(netOf(js, "SETTYL", "10130"), [0, 0]);
-  const refused = build("otc.client_refund", { reason: "UNFILLED", amount_ngn: 100, cancellation_fee_ngn: 10, route: "A", corridor: "NGN-USD" });
-  assert.ok(refused.errors.some((e) => e.includes("only when the client cancels")), JSON.stringify(refused.errors));
+  const refused = build("otc.client_refund", { reason: "EXCESS", amount_ngn: 100, cancellation_fee_ngn: 10, route: "A", corridor: "NGN-USD" });
+  assert.ok(refused.errors.some((e) => e.includes("not to an excess refund")), JSON.stringify(refused.errors));
 });
 
 check("partial fill completed later: a second C3 on the same trade ID (fill 2) converts the rest; B1 and C4 per fill clear the lot", () => {

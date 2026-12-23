@@ -344,7 +344,7 @@ function NewEntryForm({ search }) {
   // A later fill keeps fill 1's quoted buy rate: shown, not typed
   const fill1Quote = code === "otc.conversion_executed" && pickedRows.length && pickedRows[0].converted?.fills ? pickedRows[0].converted.quoted_buy_rate : null;
 
-  function pickSources(ids) {
+  function pickSources(ids, keepAmount = false) {
     const rows = ids.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
     const patch = link.multi ? { funding_journal_ids: ids, funding_journal_id: undefined } : { funding_journal_id: ids[0] || "", funding_journal_ids: undefined };
     const one = (k) => {
@@ -399,8 +399,9 @@ function NewEntryForm({ search }) {
       patch.from = rows[0].received_into;
       patch.amount_ngn = Math.round(rows.reduce((t, r) => t + (r.open[RECEIVING_ACCOUNT[r.received_into]]?.ngn || 0), 0) * 100) / 100;
     }
-    // C2R refunds what's still open on 21010, less any cancellation fee kept
-    if (code === "otc.client_refund" && rows[0]) patch.amount_ngn = Math.max(0, Math.round(((rows[0].open["21010"]?.ngn ?? 0) - (Number(payload.cancellation_fee_ngn) || 0)) * 100) / 100);
+    // C2R refunds what's still open on 21010, less any cancellation fee kept (the tracker's
+    // Refund / Keep fee buttons send their own split: kept)
+    if (code === "otc.client_refund" && rows[0] && !keepAmount) patch.amount_ngn = Math.max(0, Math.round(((rows[0].open["21010"]?.ngn ?? 0) - (Number(payload.cancellation_fee_ngn) || 0)) * 100) / 100);
     setFields(patch);
   }
 
@@ -537,7 +538,8 @@ function NewEntryForm({ search }) {
       const want = String(search.sources || "").split(",").filter(Boolean);
       const ids = want.filter((id) => sources.some((r) => r.id === id));
       prefill.current = code;
-      if (ids.length) pickSources(link.multi ? ids : ids.slice(0, 1));
+      const pre = typeof search.prefill === "string" ? (() => { try { return JSON.parse(search.prefill); } catch { return null; } })() : search.prefill;
+      if (ids.length) pickSources(link.multi ? ids : ids.slice(0, 1), pre?.amount_ngn !== undefined);
       else setMissed(true);
       return;
     }
