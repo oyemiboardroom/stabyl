@@ -21,8 +21,9 @@ export const PORTAL_BALANCE = { NGN: "NGN", CNGN: "NGN", USD: "USD", USDT: "USD"
 const portalOf = (asset) => PORTAL_BALANCE[asset] || asset;
 const isHot = (l) => DFNS_WALLETS.includes(l.account_no) && (l.dims?.WALLET || "HOT") === "HOT";
 
-// documents: this withdrawal's; ledger: the other live journals' documents (flattened list of document arrays)
-export function withdrawalChecks(eventType, documents, ledger) {
+// documents: this withdrawal's; ledger: the other live journals' documents (flattened list of document arrays);
+// reserved: [{ customer, asset, amount, trade_ref }] held against open credit-backed orders (not withdrawable)
+export function withdrawalChecks(eventType, documents, ledger, reserved = []) {
   const errors = [], warnings = [];
   if (!WITHDRAWALS.has(eventType)) return { errors, warnings };
   const mine = linesOf(documents);
@@ -46,8 +47,12 @@ export function withdrawalChecks(eventType, documents, ledger) {
     const bal = Object.values(byAsset).reduce((s, v) => s + v, 0);
     const parts = Object.entries(byAsset).filter(([, v]) => Math.abs(v) > 0.005);
     const split = parts.length > 1 || (parts.length === 1 && parts[0][0] !== ccy) ? ` (${parts.map(([a, v]) => `${a} ${fmt(v)}`).join(" + ")})` : "";
-    if (amt - bal > 0.005)
-      errors.push(`${client} has ${ccy} ${fmt(Math.max(bal, 0))}${split} on 21110 (posted and staged); this withdrawal takes ${ccy} ${fmt(amt)}: ${ccy} ${fmt(amt - Math.max(bal, 0))} short`);
+    const held = reserved.filter((r) => r.customer === client && portalOf(r.asset) === ccy);
+    const heldAmt = held.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const free = bal - heldAmt;
+    const note = heldAmt > 0.005 ? `, of which ${held.map((r) => `${r.asset} ${fmt(r.amount)}`).join(" + ")} is reserved against credit-backed ${held.length > 1 ? "orders" : "order"} ${held.map((r) => r.trade_ref).join(", ")} until paid` : "";
+    if (amt - free > 0.005)
+      errors.push(`${client} has ${ccy} ${fmt(Math.max(bal, 0))}${split} on 21110 (posted and staged)${note}; this withdrawal takes ${ccy} ${fmt(amt)}: ${ccy} ${fmt(amt - Math.max(free, 0))} short`);
   }
 
   // Hot wallet, by account and asset (all holders: the gas recovered only moves client → own inside it)

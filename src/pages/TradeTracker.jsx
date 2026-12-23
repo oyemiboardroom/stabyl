@@ -29,6 +29,8 @@ const CHIP = {
 const CHIP_TITLE = { posted: "Posted to BC", queued: "Approved · queued", draft: "Staged", recorded: "Memo · no entry", failed: "Failed", missing: "Not staged yet" };
 
 const ngn = (n) => formatMoney(n, "NGN");
+// A P&L figure in its trade's currency: NGN, or USD on a USDT off-ramp (server: offrampRow)
+const pnlMoney = (m, n) => formatMoney(n, m?.pnl_currency || "NGN");
 // A trade's deposits: naira, or USD on a reversed corridor (USD-NGN, deposited at Bridge)
 const depositMoney = (t, n) => formatMoney(n, t.deposit_currency || "NGN");
 // A rate as NGN per unit, to 2 decimals; "—" when the fill has none
@@ -139,6 +141,7 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
           <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
             {t.batch_of?.length ? `Batch of ${t.batch_of.join(", ")}` : t.client_name || t.client_id || "No client"} · {t.route || (t.batched_into ? "in batch" : "no route")}
             {t.prefunded ? " · pre-funded" : ""}
+            {t.offramp ? " · USDT off-ramp" : ""}
             {(t.received_into || []).filter((k) => k !== "KONGAPAY").map((k) => ` · paid to ${k === "KONGAPAY_DIRECT" ? "KongaPay direct" : k === "WEMA" ? "Wema" : "Providus"}`).join("")} · {formatDate(t.value_date)}
           </p>
         </div>
@@ -216,11 +219,11 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
                     <td className={cn("px-3 py-3 text-right font-mono", f.actual_buy_rate && f.quoted_buy_rate && f.actual_buy_rate > f.quoted_buy_rate && "text-[hsl(32_60%_30%)]")} title={f.actual_buy_rate && f.quoted_buy_rate ? `${f.actual_buy_rate > f.quoted_buy_rate ? "Worse" : f.actual_buy_rate < f.quoted_buy_rate ? "Better" : "Same"} than the quote by ${Math.abs(f.actual_buy_rate - f.quoted_buy_rate).toFixed(2)}` : undefined}>
                       {rate(f.actual_buy_rate)}
                     </td>
-                    <td className="px-3 py-3 text-right font-mono">{ngn(f.ngn)}</td>
+                    <td className="px-3 py-3 text-right font-mono">{f.ngn == null ? "—" : ngn(f.ngn)}</td>
                     <td className="px-3 py-3 text-right font-mono">{formatMoney(f.usd_owed, "USD")}</td>
-                    <td className="px-3 py-3 text-right font-mono">{ngn(f.expected_spread)}</td>
+                    <td className="px-3 py-3 text-right font-mono">{f.expected_spread == null ? "—" : ngn(f.expected_spread)}</td>
                     <td className="px-3 py-3 text-right">
-                      <Margin m={f} label={`${t.trade_id} · fill ${f.fill}`} charges={f.charges} />
+                      <Margin m={f} label={`${t.trade_id} · fill ${f.fill}`} charges={f.charges} income={f.income} />
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex min-w-[150px] flex-wrap gap-1">
@@ -281,6 +284,20 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
 
 // Deposited naira split into converted, refunded and unfilled
 function FillBar({ t, base }) {
+  if (t.offramp) {
+    const o = t.offramp;
+    return (
+      <p className="font-mono text-[11px] text-muted-foreground">
+        {formatMoney(o.destination, "USD")} to {o.beneficiary || "the beneficiary"} · fee {o.pct}% ({formatMoney(o.fee, "USD")})
+        <span className="block">
+          {t.deposited ? `USDT ${formatMoney(t.deposited, "USD").replace("$", "")} of ${formatMoney(o.due, "USD").replace("$", "")} received` : `USDT ${formatMoney(o.due, "USD").replace("$", "")} due · not received yet`}
+          {o.short_open > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {formatMoney(o.short_open, "USD")} short (11011): top up</span> : null}
+          {o.excess_open > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · USDT {formatMoney(o.excess_open, "USD").replace("$", "")} over (21011): refund</span> : null}
+          {o.refunded > 0.005 ? ` · USDT ${formatMoney(o.refunded, "USD").replace("$", "")} refunded` : null}
+        </span>
+      </p>
+    );
+  }
   if (!base) return <p className="text-[12px] text-muted-foreground">{t.due ? `Locked ${depositMoney(t, t.due)} · nothing deposited yet` : "Nothing deposited yet"}</p>;
   const pct = (n) => `${Math.max(0, Math.min(100, (n / base) * 100))}%`;
   return (
@@ -314,6 +331,30 @@ function FillBar({ t, base }) {
 }
 
 function Figures({ t }) {
+  if (t.offramp) {
+    const o = t.offramp;
+    const usdt = (n) => `USDT ${formatMoney(n, "USD").replace("$", "")}`;
+    const off = [
+      ["Beneficiary gets", formatMoney(o.destination, "USD")],
+      [`Fee (${o.pct}%)`, formatMoney(o.fee, "USD")],
+      ["USDT due", usdt(o.due)],
+      ["USDT received", t.deposited ? usdt(t.deposited) : "—"],
+      ["Short / over (open)", o.difference == null ? "—" : o.short_open > 0.005 ? `${formatMoney(o.short_open, "USD")} short` : o.excess_open > 0.005 ? `${usdt(o.excess_open)} over` : "None"],
+      ["Refunded", o.refunded > 0.005 ? usdt(o.refunded) : "—"],
+      ["Beneficiary", o.beneficiary || "—"],
+      ["Gross P&L (USD)", t.gross_pnl != null ? <Margin m={t} label={t.trade_id} charges={t.fills.flatMap((f) => f.charges || [])} income={t.fills.flatMap((f) => f.income || [])} /> : "—"],
+    ];
+    return (
+      <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4 xl:grid-cols-8">
+        {off.map(([k, v]) => (
+          <div key={k} className="bg-card px-5 py-3">
+            <p className="eyebrow">{k}</p>
+            <div className="mt-1 font-mono text-[12.5px]">{v}</div>
+          </div>
+        ))}
+      </div>
+    );
+  }
   const cells = [
     [t.deposit_currency && t.deposit_currency !== "NGN" ? `Locked (${t.deposit_currency} in)` : t.fee_locked ? "Locked (principal + fee)" : "Locked principal", t.due != null ? depositMoney(t, t.due) : "No rate lock"],
     [`Destination (${t.destination?.currency || "USD"})`, <Destination d={t.destination} />],
@@ -326,7 +367,7 @@ function Figures({ t }) {
     ["Refunded", ngn(t.refunded)],
     ["Unfilled (open on 21010)", ngn(t.unfilled)],
     ["Expected spread", t.expected_spread != null ? ngn(t.expected_spread) : "—"],
-    ["Gross P&L", t.gross_pnl != null ? <Margin m={t} label={t.trade_id} charges={[...t.fills.flatMap((f) => f.charges || []), ...(t.trade_charges || [])]} /> : "—"],
+    ["Gross P&L", t.gross_pnl != null ? <Margin m={t} label={t.trade_id} charges={[...t.fills.flatMap((f) => f.charges || []), ...(t.trade_charges || [])]} income={[...t.fills.flatMap((f) => f.income || []), ...(t.trade_income || [])]} /> : "—"],
   ];
   return (
     <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4 xl:grid-cols-8">
@@ -355,33 +396,38 @@ function Destination({ d }) {
   );
 }
 
-const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${ngn(Math.abs(n))}`;
+const signed = (n, ccy = "NGN") => `${n > 0 ? "+" : n < 0 ? "−" : ""}${formatMoney(Math.abs(n), ccy)}`;
 
-// Gross P&L = expected spread − execution variance + FX forward gain (− loss) − charges, fees &
-// recharges. "See more" opens the computation (server: tradeTracker)
-function Margin({ m, label, charges = [] }) {
+// Gross P&L = expected spread − execution variance + customer fee and other income + FX forward
+// gain (− loss) + arbitrage − charges, fees & recharges. "See more" opens the computation (server: tradeTracker)
+function Margin({ m, label, charges = [], income = [] }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <span className={cn("block font-mono", m.gross_pnl < 0 && "text-destructive")}>{ngn(m.gross_pnl)}</span>
+      <span className={cn("block font-mono", m.gross_pnl < 0 && "text-destructive")}>{pnlMoney(m, m.gross_pnl)}</span>
       <button type="button" onClick={() => setOpen(true)} className="text-[10.5px] text-primary hover:underline" aria-label="Show the Gross P&L computation">
         See more
       </button>
-      {open && <PnlModal m={m} label={label} charges={charges} onClose={() => setOpen(false)} />}
+      {open && <PnlModal m={m} label={label} charges={charges} income={income} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function PnlModal({ m, label, charges, onClose }) {
+function PnlModal({ m, label, charges, income = [], onClose }) {
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const rows = [
+  const ccy = m.pnl_currency || "NGN";
+  const rows = m.pnl_currency === "USD" ? [
+    ["Off-ramp fee & other income", m.income_ngn || 0, "Stabyl Payments' 4xxxx lines: the fee on top (40120) on O2"],
+    ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines: swap spreads (50135), gas (50140), Bridge's fee (50130)"],
+  ] : [
     ["Expected spread", m.expected_spread, "40110 at the lock day's market"],
     ["Execution variance", -m.execution_variance, "40190: executed vs quoted rate"],
     ...(m.customer_fee_ngn ? [["Customer fee", m.customer_fee_ngn, "40120 (USD-NGN: taken from the naira paid out)"]] : []),
+    ...(m.income_ngn != null ? [["Customer fee & other income", m.income_ngn, "Stabyl Payments' other 4xxxx lines: the customer fee (40120) on the C3 or kept on a refund (C2R), Stabyl Pro's trading fee (40210) on A2b"]] : []),
     ["FX forward gain / (loss)", m.fx_forward_ngn, "79050"],
     ...(m.arbitrage_gain_ngn ? [["Arbitrage gain / (loss)", m.arbitrage_gain_ngn, "40130 on the re-route C3 (C3R): naira left after the desk's coin was sold and the LP paid"]] : []),
     ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines, with the cost of funds P7 recharges (50160)"],
@@ -407,53 +453,66 @@ function PnlModal({ m, label, charges, onClose }) {
                   {k}
                   <span className="block text-[11px] text-muted-foreground">{note}</span>
                 </td>
-                <td className={cn("px-5 py-2.5 text-right font-mono", v < 0 && "text-destructive")}>{signed(v)}</td>
+                <td className={cn("px-5 py-2.5 text-right font-mono", v < 0 && "text-destructive")}>{signed(v, ccy)}</td>
               </tr>
             ))}
             <tr className="bg-secondary/30 font-medium">
               <td className="px-5 py-3">Gross P&amp;L</td>
-              <td className={cn("px-5 py-3 text-right font-mono", m.gross_pnl < 0 && "text-destructive")}>{ngn(m.gross_pnl)}</td>
+              <td className={cn("px-5 py-3 text-right font-mono", m.gross_pnl < 0 && "text-destructive")}>{formatMoney(m.gross_pnl, ccy)}</td>
             </tr>
           </tbody>
         </table>
+        {income.length > 0 && (
+          <div className="border-b border-border px-5 py-4">
+            <p className="eyebrow mb-2">Customer fee &amp; other income</p>
+            <LineTable rows={income} ccy={ccy} />
+          </div>
+        )}
         <div className="px-5 py-4">
           <p className="eyebrow mb-2">Charges, fees &amp; recharges</p>
           {charges.length === 0 ? (
             <p className="text-[12px] text-muted-foreground">None on this {label?.includes("fill") ? "fill" : "trade"}'s journals yet.</p>
           ) : (
-            <table className="w-full text-[12px]">
-              <thead className="border-b border-border text-muted-foreground">
-                <tr>
-                  <th className="py-1.5 pr-2 text-left font-normal">Step</th>
-                  <th className="py-1.5 pr-2 text-left font-normal">Account</th>
-                  <th className="py-1.5 pr-2 text-right font-normal">Amount</th>
-                  <th className="py-1.5 text-right font-normal">NGN</th>
-                </tr>
-              </thead>
-              <tbody>
-                {charges.map((c, i) => (
-                  <tr key={`${c.journal_id}-${i}`} className="border-b border-border/60 last:border-0 align-top">
-                    <td className="py-1.5 pr-2">
-                      <Link to="/transactions/$transactionId" params={{ transactionId: c.journal_id }} className="font-mono text-primary hover:underline">
-                        {c.step || c.document_no}
-                      </Link>
-                      {c.status !== "posted" && <span className="block text-[10.5px] text-muted-foreground">{c.status === "draft" ? "staged" : c.status}</span>}
-                    </td>
-                    <td className="py-1.5 pr-2">
-                      <span className="font-mono">{c.account_no}</span> {c.account_name}
-                      {c.description && <span className="block text-[11px] text-muted-foreground">{c.description}</span>}
-                    </td>
-                    <td className="py-1.5 pr-2 text-right font-mono">{formatMoney(c.amount, c.currency)}</td>
-                    <td className="py-1.5 text-right font-mono">{ngn(c.ngn)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <LineTable rows={charges} ccy={ccy} />
           )}
-          <p className="mt-3 text-[11px] text-muted-foreground">Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps. Cost of funds: each P6 accrual on the trade plus the console's cost-of-funds markup, as the monthly P7 recharges it to Stabyl Payments, shared across fills by the naira each converted.</p>
+          <p className="mt-3 text-[11px] text-muted-foreground">{ccy === "USD" ? "Valued in USD, Stabyl Payments' currency. Staged and queued journals count, as they do for the steps." : <>Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps. Cost of funds: each P6 accrual on the trade plus the console's cost-of-funds markup, as the monthly P7 recharges it to Stabyl Payments, shared across fills by the naira each converted.</>}</p>
         </div>
       </div>
     </div>
+  );
+}
+
+// The journal lines behind a P&L figure: step, account, amount in its currency and in NGN
+function LineTable({ rows, ccy = "NGN" }) {
+  return (
+    <table className="w-full text-[12px]">
+      <thead className="border-b border-border text-muted-foreground">
+        <tr>
+          <th className="py-1.5 pr-2 text-left font-normal">Step</th>
+          <th className="py-1.5 pr-2 text-left font-normal">Account</th>
+          <th className="py-1.5 pr-2 text-right font-normal">Amount</th>
+          <th className="py-1.5 text-right font-normal">{ccy}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((c, i) => (
+          <tr key={`${c.journal_id}-${i}`} className="border-b border-border/60 last:border-0 align-top">
+            <td className="py-1.5 pr-2">
+              <Link to="/transactions/$transactionId" params={{ transactionId: c.journal_id }} className="font-mono text-primary hover:underline">
+                {c.step || c.document_no}
+              </Link>
+              {c.status !== "posted" && <span className="block text-[10.5px] text-muted-foreground">{c.status === "draft" ? "staged" : c.status}</span>}
+            </td>
+            <td className="py-1.5 pr-2">
+              <span className="font-mono">{c.account_no}</span> {c.account_name}
+              {c.description && <span className="block text-[11px] text-muted-foreground">{c.description}</span>}
+            </td>
+            <td className="py-1.5 pr-2 text-right font-mono">{formatMoney(c.amount, c.currency)}</td>
+            <td className="py-1.5 text-right font-mono">{formatMoney(c.ngn, ccy)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 

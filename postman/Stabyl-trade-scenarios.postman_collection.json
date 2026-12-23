@@ -852,7 +852,9 @@
                   "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
                   "const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collectionVariables.get(\"t02\"));",
                   "pm.test(\"complete\", () => { pm.expect(row, \"tracker row\").to.be.ok; pm.expect(row.state).to.eql(\"complete\"); });",
-                  "pm.test(\"nothing unfilled\", () => pm.expect(row.unfilled).to.be.below(0.005));"
+                  "pm.test(\"nothing unfilled\", () => pm.expect(row.unfilled).to.be.below(0.005));",
+                  "pm.test(\"Gross P&L counts the lock's fee (40120 NGN 3,500)\", () => pm.expect(row.income_ngn).to.eql(3500));",
+                  "pm.test(\"Gross P&L = spread − variance + fee − charges\", () => pm.expect(row.gross_pnl).to.be.closeTo(row.expected_spread - row.execution_variance + row.income_ngn + (row.fx_forward_ngn || 0) + (row.arbitrage_gain_ngn || 0) - row.charges_ngn, 0.011));"
                 ]
               }
             }
@@ -1731,6 +1733,600 @@
               ]
             },
             "description": "otc.margin_remitted — posts to Business Central."
+          }
+        }
+      ]
+    },
+    {
+      "name": "04b USDT off-ramp via Bridge",
+      "description": "The Blotter's OFFRAMP: the client sends USDT and its beneficiary is paid USD through Bridge. O1 agrees USD 49,855 to the beneficiary with a 0.24% fee on top (USD 119.65), so USDT 49,974.65 is due. O2 takes the USDT into the DFNS hot wallet (Stabyl's own at once): Dr 10321 / Cr 21020 USD owed / Cr 40120 fee. Then the Bridge leg of route A: A3a USDT → USDC (Codex), A3b USDC → OUSD (OpenFX), A3c Bridge off-ramp, A4–A5 the wire. No A1, A2 or C4: there is no naira. A second off-ramp arrives short: the beneficiary is still owed the full USD and the gap is receivable from the client (11011). The client tops it up (O2B, as a C2 top-up): the shortfall clears and the USDT over it is owed back (21011), refunded by O3.",
+      "item": [
+        {
+          "name": "O1 Off-ramp agreed (USD 49,855, fee 0.24%)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04b\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "recorded"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_agreed\",\n  \"external_id\": \"PM-SC-04b-O1-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"destination_amount\": 49855,\n    \"fee_pct\": 0.24,\n    \"beneficiary\": \"LOTUSMONT LIMITED\",\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_agreed — posts to Business Central."
+          }
+        },
+        {
+          "name": "O2 USDT received",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 10321 USDT 49,974.65\", () => pm.expect(dr('10321')).to.eql(49974.65));",
+                  "pm.test(\"Cr 21020 USD 49,855 owed\", () => pm.expect(cr('21020')).to.eql(49855));",
+                  "pm.test(\"Cr 40120 fee 119.65\", () => pm.expect(cr('40120')).to.eql(119.65));",
+                  "pm.test(\"nothing short or over\", () => pm.expect(has('11011') || has('21011')).to.eql(false));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04b-O2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04b}}\",\n    \"amount_received\": 49974.65,\n    \"gas_usd\": 0.3\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_received — posts to Business Central."
+          }
+        },
+        {
+          "name": "A3a USDT → USDC (Codex)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"corridor from O2\", () => pm.expect(r.payload.corridor).to.eql(\"USDT-USD\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.stablecoin_conversion\",\n  \"external_id\": \"PM-SC-04b-A3a-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04b}}\",\n    \"from_asset\": \"USDT\",\n    \"to_asset\": \"USDC\",\n    \"amount_sent\": 49855,\n    \"amount_received\": 49850,\n    \"gas_usd\": 1.2,\n    \"rail\": \"CODEX\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.stablecoin_conversion — posts to Business Central."
+          }
+        },
+        {
+          "name": "A3b USDC → OUSD (OpenFX)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.stablecoin_conversion\",\n  \"external_id\": \"PM-SC-04b-A3b-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04b}}\",\n    \"from_asset\": \"USDC\",\n    \"to_asset\": \"OUSD\",\n    \"amount_sent\": 49850,\n    \"amount_received\": 49850,\n    \"gas_usd\": 0.85,\n    \"rail\": \"OPENFX\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.stablecoin_conversion — posts to Business Central."
+          }
+        },
+        {
+          "name": "A3c Bridge off-ramp",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_offramp\",\n  \"external_id\": \"PM-SC-04b-A3c-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04b}}\",\n    \"ousd_sent\": 49850,\n    \"usd_received\": 49850,\n    \"gas_usd\": 0.9\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.bridge_offramp — posts to Business Central."
+          }
+        },
+        {
+          "name": "A4–A5 Bridge wire payout from OUSD",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 21020 the USD owed\", () => pm.expect(dr('21020')).to.eql(49855));",
+                  "pm.test(\"Bridge fee accrued to 50130\", () => pm.expect(has('50130')).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_payout\",\n  \"external_id\": \"PM-SC-04b-A4A5-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04b}}\",\n    \"usd_amount\": 49855,\n    \"payment_rail\": \"WIRE\",\n    \"source_asset\": \"OUSD\",\n    \"payments\": 1,\n    \"beneficiary\": \"LOTUSMONT LIMITED\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.bridge_payout — posts to Business Central."
+          }
+        },
+        {
+          "name": "O1 Off-ramp agreed (USD 10,000, fee 0.24%)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04c\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "recorded"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_agreed\",\n  \"external_id\": \"PM-SC-04b-O1-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"destination_amount\": 10000,\n    \"fee_pct\": 0.24,\n    \"beneficiary\": \"LOTUSMONT LIMITED\",\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_agreed — posts to Business Central."
+          }
+        },
+        {
+          "name": "O2 USDT received short (9,990 of 10,024)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Cr 21020 still the full USD 10,000\", () => pm.expect(cr('21020')).to.eql(10000));",
+                  "pm.test(\"Dr 11011 USD 34 receivable\", () => pm.expect(dr('11011')).to.eql(34));",
+                  "pm.test(\"warned\", () => pm.expect((r.warnings || []).some((w) => /receivable from the client/.test(w))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04b-O2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"amount_received\": 9990\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_received — posts to Business Central."
+          }
+        },
+        {
+          "name": "O2B Top-up: USDT 40 (34 short)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"document O2B\", () => pm.expect(/O2B$/.test(r.document_no)).to.eql(true));",
+                  "pm.test(\"Cr 11011 the 34 short\", () => pm.expect(cr('11011')).to.eql(34));",
+                  "pm.test(\"Cr 21011 the 6 over\", () => pm.expect(cr('21011')).to.eql(6));",
+                  "pm.test(\"no payout or fee again\", () => pm.expect(has('21020') || has('40120')).to.eql(false));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04b-O2B-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"amount_received\": 40\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_received — posts to Business Central."
+          }
+        },
+        {
+          "name": "O2 Top-up again: refused (nothing short)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"refused\", () => pm.expect((r.errors || []).some((e) => /nothing to top up/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04b-O2-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"amount_received\": 5\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_received — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "O3 Refund over the excess: refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"refused\", () => pm.expect((r.errors || []).some((e) => /owed back to the client/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_refund\",\n  \"external_id\": \"PM-SC-04b-O3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"amount\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_refund — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "O3 Refund the excess (amount left out: USDT 6)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 21011 USDT 6\", () => pm.expect(dr('21011')).to.eql(6));",
+                  "pm.test(\"Cr 10321 USDT 6\", () => pm.expect(cr('10321')).to.eql(6));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_refund\",\n  \"external_id\": \"PM-SC-04b-O3-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"gas_usd\": 0.1\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_refund — posts to Business Central."
           }
         }
       ]
@@ -5336,7 +5932,7 @@
     },
     {
       "name": "13 Cancelled, and an excess deposit",
-      "description": "a) The client cancels before execution: refunded less a cancellation fee (C2R CANCELLED). b) The client pays NGN 47,500 more than the trade: the excess is refunded after it settles (C2R EXCESS).",
+      "description": "a) The client cancels before execution: refunded less the cancellation fee set under OTC charges (C2R CANCELLED, sent without cancellation_fee_ngn). b) The client pays NGN 47,500 more than the trade: the excess is refunded after it settles (C2R EXCESS).",
       "item": [
         {
           "name": "a C2 Client deposit",
@@ -5386,7 +5982,7 @@
           }
         },
         {
-          "name": "a C2R Cancelled, refunded less the fee",
+          "name": "a C2R Cancelled, refunded less the console's cancellation fee",
           "event": [
             {
               "listen": "test",
@@ -5398,7 +5994,9 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
-                  "pm.test(\"Dr 21010 the whole deposit\", () => pm.expect(dr('21010')).to.eql(10005000));"
+                  "pm.test(\"Dr 21010 the whole deposit\", () => pm.expect(dr('21010')).to.eql(10005000));",
+                  "pm.test(\"Cr 40120 the cancellation fee set under OTC charges\", () => pm.expect(r.payload.cancellation_fee_ngn > 0 && cr('40120') === r.payload.cancellation_fee_ngn).to.eql(true));",
+                  "pm.test(\"refund = deposit less the fee\", () => pm.expect(r.payload.amount_ngn + r.payload.cancellation_fee_ngn).to.eql(10005000));"
                 ]
               }
             }
@@ -5413,7 +6011,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_refund\",\n  \"external_id\": \"PM-SC-13-a-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t13a}}\",\n    \"reason\": \"CANCELLED\",\n    \"amount_ngn\": 9980000,\n    \"cancellation_fee_ngn\": 25000,\n    \"route\": \"B-DIRECT\",\n    \"corridor\": \"NGN-USD\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_refund\",\n  \"external_id\": \"PM-SC-13-a-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t13a}}\",\n    \"reason\": \"CANCELLED\",\n    \"amount_ngn\": 10005000,\n    \"route\": \"B-DIRECT\",\n    \"corridor\": \"NGN-USD\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -5430,6 +6028,47 @@
               ]
             },
             "description": "otc.client_refund — posts to Business Central."
+          }
+        },
+        {
+          "name": "a Tracker: the cancellation fee is in the trade's Gross P&L",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collectionVariables.get(\"t13a\"));",
+                  "pm.test(\"refunded\", () => { pm.expect(row, \"tracker row\").to.be.ok; pm.expect(row.state).to.eql(\"refunded\"); });",
+                  "pm.test(\"income = the fee kept on the C2R (40120)\", () => pm.expect(row.income_ngn).to.be.above(0) && pm.expect(row.trade_income.map((i) => i.account_no)).to.include(\"40120\"));",
+                  "pm.test(\"Gross P&L = fee − charges (no fill)\", () => pm.expect(row.gross_pnl).to.be.closeTo(row.income_ngn - row.charges_ngn, 0.011));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/trade-tracker?state=all&q={{t13a}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trade-tracker"
+              ],
+              "query": [
+                {
+                  "key": "state",
+                  "value": "all"
+                },
+                {
+                  "key": "q",
+                  "value": "{{t13a}}"
+                }
+              ]
+            }
           }
         },
         {
@@ -7500,6 +8139,58 @@
           }
         },
         {
+          "name": "W1 NGN withdrawal over the client's balance (refused)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"refused for the client's NGN balance\", () => pm.expect((r.errors || []).some((e) => /^CL-2201 has NGN [\\d,.]+.* on 21110 .*NGN [\\d,.]+ short$/.test(e))).to.eql(true));",
+                  "pm.test(\"refused at validation, never sent to BC\", () => pm.expect(r.failure_stage).to.eql(\"validation\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.ngn_withdrawal\",\n  \"external_id\": \"PM-SC-P1-W1-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2201\",\n    \"client_name\": \"Okafor Ventures\",\n    \"amount_ngn\": 10000000000,\n    \"stabyl_fee_ngn\": 100,\n    \"presentation\": \"GROSS\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.ngn_withdrawal — refused at validation: nothing posts."
+          }
+        },
+        {
           "name": "T2 NGN trading fees (EXTERNAL)",
           "event": [
             {
@@ -7547,7 +8238,7 @@
           }
         },
         {
-          "name": "T3 NGN fees swept to own funds",
+          "name": "T3 NGN fees swept to own funds (amount from the platform)",
           "event": [
             {
               "listen": "test",
@@ -7558,7 +8249,9 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"swept at least the day's NGN 9,800 + 200 fees\", () => pm.expect(dr('10210') >= 10000).to.eql(true));",
+                  "pm.test(\"what was swept leaves 10410\", () => pm.expect(cr('10410') === dr('10210')).to.eql(true));"
                 ]
               }
             }
@@ -7573,7 +8266,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.fee_sweep\",\n  \"external_id\": \"PM-SC-P1-T3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"asset\": \"NGN\",\n    \"amount\": 9800\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.fee_sweep\",\n  \"external_id\": \"PM-SC-P1-T3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"asset\": \"NGN\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -7980,7 +8673,199 @@
       ]
     },
     {
-      "name": "P4 Client USD on-ramped through a Bridge virtual account (D6)",
+      "name": "P4 Multigate (GHS, XOF)",
+      "description": "Cedi and CFA franc collected through Multigate (pay-in fee from own funds, the client's deposit fee as revenue) and paid out (flat payout fee).",
+      "item": [
+        {
+          "name": "D5 GHS deposit",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_deposit\",\n  \"external_id\": \"PM-SC-P4-D5-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2240\",\n    \"client_name\": \"Accra Cocoa Traders\",\n    \"asset\": \"GHS\",\n    \"amount\": 150000,\n    \"deposit_fee\": 450\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.multigate_deposit — posts to Business Central."
+          }
+        },
+        {
+          "name": "W4 GHS payout",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"GHS 10 fee to 50110\", () => pm.expect(dr('50110')).to.eql(10));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_payout\",\n  \"external_id\": \"PM-SC-P4-W4-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"withdrawal_ref\": \"WDGHS-{{rt}}\",\n    \"client_id\": \"CL-2240\",\n    \"client_name\": \"Accra Cocoa Traders\",\n    \"asset\": \"GHS\",\n    \"amount\": 60000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.multigate_payout — posts to Business Central."
+          }
+        },
+        {
+          "name": "D5 XOF deposit",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_deposit\",\n  \"external_id\": \"PM-SC-P4-D5-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2241\",\n    \"client_name\": \"Dakar Agri Commodities\",\n    \"asset\": \"XOF\",\n    \"amount\": 5000000,\n    \"deposit_fee\": 12500\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.multigate_deposit — posts to Business Central."
+          }
+        },
+        {
+          "name": "W4 XOF payout",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"XOF 1,100 fee to 50110\", () => pm.expect(dr('50110')).to.eql(1100));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_payout\",\n  \"external_id\": \"PM-SC-P4-W4-2-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"withdrawal_ref\": \"WDXOF-{{rt}}\",\n    \"client_id\": \"CL-2241\",\n    \"client_name\": \"Dakar Agri Commodities\",\n    \"asset\": \"XOF\",\n    \"amount\": 2000000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.multigate_payout — posts to Business Central."
+          }
+        }
+      ]
+    },
+    {
+      "name": "P5 Client USD on-ramped through a Bridge virtual account (D6)",
       "description": "Every asset (USDC, USDT, OUSD) and payment rail (FEDNOW, ACH, WIRE, SWIFT, FPS); the developer fee from the console (0.15%) or as sent; Bridge's fee from the order form or as sent (bridge_fee_usd).",
       "item": [
         {
@@ -8013,7 +8898,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P4-D6-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 20000,\n    \"asset\": \"USDC\",\n    \"payment_rail\": \"FEDNOW\",\n    \"va_reference\": \"PM-VA-1-{{runTag}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P5-D6-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 20000,\n    \"asset\": \"USDC\",\n    \"payment_rail\": \"FEDNOW\",\n    \"va_reference\": \"PM-VA-1-{{runTag}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8061,7 +8946,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P4-D6-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 15000,\n    \"asset\": \"USDT\",\n    \"payment_rail\": \"ACH\",\n    \"va_reference\": \"PM-VA-2-{{runTag}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P5-D6-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 15000,\n    \"asset\": \"USDT\",\n    \"payment_rail\": \"ACH\",\n    \"va_reference\": \"PM-VA-2-{{runTag}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8109,7 +8994,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P4-D6-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 30000,\n    \"asset\": \"OUSD\",\n    \"payment_rail\": \"WIRE\",\n    \"va_reference\": \"PM-VA-3-{{runTag}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P5-D6-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 30000,\n    \"asset\": \"OUSD\",\n    \"payment_rail\": \"WIRE\",\n    \"va_reference\": \"PM-VA-3-{{runTag}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8156,7 +9041,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P4-D6-4-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 40000,\n    \"asset\": \"USDC\",\n    \"payment_rail\": \"SWIFT\",\n    \"va_reference\": \"PM-VA-4-{{runTag}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P5-D6-4-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 40000,\n    \"asset\": \"USDC\",\n    \"payment_rail\": \"SWIFT\",\n    \"va_reference\": \"PM-VA-4-{{runTag}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8202,7 +9087,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P4-D6-5-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 5000,\n    \"asset\": \"USDT\",\n    \"payment_rail\": \"FPS\",\n    \"va_reference\": \"PM-VA-5-{{runTag}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P5-D6-5-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 5000,\n    \"asset\": \"USDT\",\n    \"payment_rail\": \"FPS\",\n    \"va_reference\": \"PM-VA-5-{{runTag}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8250,7 +9135,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P4-D6-6-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 23526,\n    \"asset\": \"USDC\",\n    \"amount_credited\": 23490.71,\n    \"developer_fee\": 35.29,\n    \"payment_rail\": \"FEDNOW\",\n    \"va_reference\": \"PM-VA-6-{{runTag}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P5-D6-6-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 23526,\n    \"asset\": \"USDC\",\n    \"amount_credited\": 23490.71,\n    \"developer_fee\": 35.29,\n    \"payment_rail\": \"FEDNOW\",\n    \"va_reference\": \"PM-VA-6-{{runTag}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8297,7 +9182,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P4-D6-7-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 10000,\n    \"asset\": \"USDT\",\n    \"payment_rail\": \"WIRE\",\n    \"bridge_fee_usd\": 12.5,\n    \"va_reference\": \"PM-VA-7-{{runTag}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.bridge_va_onramp\",\n  \"external_id\": \"PM-SC-P5-D6-7-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2230\",\n    \"client_name\": \"Swift Harbour Logistics\",\n    \"usd_deposited\": 10000,\n    \"asset\": \"USDT\",\n    \"payment_rail\": \"WIRE\",\n    \"bridge_fee_usd\": 12.5,\n    \"va_reference\": \"PM-VA-7-{{runTag}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8319,201 +9204,94 @@
       ]
     },
     {
-      "name": "P5 Multigate (GHS, XOF)",
-      "description": "Cedi and CFA franc collected through Multigate (pay-in fee from own funds, the client's deposit fee as revenue) and paid out (flat payout fee).",
-      "item": [
-        {
-          "name": "D5 GHS deposit",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const r = pm.response.json();",
-                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
-                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
-                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_deposit\",\n  \"external_id\": \"PM-SC-P5-D5-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2240\",\n    \"client_name\": \"Accra Cocoa Traders\",\n    \"asset\": \"GHS\",\n    \"amount\": 150000,\n    \"deposit_fee\": 450\n  }\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/events",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "events"
-              ]
-            },
-            "description": "pro.multigate_deposit — posts to Business Central."
-          }
-        },
-        {
-          "name": "W4 GHS payout",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const r = pm.response.json();",
-                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
-                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
-                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;",
-                  "pm.test(\"GHS 10 fee to 50110\", () => pm.expect(dr('50110')).to.eql(10));"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_payout\",\n  \"external_id\": \"PM-SC-P5-W4-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"withdrawal_ref\": \"WDGHS-{{rt}}\",\n    \"client_id\": \"CL-2240\",\n    \"client_name\": \"Accra Cocoa Traders\",\n    \"asset\": \"GHS\",\n    \"amount\": 60000\n  }\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/events",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "events"
-              ]
-            },
-            "description": "pro.multigate_payout — posts to Business Central."
-          }
-        },
-        {
-          "name": "D5 XOF deposit",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const r = pm.response.json();",
-                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
-                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
-                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_deposit\",\n  \"external_id\": \"PM-SC-P5-D5-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2241\",\n    \"client_name\": \"Dakar Agri Commodities\",\n    \"asset\": \"XOF\",\n    \"amount\": 5000000,\n    \"deposit_fee\": 12500\n  }\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/events",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "events"
-              ]
-            },
-            "description": "pro.multigate_deposit — posts to Business Central."
-          }
-        },
-        {
-          "name": "W4 XOF payout",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const r = pm.response.json();",
-                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
-                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
-                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;",
-                  "pm.test(\"XOF 1,100 fee to 50110\", () => pm.expect(dr('50110')).to.eql(1100));"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.multigate_payout\",\n  \"external_id\": \"PM-SC-P5-W4-2-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"withdrawal_ref\": \"WDXOF-{{rt}}\",\n    \"client_id\": \"CL-2241\",\n    \"client_name\": \"Dakar Agri Commodities\",\n    \"asset\": \"XOF\",\n    \"amount\": 2000000\n  }\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/events",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "events"
-              ]
-            },
-            "description": "pro.multigate_payout — posts to Business Central."
-          }
-        }
-      ]
-    },
-    {
       "name": "P6 Credit trades",
-      "description": "Atrium trades on credit and funds it the next day (T5 → T6). Another credit client defaults and is closed out: part recovered, part written off (T5 → T7).",
+      "description": "Atrium trades on credit and funds it the next day (T5 → T6). Another credit client defaults and is closed out: part recovered, part written off (T5 → T7). Credit-backed orders need the client's credit privilege (Clients), so both get it first.",
       "item": [
+        {
+          "name": "Clients: Atrium has the credit privilege (USD 100,000)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"credit enabled\", () => pm.expect(pm.response.json().credit_enabled).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"credit_enabled\": true,\n  \"credit_limit_usd\": 100000,\n  \"pro_role\": \"ATRIUM\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/clients/CL-2290",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clients",
+                "CL-2290"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Clients: Meridian has the credit privilege (USD 50,000)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"credit_enabled\": true,\n  \"credit_limit_usd\": 50000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/clients/CL-2291",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clients",
+                "CL-2291"
+              ]
+            }
+          }
+        },
         {
           "name": "T5 Credit trade, ATRIUM, NGN",
           "event": [
@@ -8527,7 +9305,8 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
-                  "pm.test(\"Dr 11710\", () => pm.expect(dr('11710')).to.eql(15000000));"
+                  "pm.test(\"Dr 11710\", () => pm.expect(dr('11710')).to.eql(15000000));",
+                  "pm.test(\"the counterparty's balance credited\", () => pm.expect(lines('21110')[0].dims.CUSTOMER).to.eql(\"CL-2201\"));"
                 ]
               }
             }
@@ -8542,7 +9321,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.credit_trade\",\n  \"external_id\": \"PM-SC-P6-T5-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-SC-P6-CR1-{{runTag}}\",\n    \"client_id\": \"CL-2290\",\n    \"client_name\": \"Atrium Markets\",\n    \"counterparty\": \"ATRIUM\",\n    \"asset\": \"NGN\",\n    \"amount\": 15000000\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.credit_trade\",\n  \"external_id\": \"PM-SC-P6-T5-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-SC-P6-CR1-{{runTag}}\",\n    \"client_id\": \"CL-2290\",\n    \"client_name\": \"Atrium Markets\",\n    \"counterparty\": \"ATRIUM\",\n    \"counterparty_client_id\": \"CL-2201\",\n    \"asset\": \"NGN\",\n    \"amount\": 15000000\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8635,7 +9414,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.credit_trade\",\n  \"external_id\": \"PM-SC-P6-T5-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-SC-P6-CR2-{{runTag}}\",\n    \"client_id\": \"CL-2291\",\n    \"client_name\": \"Meridian Liquidity\",\n    \"counterparty\": \"EXTERNAL\",\n    \"asset\": \"USDC\",\n    \"amount\": 20000\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.credit_trade\",\n  \"external_id\": \"PM-SC-P6-T5-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-SC-P6-CR2-{{runTag}}\",\n    \"client_id\": \"CL-2291\",\n    \"client_name\": \"Meridian Liquidity\",\n    \"counterparty\": \"EXTERNAL\",\n    \"counterparty_client_id\": \"CL-2207\",\n    \"asset\": \"USDC\",\n    \"amount\": 20000\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8800,7 +9579,7 @@
           }
         },
         {
-          "name": "T2 NGN fees (ATRIUM)",
+          "name": "T2 Atrium fees (refused: the market maker pays no trading fee)",
           "event": [
             {
               "listen": "test",
@@ -8811,7 +9590,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"ATRIUM isn't a fee counterparty\", () => pm.expect((r.errors || []).some((e) => /counterparty must be EXTERNAL, LP/.test(e))).to.eql(true));"
                 ]
               }
             }
@@ -8822,6 +9602,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
               }
             ],
             "body": {
@@ -8842,11 +9626,505 @@
                 "events"
               ]
             },
-            "description": "pro.trading_fee — posts to Business Central."
+            "description": "pro.trading_fee — refused at validation: nothing posts."
           }
         },
         {
-          "name": "T3 USDT fees swept to own funds",
+          "name": "T3 USDT fees swept to own funds (amount from the platform)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"swept at least the day's USDT 42.50 fees\", () => pm.expect(dr('10411') >= 42.5).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.fee_sweep\",\n  \"external_id\": \"PM-SC-P7-T3-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"asset\": \"USDT\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.fee_sweep — posts to Business Central."
+          }
+        }
+      ]
+    },
+    {
+      "name": "P8 Order book (T1) and credit-backed orders",
+      "description": "Each match on the order book posts between the two clients' balances on 21110, with each external side's trading fee on the asset it receives (its own rate, else 5 bps; Atrium and the OTC desk pay none). A match against the OTC desk books only the client's side (the desk's is its OTC step). A credit-backed order needs the client's credit privilege and headroom in its USD limit: what it owes is Dr 11710, what it got is reserved (no withdrawal) until it pays (T6) or, past the 48-hour terms, Stabyl closes it out at spot (T7): the reserved coin taken, the naira funded from own funds, the 1% default fee (40270) and the close-out gain or loss (79040).",
+      "item": [
+        {
+          "name": "Clients: a client without the credit privilege",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "if (r && r.id) pm.collectionVariables.set(\"pmNoCredit\", r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"PM no-credit {{runTag}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clients"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Clients: Atrium has the credit privilege (USD 100,000)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"credit enabled\", () => pm.expect(pm.response.json().credit_enabled).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"credit_enabled\": true,\n  \"credit_limit_usd\": 100000,\n  \"pro_role\": \"ATRIUM\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/clients/CL-2290",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clients",
+                "CL-2290"
+              ]
+            }
+          }
+        },
+        {
+          "name": "T1 Match, client to client (USDT 1,000 at 1,450)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"the seller gives the USDT\", () => pm.expect(lines('21110').find((l) => l.currency === 'USDT' && l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2207\"));",
+                  "pm.test(\"the buyer gets it\", () => pm.expect(lines('21110').find((l) => l.currency === 'USDT' && l.credit > 0).dims.CUSTOMER).to.eql(\"CL-2201\"));",
+                  "pm.test(\"the buyer pays the naira\", () => pm.expect(lines('21110').find((l) => l.currency === 'NGN' && l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2201\"));",
+                  "pm.test(\"the buyer's fee in the USDT it gets\", () => pm.expect(lines('40210').find((l) => l.currency === 'USDT').dims.CUSTOMER).to.eql(\"CL-2201\"));",
+                  "pm.test(\"the seller's fee in the naira it gets\", () => pm.expect(lines('40210').find((l) => l.currency === 'NGN').dims.CUSTOMER).to.eql(\"CL-2207\"));",
+                  "pm.test(\"fees at the client's rate\", () => pm.expect(r.payload.buyer_fee_bps >= 0 && r.payload.seller_fee_bps >= 0).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.order_match\",\n  \"external_id\": \"PM-SC-P8-T1-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-TB-1-{{runTag}}\",\n    \"buyer_id\": \"CL-2201\",\n    \"buyer_name\": \"Okafor Ventures\",\n    \"seller_id\": \"CL-2207\",\n    \"seller_name\": \"Lagoon Capital\",\n    \"base_asset\": \"USDT\",\n    \"base_amount\": 1000,\n    \"quote_asset\": \"NGN\",\n    \"quote_amount\": 1450000,\n    \"counterparty\": \"EXTERNAL\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.order_match — posts to Business Central."
+          }
+        },
+        {
+          "name": "T1 Match against the OTC desk (the desk buys USDT 100)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"the client's USDT leaves client money\", () => pm.expect(lines('10321')[0].dims.HOLDER).to.eql(\"CLIENT\"));",
+                  "pm.test(\"its naira comes into client money\", () => pm.expect(dr('10410')).to.eql(145000));",
+                  "pm.test(\"the desk's own side is its OTC step's\", () => pm.expect(has('10310')).to.eql(false));",
+                  "pm.test(\"only the client pays a fee\", () => pm.expect(lines('40210').every((l) => l.dims.CUSTOMER === 'CL-2207')).to.eql(true));",
+                  "pm.test(\"asks for the OTC trade\", () => pm.expect((r.warnings || []).some((w) => /otc_trade_id/.test(w))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.order_match\",\n  \"external_id\": \"PM-SC-P8-T1-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-TB-2-{{runTag}}\",\n    \"buyer_id\": \"DESK\",\n    \"seller_id\": \"CL-2207\",\n    \"seller_name\": \"Lagoon Capital\",\n    \"base_asset\": \"USDT\",\n    \"base_amount\": 100,\n    \"quote_asset\": \"NGN\",\n    \"quote_amount\": 145000,\n    \"counterparty\": \"DESK\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.order_match — posts to Business Central."
+          }
+        },
+        {
+          "name": "T1 Credit-backed, client without the privilege (refused)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"no credit privilege\", () => pm.expect((r.errors || []).some((e) => /doesn't have the credit privilege/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.order_match\",\n  \"external_id\": \"PM-SC-P8-T1-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-CR-T1X-{{runTag}}\",\n    \"buyer_id\": \"{{pmNoCredit}}\",\n    \"seller_id\": \"CL-2207\",\n    \"base_asset\": \"USDT\",\n    \"base_amount\": 100,\n    \"quote_asset\": \"NGN\",\n    \"quote_amount\": 145000,\n    \"credit_side\": \"BUYER\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.order_match — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "T1 Credit-backed, over Atrium's USD 100,000 limit (refused)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"over the limit\", () => pm.expect((r.errors || []).some((e) => /over its USD [\\d,.]+ limit/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.order_match\",\n  \"external_id\": \"PM-SC-P8-T1-4-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-CR-T1Y-{{runTag}}\",\n    \"buyer_id\": \"CL-2290\",\n    \"seller_id\": \"CL-2207\",\n    \"base_asset\": \"USDT\",\n    \"base_amount\": 101000,\n    \"quote_asset\": \"NGN\",\n    \"quote_amount\": 146450000,\n    \"credit_side\": \"BUYER\",\n    \"counterparty\": \"ATRIUM\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.order_match — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "T1 Credit-backed: Atrium buys USDT 2,000 before funding",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Dr 11710 the naira owed\", () => pm.expect(dr('11710')).to.eql(2900000));",
+                  "pm.test(\"owed by Atrium\", () => pm.expect(lines('11710')[0].dims.CUSTOMER).to.eql(\"CL-2290\"));",
+                  "pm.test(\"the seller credited in full\", () => pm.expect(lines('21110').find((l) => l.currency === 'NGN').dims.CUSTOMER).to.eql(\"CL-2207\"));",
+                  "pm.test(\"due 48 hours later\", () => pm.expect(!!r.payload.due_at).to.eql(true));",
+                  "pm.test(\"Atrium pays no trading fee\", () => pm.expect(lines('40210').every((l) => l.dims.CUSTOMER !== 'CL-2290')).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.order_match\",\n  \"external_id\": \"PM-SC-P8-T1-5-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-CR-T1A-{{runTag}}\",\n    \"buyer_id\": \"CL-2290\",\n    \"seller_id\": \"CL-2207\",\n    \"base_asset\": \"USDT\",\n    \"base_amount\": 2000,\n    \"quote_asset\": \"NGN\",\n    \"quote_amount\": 2900000,\n    \"credit_side\": \"BUYER\",\n    \"counterparty\": \"ATRIUM\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.order_match — posts to Business Central."
+          }
+        },
+        {
+          "name": "W3 Atrium withdraws the reserved USDT (refused)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"the USDT is reserved\", () => pm.expect((r.errors || []).some((e) => /reserved against credit-backed/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.stablecoin_withdrawal\",\n  \"external_id\": \"PM-SC-P8-W3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"withdrawal_ref\": \"PM-WD-RES-{{runTag}}\",\n    \"client_id\": \"CL-2290\",\n    \"client_name\": \"Atrium Markets\",\n    \"asset\": \"USDT\",\n    \"amount\": 10000000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.stablecoin_withdrawal — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "T6 Atrium pays (amount from the trade)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Cr 11710 all that's open\", () => pm.expect(cr('11710')).to.eql(2900000));",
+                  "pm.test(\"Atrium's\", () => pm.expect(r.payload.client_id).to.eql(\"CL-2290\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.credit_trade_funded\",\n  \"external_id\": \"PM-SC-P8-T6-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-CR-T1A-{{runTag}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.credit_trade_funded — posts to Business Central."
+          }
+        },
+        {
+          "name": "T1 Credit-backed: Atrium buys USDT 1,000, then doesn't pay",
           "event": [
             {
               "listen": "test",
@@ -8872,7 +10150,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.fee_sweep\",\n  \"external_id\": \"PM-SC-P7-T3-{{runTag}}\",\n  \"value_date\": \"{{d1}}\",\n  \"payload\": {\n    \"asset\": \"USDT\",\n    \"amount\": 42.5\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.order_match\",\n  \"external_id\": \"PM-SC-P8-T1-6-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-CR-T1B-{{runTag}}\",\n    \"buyer_id\": \"CL-2290\",\n    \"seller_id\": \"CL-2207\",\n    \"base_asset\": \"USDT\",\n    \"base_amount\": 1000,\n    \"quote_asset\": \"NGN\",\n    \"quote_amount\": 1450000,\n    \"credit_side\": \"BUYER\",\n    \"counterparty\": \"ATRIUM\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -8888,7 +10166,59 @@
                 "events"
               ]
             },
-            "description": "pro.fee_sweep — posts to Business Central."
+            "description": "pro.order_match — posts to Business Central."
+          }
+        },
+        {
+          "name": "T7 Closed out at spot 1,400 (the rate moved)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "pm.test(\"Cr 11710 what's owed\", () => pm.expect(cr('11710')).to.eql(1450000));",
+                  "pm.test(\"the reserved USDT taken off Atrium's balance\", () => pm.expect(lines('21110').find((l) => l.currency === 'USDT').amount_fcy).to.eql(1000));",
+                  "pm.test(\"funded into client money from own funds\", () => pm.expect(dr('10410')).to.eql(1450000));",
+                  "pm.test(\"1% default fee (40270)\", () => pm.expect(cr('40270')).to.eql(14500));",
+                  "pm.test(\"close-out loss (79040)\", () => pm.expect(dr('79040') > 0).to.eql(true));",
+                  "pm.test(\"warned of the shortfall at spot\", () => pm.expect((r.warnings || []).some((w) => /NGN 50,000 short/.test(w))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.credit_trade_closeout\",\n  \"external_id\": \"PM-SC-P8-T7-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"trade_ref\": \"PM-CR-T1B-{{runTag}}\",\n    \"spot_rate\": 1400\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "pro.credit_trade_closeout — posts to Business Central."
           }
         }
       ]

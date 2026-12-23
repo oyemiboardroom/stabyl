@@ -64,7 +64,7 @@ export default function ProTracker() {
       <PageHeader
         eyebrow="Stabyl Pro"
         title="Pro tracker"
-        description="Client money in and out of Stabyl Pro, credit-backed trades from execution to funding, and the fees waiting to leave client money. Client trades themselves post nothing (T1): TigerBeetle holds each client's balance, so a client's net here is what the ledger has posted for it, not its exchange balance."
+        description="Client money in and out of Stabyl Pro, credit-backed trades from execution to funding, and the fees waiting to leave client money. Each match on the order book posts (T1) between the two clients' balances, so a client's net here follows its trades; a match against the OTC desk books only the client's side (the desk's is its OTC step). Credit-backed orders run from the match to funding (T6) or, past the 48-hour terms, a close-out at spot (T7)."
         actions={
           <div className="flex items-center gap-2">
             <button type="button" className="btn btn-ghost" onClick={load}>
@@ -166,10 +166,15 @@ function ClientCard({ c, credit, expanded, onToggle }) {
             </span>
           ))}
           {c.open_credit.map((o) => (
-            <span key={o.key} className={o.overdue ? "text-destructive" : "text-[hsl(32_60%_30%)]"} title={`Credit trade ${o.key}: unfunded on 11710`}>
-              {money(o.open, o.asset)} on credit{o.age_days != null ? ` · ${o.age_days}d` : ""}
+            <span key={o.key} className={o.overdue ? "text-destructive" : "text-[hsl(32_60%_30%)]"} title={`Credit trade ${o.key}: unfunded on 11710${o.reserved_left ? `; ${o.reserved_asset} ${o.reserved_left} reserved` : ""}`}>
+              {money(o.open, o.asset)} on credit{o.hours_left != null ? ` · ${o.hours_left < 0 ? `${Math.abs(o.hours_left)}h overdue` : `${o.hours_left}h left`}` : o.age_days != null ? ` · ${o.age_days}d` : ""}
             </span>
           ))}
+          {c.credit_line?.enabled && (
+            <span className="text-muted-foreground" title="Credit privilege (Clients): open credit on 11710 against the USD limit">
+              credit {money(c.credit_line.open_usd, "USD")} of {money(c.credit_line.limit_usd, "USD")}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           {c.issues.length > 0 && (
@@ -211,6 +216,7 @@ function BalanceGrid({ balances, portal }) {
       <td className={cn("px-3 py-2.5 font-mono", total && "font-medium")}>{label}</td>
       <td className="px-3 py-2.5 text-right font-mono">{money(b.deposited, b.asset || b.currency)}</td>
       <td className="px-3 py-2.5 text-right font-mono">{money(b.withdrawn, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right font-mono">{signed(b.traded || 0, b.asset || b.currency)}</td>
       <td className="px-3 py-2.5 text-right font-mono">{signed(b.credit, b.asset || b.currency)}</td>
       <td className="px-3 py-2.5 text-right font-mono">{money(b.fees, b.asset || b.currency)}</td>
       <td className={cn("px-3 py-2.5 text-right font-mono font-medium", b.net < 0 && "text-destructive")}>{money(b.net, b.asset || b.currency)}</td>
@@ -219,14 +225,15 @@ function BalanceGrid({ balances, portal }) {
   const groups = portal.length ? portal : balances.map((b) => ({ currency: b.asset, assets: [b.asset] }));
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[640px] text-[12px]">
+      <table className="w-full min-w-[720px] text-[12px]">
         <thead className="border-b border-border bg-secondary/30">
           <tr>
             <th className="th text-left">Asset</th>
             <th className="th text-right">Deposited</th>
             <th className="th text-right" title="Paid out, with the fees and charges debited with it">Withdrawn</th>
-            <th className="th text-right" title="Credit-backed trades (T5), less what a close-out (T7) recovered from the balance">Credit</th>
-            <th className="th text-right" title="Stabyl's fees on this client's deposits and withdrawals (trading fees post as a daily total, not by client)">Fees</th>
+            <th className="th text-right" title="Order-book matches (T1): what the client bought (+) and paid or sold (−)">Traded</th>
+            <th className="th text-right" title="Credit-backed trades (T5), less what a close-out (T7) took from the balance (the reserved asset, the default fee)">Credit</th>
+            <th className="th text-right" title="Stabyl's fees on this client: its trading fees on each match (T1) and its deposit and withdrawal fees">Fees</th>
             <th className="th text-right" title="Net posted to 21110 Client Balances">Net on 21110</th>
           </tr>
         </thead>
@@ -336,7 +343,14 @@ function CreditCard({ t }) {
             {t.open > 0.005 ? (
               <span className={t.overdue ? "text-destructive" : "text-[hsl(32_60%_30%)]"}>
                 {" "}
-                · {money(t.open, t.asset)} unfunded {t.age_days != null ? `for ${t.age_days}d (terms ${t.terms_days}d)` : ""}
+                · {money(t.open, t.asset)} unfunded{" "}
+                {t.due_at
+                  ? t.hours_left < 0
+                    ? `· due ${formatDate(t.due_at.slice(0, 10))} ${t.due_at.slice(11, 16)} UTC, ${Math.abs(t.hours_left)}h overdue (terms ${t.terms_hours}h)`
+                    : `· due ${formatDate(t.due_at.slice(0, 10))} ${t.due_at.slice(11, 16)} UTC, ${t.hours_left}h left`
+                  : t.age_days != null
+                    ? `for ${t.age_days}d (terms ${t.terms_hours}h)`
+                    : ""}
               </span>
             ) : null}
           </p>
@@ -352,11 +366,16 @@ function CreditCard({ t }) {
       </div>
       <div className="grid grid-cols-2 gap-px border-t border-border bg-border sm:grid-cols-3 xl:grid-cols-6">
         {[
-          ["Credited (T5)", money(t.amount, t.asset)],
+          [t.due_at ? "Owed (credit T1)" : "Credited (T5)", money(t.amount, t.asset)],
+          ...(t.reserved_asset ? [[`Reserved ${t.reserved_asset} (no withdrawal)`, money(t.reserved_left, t.reserved_asset)]] : []),
           ["Funded (T6)", money(t.funded, t.asset)],
           ["Closed out (T7)", money(t.closed_out, t.asset)],
-          ["Recovered at market", t.closed_out > 0.005 ? money(t.recovered, t.asset) : "—"],
-          ["Written off (60110)", t.closed_out > 0.005 ? money(t.written_off, t.asset) : "—"],
+          ...(t.reserved_asset
+            ? []
+            : [
+                ["Recovered at market", t.closed_out > 0.005 ? money(t.recovered, t.asset) : "—"],
+                ["Written off (60110)", t.closed_out > 0.005 ? money(t.written_off, t.asset) : "—"],
+              ]),
           ["Open on 11710", money(t.open, t.asset)],
         ].map(([k, v]) => (
           <div key={k} className="bg-card px-5 py-3">

@@ -100,9 +100,13 @@ const EVENTS = [
   // USD-NGN corridor: USD into the client's Bridge virtual account, on-ramped to USDC with Stabyl's 0.15% developer fee (D6)
   ["pro.bridge_va_onramp", "BRIDGE-VA-ONR-120301", "2026-12-03", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 20000, asset: "USDC", amount_credited: 19970, developer_fee: 30, payment_rail: "FEDNOW", va_reference: "VA-ONR-120301" }, "post"],
   // Stabyl Pro – credit-backed trades: Atrium funds the next day (T5 → T6); another credit client defaults and is closed out (T5 → T7)
-  ["pro.credit_trade", "PRO-CR-88213", "2026-12-09", { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", asset: "NGN", amount: 15000000 }, "post"],
+  ["pro.credit_trade", "PRO-CR-88213", "2026-12-09", { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", counterparty_client_id: "CL-2201", asset: "NGN", amount: 15000000 }, "post"],
   ["pro.credit_trade_funded", "KPAY-VA-551190", "2026-12-10", { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 }, "post"],
-  ["pro.credit_trade", "PRO-CR-88240", "2026-12-09", { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", counterparty: "EXTERNAL", asset: "USDC", amount: 20000 }, "post"],
+  ["pro.credit_trade", "PRO-CR-88240", "2026-12-09", { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", counterparty: "EXTERNAL", counterparty_client_id: "CL-2207", asset: "USDC", amount: 20000 }, "post"],
+  // Stabyl Pro order book (T1): a match between two clients' balances; then Atrium buys USDT on credit
+  // (credit-backed, due 48 hours later), unpaid and past its terms: the tracker offers T6 or the T7 default
+  ["pro.order_match", "TB-MATCH-551201", "2026-12-10", { trade_ref: "PRO-TB-551201", buyer_id: "CL-2201", buyer_name: "Okafor Ventures", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_amount: 7250000, counterparty: "EXTERNAL", executed_at: "2026-12-10T10:14:00.000Z" }, "post"],
+  ["pro.order_match", "TB-MATCH-551388", "2026-12-21", { trade_ref: "PRO-CR-88301", buyer_id: "CL-2290", buyer_name: "Atrium Markets", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 10000, quote_asset: "NGN", quote_amount: 14500000, counterparty: "ATRIUM", credit_side: "BUYER", executed_at: "2026-12-21T09:30:00.000Z" }, "post"],
   ["pro.credit_trade_closeout", "PRO-CR-88240-CO", "2026-12-11", { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 0 }, "post"],
   // Treasury – Bridge USDB rewards to the cut-off, then the switch to OUSD (BR1, BR3). Illustrative figures.
   ["treasury.bridge_rewards", "BRIDGE-RWD-2026-10", "2026-10-31", { period: "2026-10", usdb_amount: 18250.4, usdb_price: 1.0 }, "post"],
@@ -144,6 +148,10 @@ const OPENINGS = {
   "STABYL-INC": { 10510: 500000, 30010: -500000 },
 };
 
+const CREDIT_CLIENTS = [
+  { id: "CL-2290", name: "Atrium Markets", credit_enabled: true, credit_limit_usd: 50000, pro_role: "ATRIUM" }, // Stabyl's market maker: no trading fee
+  { id: "CL-2291", name: "Meridian Liquidity", credit_enabled: true, credit_limit_usd: 25000 },
+];
 export function seed() {
   // Rates are market data, not demo data: a reset keeps the fetched history so the seeded
   // journals translate at their value dates' rates.
@@ -153,6 +161,9 @@ export function seed() {
   if (prev?.users) Object.assign(kept, { users: prev.users, auth: prev.auth });
   const state = store.set({ ...store.emptyState(), ...kept });
   for (const [company, rows] of Object.entries(OPENINGS)) for (const [acct, amt] of Object.entries(rows)) state.openings[company][acct] = amt;
+  // Stabyl Pro clients with the credit privilege (credit-backed orders need it, up to the limit)
+  for (const c of CREDIT_CLIENTS) state.clients.push({ status: "active", default_route: null, default_corridor: null, email: null, phone: null, trading_fee_bps: null, pro_role: "EXTERNAL", ...c, created_at: "2026-12-01T08:00:00.000Z", created_by: "seed", history: [{ at: "2026-12-01T08:00:00.000Z", action: "created", by: "seed", note: "Credit client (seed)" }] });
+  state.seq.client = Math.max(state.seq.client || 0, ...CREDIT_CLIENTS.map((c) => Number(c.id.slice(3))));
 
   let minute = 0;
   const stamp = (date) => {

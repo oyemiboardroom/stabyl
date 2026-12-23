@@ -61,6 +61,7 @@ export const OTC_CHARGE_DEFAULTS = {
   kongapayFeeMarkupPct: 0, // Settyl's markup when it recharges the fee to Stabyl Payments (A1, B1, P2, C2R)
   costOfFundsMarkupPct: 5, // P7: transfer-pricing markup on facility interest (D10)
   serviceFeeMonthlyNgn: 1250000, // C5: Settyl's monthly settlement service fee
+  cancellationFeeNgn: 25000, // C2R CANCELLED: the fee kept when a client cancels, if cancellation_fee_ngn is left out
   facilityRatePct: 27, // P6: KongaPay facility interest, % a year, actual/365
   // Bridge order form, by the date each amendment took effect (bridgeFees.js): orchestration (OUSD
   // credited in full), SWIFT %, a flat fee per rail, virtual-account %, the monthly minimum. Payouts
@@ -75,6 +76,9 @@ export const OTC_CHARGE_DEFAULTS = {
   onrampDeveloperFeeBps: 15, // D6: Stabyl's developer fee kept on a Bridge on-ramp (40260) when the payload sends none
   bridgeFloatMinUsd: 0, // Warn when a payout from Bridge leaves Stabyl's own USD there (10330, HOLDER = OWN) below this
   mercuryPayoutFeeUsd: 0, // B2-Inc payout and an R2 re-send on B-Inc: Mercury's fee per payout, recharged to Stabyl Payments at cost
+  creditTermsHours: 48, // Stabyl Pro: a credit-backed order is due this long after it executes; then Stabyl closes it out at spot (T7)
+  creditDefaultFeePct: 1, // T7 at spot: the default fee, % of what's unpaid, charged to the defaulting client (40270)
+  proTradingFeeBps: 5, // T1: an external client's trading fee on a match, bps of the asset it receives, unless the client has its own rate (Clients)
 };
 const chargesOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS, ...(ctx?.charges || {}) });
 // KongaPay NGN payout fee on a date: the latest schedule entry starting on or before it
@@ -201,7 +205,20 @@ export const lockUsdOwed = (lock) => floorCents(num(lock.principal_ngn) / num(cl
 export const principalFor = (dest, rate) => Math.ceil(num(dest) * num(rate) * 100 - 1e-6) / 100;
 // A reversed corridor's source currency (USD-NGN → USD): the client pays it in and is paid naira;
 // null when the client pays naira in (NGN-USD)
+// A USDT off-ramp (USDT-USD) is neither: the client sends USDT, the beneficiary is paid USD (O1, O2)
+export const OFFRAMP_CORRIDOR = "USDT-USD";
+export const isOfframp = (corridor) => String(corridor || "") === OFFRAMP_CORRIDOR;
+// An off-ramp's terms: the beneficiary's USD, the fee on top (fee_pct of it, to the cent) and the USDT due
+export const offrampTerms = (p) => {
+  const destination = r2(num(p.destination_amount));
+  if (!(destination > 0)) throw new Error("destination_amount (the USD the beneficiary gets) must be more than 0");
+  const pct = num(p.fee_pct);
+  if (pct < 0 || pct >= 100) throw new Error("fee_pct must be from 0 up to 100 (e.g. 0.24 for 0.24%)");
+  const fee = p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "" ? r2(num(p.fee_usd)) : r2((destination * pct) / 100);
+  return { destination, pct, fee, due: r2(destination + fee) };
+};
 export const srcCurrency = (corridor) => {
+  if (isOfframp(corridor)) return null;
   const from = String(corridor || "NGN-USD").split("-")[0];
   return from && from !== "NGN" ? from : null;
 };
@@ -489,6 +506,90 @@ const openReceivable = (ctx, account, currency) => {
   const bal = ctx.book(SP, account, currency);
   return bal && bal.fcy > 0.005 ? r2(bal.fcy) : 0;
 };
+// ── Stabyl Pro order book (T1) and credit-backed orders ──
+export const PRO_DESK = "DESK"; // the OTC desk, a maker and taker on the exchange
+// A match's two sides and, for a credit-backed order, what the credit client owes (11710) and what it
+// got (reserved until it pays)
+export function orderMatchTerms(p) {
+  const id = (v) => String(v || "").trim().toUpperCase() === PRO_DESK ? PRO_DESK : String(v || "").trim();
+  const buyer = id(p.buyer_id), seller = id(p.seller_id);
+  if (!buyer || !seller) throw new Error("buyer_id and seller_id are required (DESK for the OTC desk)");
+  if (buyer === seller) throw new Error(`buyer and seller are both ${buyer}`);
+  const base = String(p.base_asset || "").trim().toUpperCase(), quote = String(p.quote_asset || "").trim().toUpperCase();
+  if (!base || !quote) throw new Error("base_asset and quote_asset are required");
+  if (base === quote) throw new Error(`base and quote are both ${base}`);
+  const baseAmt = r2(num(p.base_amount)), quoteAmt = r2(num(p.quote_amount));
+  if (!(baseAmt > 0) || !(quoteAmt > 0)) throw new Error("base_amount and quote_amount must be more than 0");
+  const side = String(p.credit_side || "").trim().toLowerCase();
+  if (side && side !== "buyer" && side !== "seller") throw new Error("credit_side is buyer, seller or empty");
+  const desk = buyer === PRO_DESK ? "buyer" : seller === PRO_DESK ? "seller" : null;
+  if (side && desk) throw new Error("A credit-backed order can't be against the OTC desk: the desk's side is booked by its OTC step (A2, C3R, U1)");
+  const credit = side
+    ? side === "buyer"
+      ? { side, client: buyer, name: p.buyer_name || null, counterparty: seller, owed: { asset: quote, amount: quoteAmt }, reserved: { asset: base, amount: baseAmt } }
+      : { side, client: seller, name: p.seller_name || null, counterparty: buyer, owed: { asset: base, amount: baseAmt }, reserved: { asset: quote, amount: quoteAmt } }
+    : null;
+  return { buyer, seller, base, quote, baseAmt, quoteAmt, price: Math.round((quoteAmt / baseAmt) * 1e8) / 1e8, desk, credit };
+}
+// Own funds for an asset: the operating banks for NGN and USD, else the same account, HOLDER = OWN
+const ownMoneyAccount = (asset) => ({ NGN: "10210", USD: "10220" })[asset] || clientMoneyAccount(asset);
+// T7 at spot. The server fills, from the trade: client_id, asset (owed), amount (open), reserved_asset,
+// sold_amount (what's still reserved), credit_side, owed_lcy (11710's carrying value of what's open).
+function closeoutAtSpot(p, ctx) {
+  const owed = p.asset, res = p.reserved_asset;
+  const open = r2(num(p.amount));
+  if (!(open > 0)) throw new Error(`nothing is open on 11710 for ${p.trade_ref || "this trade"}`);
+  const sold = r2(num(p.sold_amount));
+  if (!(sold > 0)) throw new Error("sold_amount (the reserved asset taken) must be more than 0");
+  const lcyOf = (asset, amt) => r2(amt / ctx.rate(asset));
+  const pct = num(p.default_fee_pct, num(chargesOf(ctx).creditDefaultFeePct));
+  if (!(pct >= 0 && pct < 100)) throw new Error("default_fee_pct must be from 0 to under 100");
+  const fee = r2((open * pct) / 100);
+  const spot = num(p.spot_rate);
+  const proceeds = spot > 0 ? r2(String(p.credit_side).toLowerCase() === "seller" ? sold / spot : sold * spot) : null;
+  const carrying = p.owed_lcy !== undefined && p.owed_lcy !== null && p.owed_lcy !== "" ? r2(num(p.owed_lcy)) : carryingLcy(ctx, "11710", owed, open) ?? lcyOf(owed, open);
+  const today = lcyOf(owed, open); // what's owed, at today's rate
+  // The reserved asset taken: at what it sold for at spot (the proceeds, at today's rate for the owed
+  // asset), else at today's rate for itself
+  const taken = proceeds != null ? lcyOf(owed, proceeds) : lcyOf(res, sold);
+  const atSpot = proceeds != null ? { lcy: taken, rate_source: "spot" } : {};
+  const fx = r2(today - carrying); // > 0: the owed asset gained on Stabyl since execution
+  const result = r2(taken - today); // > 0: the reserved asset is worth more than what was owed
+  const cmRes = clientMoneyAccount(res), ownRes = ownMoneyAccount(res);
+  const cmOwed = clientMoneyAccount(owed), ownOwed = ownMoneyAccount(owed);
+  const ref = p.trade_ref || "";
+  const lines = [
+    L("21110", "D", res, sold, { ASSET: res }, `Reserved ${res} taken at spot ${ref}`.trim(), atSpot),
+    L(ownRes, "D", res, sold, moneyDims(ownRes, res, "OWN"), `${res} taken into own funds`, atSpot),
+    L(cmRes, "C", res, sold, moneyDims(cmRes, res, "CLIENT"), `${res} out of client money`, atSpot),
+    L("11710", "C", owed, open, { ASSET: owed }, `Credit trade closed out at spot ${ref}`.trim(), { lcy: carrying, rate_source: "book rate" }),
+    L(cmOwed, "D", owed, open, moneyDims(cmOwed, owed, "CLIENT"), "Owed amount funded into client money"),
+    L(ownOwed, "C", owed, open, moneyDims(ownOwed, owed, "OWN"), "Own funds to client money"),
+    L("21110", "D", owed, fee, { ASSET: owed }, `Default fee ${pct}%`),
+    L("40270", "C", owed, fee, {}, `Credit default fee ${ref}`.trim()),
+  ];
+  if (fx) lines.push(L("79010", fx > 0 ? "C" : "D", "USD", Math.abs(fx), {}, `Realised FX on 11710: ${owed} ${fmtAmt(open)} today vs at execution (book)`));
+  if (result) lines.push(L("79040", result > 0 ? "C" : "D", "USD", Math.abs(result), {}, `Close-out ${result > 0 ? "gain" : "loss"}: ${res} ${fmtAmt(sold)} taken for ${owed} ${fmtAmt(open)} owed`));
+  const warnings = [];
+  if (proceeds != null && proceeds - open < -0.005) warnings.push(`At spot ${spot}, ${res} ${fmtAmt(sold)} buys ${owed} ${fmtAmt(proceeds)}: ${owed} ${fmtAmt(r2(open - proceeds))} short of the ${fmtAmt(open)} owed (a close-out loss for Stabyl)`);
+  return {
+    common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+    documents: [{ company: "STABYL-PAY", lines }],
+    warnings,
+    headline: { amount: open, currency: owed, counterparty: p.client_name || p.client_id },
+    memo: {
+      title: "Close-out at spot",
+      rows: [
+        [`Owed (11710)`, open, owed],
+        [`Reserved ${res} taken`, sold, res],
+        ...(proceeds != null ? [[`Proceeds at spot ${spot}`, proceeds, owed], [`Over (+) / short (−) of what's owed`, r2(proceeds - open), owed]] : []),
+        [`Default fee (${pct}%, 40270)`, fee, owed],
+        ["Realised FX on 11710 (79010)", fx, "USD"],
+        ["Close-out gain / loss (79040)", result, "USD"],
+      ],
+    },
+  };
+}
 // ── Stabyl Pro rails (Pro guide §4, §6) ──
 // Multigate (in development): pay-in fee on the gross collection, flat payout fee (the console's
 // Pro and cNGN charges; defaults GHS 0.3% and 10, XOF 0.25% and 1,100)
@@ -770,7 +871,7 @@ export const RULES = [
     step: "C3",
     product: "OTC",
     title: "Conversion executed (revenue)",
-    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. A trade whose rate lock (C1) settles later than T+2 is an FX forward: the market move between the closing rate on the lock day and on the C3 day (principal / rate today − principal / rate then, in USD) is moved out of the expected spread (40110) to 79050 FX Forward Gain or Loss; month-end revaluation marks the locks still open (11910 / 79050, reversed on the 1st). Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010. A partial fill completed later: send another C3 on the same trade; it converts naira still open on 21010 under the same trade ID as fill 2, 3… (fill_seq, set by the server). Every step of the trade posts under the stamp of its first step; the fill number leads the step code in its Document No. and in those of its later steps (C4, A1–A4A5, B1–B2IP, R1, R2): STB-1765843200-1C3, then STB-1765843200-2C3.",
+    description: "The trade executes at the LP/Maker fill. Revenue splits into expected spread (client vs quoted rate), customer fee and execution variance (actual vs quoted). Revenue at the deal rate; 21010 is relieved at the rate it was booked at in C2 (its carrying rate), the difference to 79010. The cent of rounding goes to 79030. A trade whose rate lock (C1) settles later than T+2 is an FX forward: the market move between the closing rate on the lock day and on the C3 day (principal / rate today − principal / rate then, in USD) is moved out of the expected spread (40110) to 79050 FX Forward Gain or Loss; month-end revaluation marks the locks still open (11910 / 79050, reversed on the 1st). Pre-funded trade (P2, prefunded = true): the client hasn't paid, so 11010 Client Trade Receivable is debited at the deal rate instead of 21010. A partial fill completed later: send another C3 on the same trade; it converts naira still open on 21010 under the same trade ID as fill 2, 3… (fill_seq, set by the server). Every step of the trade posts under the stamp of its first step; the fill number leads the step code in its Document No. and in those of its later steps (C4, A1–A4A5, B1–B2IP, R1, R2): STB-1765843200-1C3, then STB-1765843200-2C3. client_sell_rate and quoted_buy_rate come from the rate lock (C1) when left out (a later fill keeps fill 1's quote); only a trade with no lock must send them. fee_ngn left out on a locked trade takes the lock's fee pro rata to the principal converted; the fill that completes the lock takes what is left. A batch C3 over several trades (funding_journal_ids) posts one set of lines per client (CUSTOMER): each client converts at its own lock's client rate and quote, and the batch's rates, left out, are their blend. NGN-EUR and NGN-GBP (route B-DIRECT only): the payout is owed on 21022 EUR / 21023 GBP, the deal rate (NGN per EUR / GBP) translated to NGN per USD through the day's rate.",
     entities: ["STABYL-PAY"],
     // client_sell_rate and quoted_buy_rate: on a rate-locked trade both are the lock's (C1), and a later
     // fill keeps fill 1's quote; left out, they are taken, and a different value is refused (service.js)
@@ -1044,7 +1145,7 @@ export const RULES = [
     step: "A2X",
     product: "OTC",
     title: "Route A arbitrage: desk sells the coin back for naira on Stabyl Pro",
-    description: "Arbitrage after A2: instead of continuing Route A (A3…), the desk sells the USDT (or USDC) it bought back on the Stabyl Pro order book for naira, and the fill is re-routed through Route B (C3R pays an LP from this naira for the same USD owed). Dr 10310 desk NGN / Cr the hot wallet (HOLDER = OWN) at the coin's USD value: the naira is carried at proceeds ÷ that value (the sale rate), so this entry has no P&L; the gain is captured at C3R (40130). Links to the fill's C3; asset and amount_sold default to the fill's A2.",
+    description: "Arbitrage after A2: instead of continuing Route A (A3…), the desk sells the USDT (or USDC) it bought back on the Stabyl Pro order book for naira, and the fill is re-routed through Route B (C3R pays an LP from this naira for the same USD owed). Dr 10310 desk NGN / Cr the hot wallet (HOLDER = OWN) at the coin's USD value: the naira is carried at proceeds ÷ that value (the sale rate), so this entry has no P&L; the gain is captured at C3R (40130). Links to the fill's C3; asset and amount_sold default to the fill's A2. amount_sold can be less than A2 bought: the console's arbitrage form can sell only the coin the LP's naira needs (sale_rate: that naira ÷ the order-book price, rounded up to the cent), and the rest stays on the hot wallet as the desk's own (HOLDER = OWN), so the gain is kept in coin rather than naira.",
     entities: ["STABYL-PAY"],
     required: ["amount_sold", "proceeds_ngn"],
     sample: { trade_id: "TRD-20261208-0051", funding_journal_id: "", asset: "USDT", amount_sold: 6896.55, proceeds_ngn: 10068963, corridor: "NGN-USD", route: "A" },
@@ -1077,7 +1178,7 @@ export const RULES = [
     step: "C3R",
     product: "OTC",
     title: "Route A arbitrage: fill re-routed to a Route B LP (re-route C3)",
-    description: "The re-route C3 after an arbitrage sale (A2X). The fill's original C3 stays as booked (21010, 21020 USD owed and its revenue); this C3 only moves the payout to a Route B LP, paid from the desk's naira (10310). Dr 11510 USD owed (usd_owed: the fill's C3, set by the server; RAIL = lp_code) / Cr 10310 the naira paid (usd_owed × lp_rate) at the A2X's sale rate; the difference, the naira left on 10310 at that rate, is the arbitrage gain: Cr 40130 OTC Arbitrage Gain (ROUTE = the new route). The fill then pays out on its new route without B1: B2D (B-DIRECT), B2VR + B2VP (B-VIA) or B2IR + B2IP (B-INC), then C4 as usual. Links to the A2X; refused when the LP needs more naira than the sale raised.",
+    description: "The re-route C3 after an arbitrage sale (A2X). The fill's original C3 stays as booked (21010, 21020 USD owed and its revenue); this C3 only moves the payout to a Route B LP, paid from the desk's naira (10310). Dr 11510 USD owed (usd_owed: the fill's C3, set by the server; RAIL = lp_code) / Cr 10310 the naira paid (usd_owed × lp_rate) at the A2X's sale rate; the difference, the naira left on 10310 at that rate, is the arbitrage gain: Cr 40130 OTC Arbitrage Gain (ROUTE = the new route). The fill then pays out on its new route without B1: B2D (B-DIRECT), B2VR + B2VP (B-VIA) or B2IR + B2IP (B-INC), then C4 as usual. Links to the A2X; refused when the LP needs more naira than the sale raised. When the A2X sold only what the LP needs, little naira is left: the gain is the coin kept on the hot wallet, still measured here as usd_owed − naira paid ÷ sale rate.",
     entities: ["STABYL-PAY"],
     required: ["usd_owed", "lp_rate", "route", "lp_code", "sale_rate"],
     // usd_owed, sale_rate and proceeds_ngn are set by the server from the fill's C3 and the A2X
@@ -1150,6 +1251,125 @@ export const RULES = [
     },
   },
   {
+    code: "otc.offramp_agreed",
+    tradeStep: "O1",
+    step: "O1",
+    product: "OTC",
+    memoOnly: true,
+    title: "USDT off-ramp agreed (Blotter OFFRAMP, memo only)",
+    description:
+      "A USDT off-ramp (corridor USDT-USD): the client sends USDT and its beneficiary is paid USD through Bridge. destination_amount is the USD the beneficiary gets; fee_pct (e.g. 0.24) is charged on top, so the client sends destination + fee in USDT. No G/L entry: it starts the trade (its trade_id) and fixes the terms O2 takes. Then O2 (USDT received), A3a USDT → USDC, A3b USDC → OUSD, A3c Bridge off-ramp and A4–A5 the payout.",
+    entities: [],
+    required: ["destination_amount", "fee_pct"],
+    sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", destination_amount: 49855, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "2026-12-11" },
+    build(p, ctx) {
+      const t = offrampTerms(p);
+      const settle = p.expected_settlement_date || ctx.valueDate;
+      const days = Math.round((Date.parse(settle) - Date.parse(ctx.valueDate)) / 86400000);
+      if (!Number.isFinite(days) || days < 0) throw new Error("expected_settlement_date must be on or after value_date");
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: OFFRAMP_CORRIDOR, ROUTE: "A", CUSTOMER: p.client_id },
+        documents: [],
+        documentNo: p.trade_id,
+        headline: { amount: t.due, currency: "USDT", counterparty: p.client_name || p.client_id },
+        memo: {
+          title: "USDT off-ramp agreed: memo only, no G/L entry",
+          rows: [
+            ["Beneficiary gets (USD)", t.destination, "USD"],
+            [`Fee (${t.pct}% on top)`, t.fee, "USD"],
+            ["USDT due from the client", t.due, "USDT"],
+            ...(p.beneficiary ? [["Beneficiary", p.beneficiary, ""]] : []),
+            ["Settles in (days)", days, ""],
+          ],
+        },
+      };
+    },
+  },
+  {
+    code: "otc.offramp_received",
+    // A top-up (deposit_seq 2…, set by the server) is O2B, O2C…: as C2's are
+    tradeStep: (p) => `O2${seqLetter(p.deposit_seq)}`,
+    step: "O2",
+    product: "OTC",
+    title: "USDT off-ramp: client's USDT received",
+    description:
+      "The client's USDT lands in the DFNS hot wallet and is Stabyl's at once: Dr 10321 (OWN) / Cr 21020 the USD owed to the beneficiary (the O1 destination) / Cr 40120 the fee. The client, destination and fee are the O1's (left out, they are taken). amount_received defaults to what's due (destination + fee). More than due is owed back to the client (Cr 21011, ASSET USDT; refunded by O3); less is receivable from it (Dr 11011): the beneficiary is still paid the full destination. A further O2 on the trade is a top-up (O2B, O2C…), as C2's are: it clears the open shortfall on 11011 (amount_received defaults to it) and any more goes to 21011. Gas to 50140. Next: A3a USDT → USDC.",
+    entities: ["STABYL-PAY"],
+    required: ["amount_received"],
+    // destination_amount and fee_pct come from the O1 (service.js resolveOfframp); the sample carries the Blotter example's
+    sample: { trade_id: "", amount_received: 49974.65, tx_hash: "", gas_usd: 0, destination_amount: 49855, fee_pct: 0.24 },
+    build(p, ctx) {
+      const recv = num(p.amount_received);
+      if (!(recv > 0)) throw new Error("amount_received must be more than 0");
+      const usdOf = (amt) => amt / ctx.rate("USDT");
+      const common = { PRODUCT: "OTC", CORRIDOR: OFFRAMP_CORRIDOR, ROUTE: "A", RAIL: "DFNS", CUSTOMER: p.client_id };
+      // A top-up: against the shortfall still open on 11011 (shortfall_open, set by the server)
+      if (Number(p.deposit_seq) > 1) {
+        const open = r2(num(p.shortfall_open));
+        const cleared = r2(Math.min(recv, open));
+        const over = r2(recv - cleared);
+        const lines = [L("10321", "D", "USDT", recv, { HOLDER: "OWN", ASSET: "USDT" }, "Client's USDT top-up received (off-ramp)")];
+        if (cleared > 0) lines.push(L("11011", "C", "USD", cleared, {}, "Shortfall paid by the client"));
+        if (over > 0) lines.push(L("21011", "C", "USDT", over, { ASSET: "USDT" }, "USDT received over the shortfall: owed to the client"));
+        const residual = r2(usdOf(recv) - (over > 0 ? usdOf(over) : 0) - cleared);
+        if (residual < 0) lines.push(L("50135", "D", "USD", -residual, { ASSET: "USDT" }, "USDT valued below face"));
+        if (residual > 0) lines.push(L("50135", "C", "USD", residual, { ASSET: "USDT" }, "USDT valued above face"));
+        lines.push(...gasLines(p.gas_usd, { ASSET: "USDT" }));
+        return { common, documents: [{ company: "STABYL-PAY", lines }], headline: { amount: recv, currency: "USDT", counterparty: p.client_name || p.client_id } };
+      }
+      const t = offrampTerms(p);
+      const diff = r2(recv - t.due);
+      const lines = [
+        L("10321", "D", "USDT", recv, { HOLDER: "OWN", ASSET: "USDT" }, "Client's USDT received (off-ramp)"),
+        L("21020", "C", "USD", t.destination, {}, "USD owed to the beneficiary"),
+        L("40120", "C", "USD", t.fee, {}, `Off-ramp fee (${t.pct}%)`),
+      ];
+      if (diff > 0) lines.push(L("21011", "C", "USDT", diff, { ASSET: "USDT" }, "USDT received over what's due: owed to the client"));
+      if (diff < 0) lines.push(L("11011", "D", "USD", -diff, {}, "USDT short of what's due: receivable from the client"));
+      // USDT at its rate against USD at face: the residual is conversion spread
+      const residual = r2(usdOf(recv) - (diff > 0 ? usdOf(diff) : 0) + (diff < 0 ? -diff : 0) - t.destination - t.fee);
+      if (residual < 0) lines.push(L("50135", "D", "USD", -residual, { ASSET: "USDT" }, "USDT valued below face"));
+      if (residual > 0) lines.push(L("50135", "C", "USD", residual, { ASSET: "USDT" }, "USDT valued above face"));
+      lines.push(...gasLines(p.gas_usd, { ASSET: "USDT" }));
+      return {
+        common,
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: recv, currency: "USDT", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
+    code: "otc.offramp_refund",
+    // A second refund on the trade is O3B, O3C… (refund_seq, set by the server)
+    tradeStep: (p) => `O3${seqLetter(p.refund_seq)}`,
+    step: "O3",
+    product: "OTC",
+    title: "USDT off-ramp: excess USDT refunded to the client",
+    description:
+      "USDT the client sent over what the off-ramp needed (open on 21011 for the trade, from O2 or a top-up) goes back to its wallet from the DFNS hot wallet: Dr 21011 (ASSET USDT) / Cr 10321 (OWN). amount defaults to what's open and can't be more. Gas to 50140.",
+    entities: ["STABYL-PAY"],
+    required: ["amount"],
+    sample: { trade_id: "", amount: 25.35, tx_hash: "", gas_usd: 0 },
+    build(p) {
+      const amt = r2(num(p.amount));
+      if (!(amt > 0)) throw new Error("amount must be more than 0");
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: OFFRAMP_CORRIDOR, ROUTE: "A", RAIL: "DFNS", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("21011", "D", "USDT", amt, { ASSET: "USDT" }, "Excess USDT refunded to the client"),
+              L("10321", "C", "USDT", amt, { HOLDER: "OWN", ASSET: "USDT" }, "USDT back to the client's wallet"),
+              ...gasLines(p.gas_usd, { ASSET: "USDT" }),
+            ],
+          },
+        ],
+        headline: { amount: amt, currency: "USDT", counterparty: p.client_name || p.client_id },
+      };
+    },
+  },
+  {
     code: "otc.stablecoin_conversion",
     tradeStep: (p) => (p.to_asset === "OUSD" ? "A3B" : "A3A"), // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A3a/A3b",
@@ -1209,7 +1429,7 @@ export const RULES = [
     product: "OTC",
     title: "Route A: Bridge pays the beneficiary",
     description:
-      "Bridge pays the payee from Stabyl's USD at Bridge: Dr 21020 / Cr 10330 (OWN). Bridge bills its fee monthly, so it is accrued: Dr 50130 / Cr 20120. The fee is the order form's on the value date for payment_rail (WIRE $10, SWIFT 0.05% + $20 a payment, ACH or FPS $0.50); a payout from OUSD (source_asset, default OUSD) is credited its orchestration fee in full, any other is charged it (0.05% from 13 Oct 2026). From OUSD both show, as the invoice bills them: the Orchestration Volume Fee % (Dr 50130 / Cr 20120) and the Open USD – Discounted Token Orchestration Volume Credit (Dr 20120 / Cr 50130), netting to nothing. bridge_fee_usd overrides it.",
+      "Bridge pays the payee from Stabyl's USD at Bridge: Dr 21020 / Cr 10330 (OWN). Bridge bills its fee monthly, so it is accrued: Dr 50130 / Cr 20120. The fee is the order form's on the value date for payment_rail (WIRE $10, SWIFT 0.05% + $20 a payment, ACH or FPS $0.50); a payout from OUSD (source_asset, default OUSD) is credited its orchestration fee in full, any other is charged it (0.05% from 13 Oct 2026). From OUSD both show, as the invoice bills them: the Orchestration Volume Fee % (Dr 50130 / Cr 20120) and the Open USD – Discounted Token Orchestration Volume Credit (Dr 20120 / Cr 50130), netting to nothing. bridge_fee_usd overrides it. Before posting, the console warns when the payout would leave Stabyl's own USD at Bridge (10330, HOLDER = OWN) below the Bridge float minimum set under OTC charges.",
     entities: ["STABYL-PAY"],
     required: ["usd_amount"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A", corridor: "NGN-USD" },
@@ -1324,7 +1544,7 @@ export const RULES = [
     step: "B1",
     product: "OTC",
     title: "Route B: Settyl pays the fiat LP in naira",
-    description: "Settyl pays the LP's Nigerian account on Stabyl Payments' behalf; Stabyl Payments books the USD the LP now owes (usd_due = amount_ngn ÷ rate, derived) and relieves 13013 at its book rate, the difference to 79010. KongaPay's payout fee is paid by Settyl from 10131 and recharged at cost, as on A1. Route B only. amount_ngn, rate, route, corridor and lp_code (the C3's rail when it is an LP) come from the linked C3: leave them out, or send the same values.",
+    description: "Settyl pays the LP's Nigerian account on Stabyl Payments' behalf; Stabyl Payments books the USD the LP now owes (usd_due = amount_ngn ÷ rate, derived) and relieves 13013 at its book rate, the difference to 79010. KongaPay's payout fee is paid by Settyl from 10131 and recharged at cost, as on A1. Route B only. amount_ngn, rate, route, corridor and lp_code (the C3's rail when it is an LP) come from the linked C3: leave them out, or send the same values. On NGN-EUR / NGN-GBP the LP owes EUR / GBP, on 11511 / 11512.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: ["amount_ngn", "rate", "lp_code"],
     sample: { trade_id: "TRD-20261207-0042", funding_journal_id: "", amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" },
@@ -1355,7 +1575,7 @@ export const RULES = [
     step: "B2-direct",
     product: "OTC",
     title: "Route B: LP confirms USD paid to payee",
-    description: "The LP pays USD straight to the payee; clears the LP receivable against the payout liability. Explicit LP fee to 50120.",
+    description: "The LP pays USD straight to the payee; clears the LP receivable (11510) against the payout liability (21020). Explicit LP fee to 50120. On NGN-EUR / NGN-GBP the LP pays EUR / GBP: 11511 / 11512 against 21022 / 21023, in that currency.",
     entities: ["STABYL-PAY"],
     required: ["usd_amount", "lp_code"],
     sample: { trade_id: "TRD-20261207-0042", usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" },
@@ -1728,7 +1948,7 @@ export const RULES = [
     product: "OTC",
     title: "Client naira refunded (cancelled, unfilled or excess)",
     description:
-      "Returns client naira still open on 21010: a trade cancelled before execution (CANCELLED), the unfilled rest of a partial fill (UNFILLED), or a deposit above what the trade needed (EXCESS). Links to the C2 deposit(s), and 21010 is relieved at their book rate. Settyl Dr 13012 / Cr 10130 (HOLDER = CLIENT); Stabyl Payments Dr 21010 / Cr 13013, both at book rate, the difference to 79010. A fee kept in cancellation_fee_ngn: one the client agreed to on cancelling (CANCELLED), or the lock's customer fee that no fill took (UNFILLED, amount_ngn 0 for a fee-only C2R). It posts Dr 21010 / Cr 40120 (ROUTE needed). An excess refund (EXCESS) keeps no fee. Unless remit_fee = false, the fee also leaves Settyl's client account for 10210 in the same journal, as C4 does for margin, so the client-funds test still passes. KongaPay's payout fee on the refund is paid by Settyl from 10131 and recharged to Stabyl Payments, as on A1.",
+      "Returns client naira still open on 21010: a trade cancelled before execution (CANCELLED), the unfilled rest of a partial fill (UNFILLED), or a deposit above what the trade needed (EXCESS). Links to the C2 deposit(s), and 21010 is relieved at their book rate. Settyl Dr 13012 / Cr 10130 (HOLDER = CLIENT); Stabyl Payments Dr 21010 / Cr 13013, both at book rate, the difference to 79010. A fee kept in cancellation_fee_ngn: one the client agreed to on cancelling (CANCELLED; left out, the console's cancellation fee under OTC charges, capped at what is open; 0 waives it), or the lock's customer fee that no fill took (UNFILLED, amount_ngn 0 for a fee-only C2R). It posts Dr 21010 / Cr 40120 (ROUTE needed). An excess refund (EXCESS) keeps no fee. Unless remit_fee = false, the fee also leaves Settyl's client account for 10210 in the same journal, as C4 does for margin, so the client-funds test still passes. KongaPay's payout fee on the refund is paid by Settyl from 10131 and recharged to Stabyl Payments, as on A1.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: ["amount_ngn"],
     sample: { trade_id: "TRD-20261207-0042", funding_journal_ids: [], client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", reason: "CANCELLED", amount_ngn: 9980000, cancellation_fee_ngn: 25000, route: "B-DIRECT", corridor: "NGN-USD" },
@@ -1793,7 +2013,7 @@ export const RULES = [
     product: "OTC",
     title: "Payout failed or returned",
     description:
-      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against where the money came back to: route A Dr 10330 Bridge (variant BANK: 10450 Augustus; variant LP: 11510, the LP owes it again); B-direct Dr 11510 (the LP owes it again); B-via Dr 10350 IFX; B-Inc through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012; Stabyl Payments Dr 13015). Rail fees already paid stay in cost; Bridge's wire-return fee ($50, or return_fee_usd) is accrued Dr 50130 / Cr 20120. Then R2 pays it out again, to the beneficiary with corrected details or back to the client. route, variant and lp_code come from the trade's C3 when left out.",
+      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against where the money came back to: route A Dr 10330 Bridge (variant BANK: 10450 Augustus; variant LP: 11510, the LP owes it again); B-direct Dr 11510 (the LP owes it again); B-via Dr 10350 IFX; B-Inc through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012; Stabyl Payments Dr 13015). Rail fees already paid stay in cost; Bridge's wire-return fee ($50, or return_fee_usd) is accrued Dr 50130 / Cr 20120. Then R2 pays it out again, to the beneficiary with corrected details or back to the client. route, variant and lp_code come from the trade's C3 when left out. On NGN-EUR / NGN-GBP (B-direct only) the payout account is 21022 / 21023 and the LP's 11511 / 11512, in that currency.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", beneficiary: "Shenzhen Parts Co.", reason: "Beneficiary account closed" },
@@ -1814,7 +2034,7 @@ export const RULES = [
     product: "OTC",
     title: "Returned payout paid out again (beneficiary or client refund)",
     description:
-      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330 (variant BANK 10450, fee 50110; variant LP 11510, fee 50120 against 21510); B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee posts as on the first payout: Bridge accrues its payment_rail fee from the order form (Dr 50130 / Cr 20120; fee_usd overrides it), LP 50120 against 21510, IFX 50110 (fee_usd); Mercury's fee is recharged by Stabyl, Inc. at cost (Stabyl, Inc. Dr 13011 / Cr 10510; Stabyl Payments Dr 50110 RAIL = MERCURY / Cr 13016; fee_usd, else mercury_fee_usd, else the console's). To re-convert to naira instead, book a new USD→NGN trade.",
+      "Pays out USD that came back in R1: to the beneficiary with corrected details (payee BENEFICIARY), or refunded to the client in USD (payee CLIENT). Dr 21020 / Cr the account it is paid from: route A 10330 (variant BANK 10450, fee 50110; variant LP 11510, fee 50120 against 21510); B-direct 11510 (the LP pays it); B-via 10350; B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510; Stabyl Payments Cr 13015). A rail fee posts as on the first payout: Bridge accrues its payment_rail fee from the order form (Dr 50130 / Cr 20120; fee_usd overrides it), LP 50120 against 21510, IFX 50110 (fee_usd); Mercury's fee is recharged by Stabyl, Inc. at cost (Stabyl, Inc. Dr 13011 / Cr 10510; Stabyl Payments Dr 50110 RAIL = MERCURY / Cr 13016; fee_usd, else mercury_fee_usd, else the console's). To re-convert to naira instead, book a new USD→NGN trade. On NGN-EUR / NGN-GBP (B-direct only) it pays from 21022 / 21023 through the LP's 11511 / 11512, in that currency.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", payee: "BENEFICIARY", beneficiary: "Shenzhen Parts Co.", fee_usd: 3.45 },
@@ -2238,6 +2458,41 @@ export const RULES = [
     },
   },
   {
+    code: "pro.multigate_deposit",
+    step: "D5",
+    product: "PRO",
+    title: "Client GHS / XOF deposit (Multigate, in development)",
+    description: "Collection into Stabyl Payments' Multigate virtual account, credited to the client gross: Dr 10440 / Cr 21110. Multigate's pay-in fee (the console's Multigate pay-in %, default GHS 0.3% and XOF 0.25% of the gross, unless payin_fee is sent) is Stabyl's cost: Dr 50170 / Cr 10440, out of Stabyl's own money in the account (HOLDER = OWN). An optional client deposit_fee: Dr 21110 / Cr 40220; it stays in client money until the fee sweep (T3).",
+    entities: ["STABYL-PAY"],
+    required: ["asset", "amount"],
+    sample: { client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 150000, deposit_fee: 450 },
+    build(p, ctx) {
+      const asset = multigateAsset(p.asset);
+      const gross = num(p.amount);
+      const payin = num(p.payin_fee, r2((gross * num(multigateFee(asset, ctx).payinPct)) / 100));
+      const depFee = num(p.deposit_fee);
+      return {
+        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+        documents: [
+          {
+            company: "STABYL-PAY",
+            lines: [
+              L("10440", "D", asset, gross, { HOLDER: "CLIENT", ASSET: asset }, `Client ${asset} deposit (gross)`),
+              L("21110", "C", asset, gross, { ASSET: asset }, `Client balance – ${asset}`),
+              L("50170", "D", asset, payin, { RAIL: "MULTIGATE" }, "Multigate pay-in fee"),
+              L("10440", "C", asset, payin, { HOLDER: "OWN", ASSET: asset }, "Pay-in fee deducted by Multigate"),
+              L("21110", "D", asset, depFee, { ASSET: asset }, "Deposit fee charged to client"),
+              L("40220", "C", asset, depFee, {}, "Client deposit fee"),
+            ],
+          },
+        ],
+        warnings: ["Multigate collections are in development (Pro guide D5): confirm the fee schedule before go-live"],
+        headline: { amount: gross, currency: asset, counterparty: p.client_name || p.client_id },
+        memo: { title: "Deposit", rows: [["Multigate pay-in fee", payin, asset], ["Client deposit fee", depFee, asset]] },
+      };
+    },
+  },
+  {
     code: "pro.bridge_va_onramp",
     step: "D6",
     product: "PRO",
@@ -2282,37 +2537,62 @@ export const RULES = [
     },
   },
   {
-    code: "pro.multigate_deposit",
-    step: "D5",
+    code: "pro.order_match",
+    step: "T1",
     product: "PRO",
-    title: "Client GHS / XOF deposit (Multigate, in development)",
-    description: "Collection into Stabyl Payments' Multigate virtual account, credited to the client gross: Dr 10440 / Cr 21110. Multigate's pay-in fee (the console's Multigate pay-in %, default GHS 0.3% and XOF 0.25% of the gross, unless payin_fee is sent) is Stabyl's cost: Dr 50170 / Cr 10440, out of Stabyl's own money in the account (HOLDER = OWN). An optional client deposit_fee: Dr 21110 / Cr 40220; it stays in client money until the fee sweep (T3).",
+    title: "Order matched on the order book (client to client, Atrium, the OTC desk)",
+    description:
+      "Orders match and settle at once; the buyer gets base_amount of base_asset and pays quote_amount of quote_asset. Each match moves the two clients' balances on 21110 (CUSTOMER on each line). Each external side pays its trading fee on the asset it receives: Dr 21110 / Cr 40210 (COUNTERPARTY EXTERNAL, or LP), at the client's own rate (Clients) or the console's default (5 bps); the server fills buyer_fee / seller_fee unless sent. The OTC desk and Atrium (the market maker) pay none. buyer_id or seller_id DESK is the OTC desk (a maker and taker on the exchange): its own side is its OTC step's (A2, C3R, U1; otc_trade_id links it), so only the client opposite it posts, against client money. credit_side (buyer or seller) is a credit-backed order: the credit client needs the privilege (Clients) and headroom in its USD limit; what it owes is Dr 11710 instead of its balance, the asset it gets is reserved (no withdrawal) until it pays (T6) or, after the credit terms (48 hours), Stabyl closes it out at spot (T7).",
     entities: ["STABYL-PAY"],
-    required: ["asset", "amount"],
-    sample: { client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 150000, deposit_fee: 450 },
-    build(p, ctx) {
-      const asset = multigateAsset(p.asset);
-      const gross = num(p.amount);
-      const payin = num(p.payin_fee, r2((gross * num(multigateFee(asset, ctx).payinPct)) / 100));
-      const depFee = num(p.deposit_fee);
+    required: ["buyer_id", "seller_id", "base_asset", "base_amount", "quote_asset", "quote_amount"],
+    sample: { trade_ref: "PRO-TB-551201", buyer_id: "CL-2201", buyer_name: "Okafor Ventures", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_amount: 7250000, counterparty: "EXTERNAL", credit_side: "" },
+    build(p) {
+      const t = orderMatchTerms(p);
+      const lines = [];
+      const bal = (side, who, asset, amt, label) => L("21110", side, asset, amt, { ASSET: asset, CUSTOMER: who }, label);
+      // One asset from `from` to `to`
+      const leg = (asset, amt, from, to) => {
+        const cm = () => clientMoneyAccount(asset);
+        if (from === PRO_DESK) lines.push(L(cm(), "D", asset, amt, moneyDims(cm(), asset, "CLIENT"), "From the OTC desk into client money"), bal("C", to, asset, amt, "Bought from the OTC desk"));
+        else if (to === PRO_DESK) lines.push(bal("D", from, asset, amt, "Sold to the OTC desk"), L(cm(), "C", asset, amt, moneyDims(cm(), asset, "CLIENT"), "To the OTC desk out of client money"));
+        else if (t.credit && from === t.credit.client && asset === t.credit.owed.asset)
+          lines.push(L("11710", "D", asset, amt, { ASSET: asset, CUSTOMER: from }, `Credit-backed ${p.trade_ref || ""}: owed by ${from}`.replace("  ", " ")), bal("C", to, asset, amt, "Credited before the credit client funds"));
+        else lines.push(bal("D", from, asset, amt, `${asset} out (matched)`), bal("C", to, asset, amt, `${asset} in (matched)`));
+      };
+      leg(t.base, t.baseAmt, t.seller, t.buyer);
+      leg(t.quote, t.quoteAmt, t.buyer, t.seller);
+      // Trading fees: each external side pays its rate on the asset it receives (the server fills
+      // buyer_fee / seller_fee from the client's rate; the OTC desk and Atrium pay none)
+      for (const side of ["buyer", "seller"]) {
+        const fee = r2(num(p[`${side}_fee`]));
+        if (!(fee > 0)) continue;
+        const who = side === "buyer" ? t.buyer : t.seller;
+        if (who === PRO_DESK) throw new Error("The OTC desk pays no trading fee: its fees are internal");
+        const asset = side === "buyer" ? t.base : t.quote;
+        const bps = num(p[`${side}_fee_bps`]);
+        lines.push(
+          bal("D", who, asset, fee, `Trading fee${bps ? ` ${bps} bps` : ""}`),
+          L("40210", "C", asset, fee, { COUNTERPARTY: p[`${side}_fee_counterparty`] || "EXTERNAL", CUSTOMER: who }, `Trading fee, ${p[`${side}_name`] || who}`),
+        );
+      }
+      const c = t.credit;
       return {
-        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
-        documents: [
-          {
-            company: "STABYL-PAY",
-            lines: [
-              L("10440", "D", asset, gross, { HOLDER: "CLIENT", ASSET: asset }, `Client ${asset} deposit (gross)`),
-              L("21110", "C", asset, gross, { ASSET: asset }, `Client balance – ${asset}`),
-              L("50170", "D", asset, payin, { RAIL: "MULTIGATE" }, "Multigate pay-in fee"),
-              L("10440", "C", asset, payin, { HOLDER: "OWN", ASSET: asset }, "Pay-in fee deducted by Multigate"),
-              L("21110", "D", asset, depFee, { ASSET: asset }, "Deposit fee charged to client"),
-              L("40220", "C", asset, depFee, {}, "Client deposit fee"),
-            ],
-          },
-        ],
-        warnings: ["Multigate collections are in development (Pro guide D5): confirm the fee schedule before go-live"],
-        headline: { amount: gross, currency: asset, counterparty: p.client_name || p.client_id },
-        memo: { title: "Deposit", rows: [["Multigate pay-in fee", payin, asset], ["Client deposit fee", depFee, asset]] },
+        common: { PRODUCT: "PRO", ...(p.counterparty || t.desk ? { COUNTERPARTY: p.counterparty || "DESK" } : {}) },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: t.baseAmt, currency: t.base, counterparty: `${p.seller_name || t.seller} → ${p.buyer_name || t.buyer}` },
+        ...(c
+          ? {
+              memo: {
+                title: "Credit-backed order",
+                rows: [
+                  [`Owed by ${c.client} (11710)`, c.owed.amount, c.owed.asset],
+                  [`Reserved for ${c.client} until it pays`, c.reserved.amount, c.reserved.asset],
+                  ["Price", t.price, `${t.quote} per ${t.base}`],
+                  ...(p.due_at ? [["Due by (then closed out at spot, T7)", p.due_at, ""]] : []),
+                ],
+              },
+            }
+          : {}),
       };
     },
   },
@@ -2321,7 +2601,7 @@ export const RULES = [
     step: "T2",
     product: "PRO",
     title: "Trading fees (daily summary)",
-    description: "Daily summary from the TigerBeetle revenue account, by asset. Client trades themselves post nothing (T1). Desk-side fees are internal and are not sent.",
+    description: "Trading fees not charged on a match: each match (T1) now books its own fees, at each external client's rate. Send here only what the TigerBeetle revenue account took outside a T1, by asset; the console warns when the day's T1 matches already booked fees in the asset. Desk-side fees are internal and Atrium pays none: neither is sent.",
     entities: ["STABYL-PAY"],
     required: ["asset", "fee_amount", "counterparty"],
     sample: { trade_date: "2026-12-08", asset: "NGN", fee_amount: 9800, counterparty: "EXTERNAL", trades: 214 },
@@ -2346,11 +2626,12 @@ export const RULES = [
     step: "T3",
     product: "PRO",
     title: "Fee sweep out of client money",
-    description: "Stabyl's fees are moved out of client money (daily, P6): NGN to 10210, USD to 10220, stablecoins to the DFNS revenue wallet 10411. GHS and XOF have no own account yet, so the fees move from CLIENT to OWN inside 10440. client_account picks another client-money account for the asset (10450 for USD at Augustus).",
+    description: "Stabyl's fees are moved out of client money (daily, P6): NGN to 10210, USD to 10220, stablecoins to the DFNS revenue wallet 10411. GHS and XOF have no own account yet, so the fees move from CLIENT to OWN inside 10440. client_account picks another client-money account for the asset (10450 for USD at Augustus). amount is optional: left out, the platform sweeps what's left (the client-funds surplus less the sweeps already staged); sent, it can't be more than that.",
     entities: ["STABYL-PAY"],
-    required: ["asset", "amount"],
+    required: ["asset"],
     sample: { asset: "NGN", amount: 9800 },
     build(p) {
+      if (p.amount === undefined || p.amount === null || p.amount === "") throw new Error("amount is required (the platform fills it with what's left to sweep when it's left out)");
       const client = clientMoneyAccount(p.asset, p.client_account);
       const own = { NGN: "10210", USD: "10220", GHS: "10440", XOF: "10440" }[p.asset] || "10411";
       return {
@@ -2373,7 +2654,7 @@ export const RULES = [
     step: "T5",
     product: "PRO",
     title: "Credit-backed order executes before funding",
-    description: "A credit client (e.g. the Atrium market maker) trades before funding. The counterparty is credited an asset that has not come in yet: Dr 11710 Credit Trade Receivable / Cr 21110, in that asset. Client money is short by this amount until the credit client pays (T6); the client-funds control shows it against the open credit trades.",
+    description: "A credit client (e.g. the Atrium market maker) trades before funding. The counterparty is credited an asset that has not come in yet: Dr 11710 Credit Trade Receivable / Cr 21110, in that asset. Client money is short by this amount until the credit client pays (T6); the client-funds control shows it against the open credit trades. The order book now sends this as a credit-backed T1 (which also books what the credit client got, reserved until it pays); T5 stays for a credit leg keyed by hand. Either way the client needs the credit privilege.",
     entities: ["STABYL-PAY"],
     required: ["asset", "amount"],
     sample: { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", asset: "NGN", amount: 15000000 },
@@ -2386,7 +2667,8 @@ export const RULES = [
             company: "STABYL-PAY",
             lines: [
               L("11710", "D", p.asset, amt, { ASSET: p.asset }, `Credit trade ${p.trade_ref || ""} – unfunded`.trim()),
-              L("21110", "C", p.asset, amt, { ASSET: p.asset }, "Counterparty credited before funding"),
+              // The counterparty's balance: its CUSTOMER when sent (counterparty_client_id), else the line has the credit client's
+              L("21110", "C", p.asset, amt, { ASSET: p.asset, ...(p.counterparty_client_id ? { CUSTOMER: p.counterparty_client_id } : {}) }, "Counterparty credited before funding"),
             ],
           },
         ],
@@ -2427,12 +2709,15 @@ export const RULES = [
     code: "pro.credit_trade_closeout",
     step: "T7",
     product: "PRO",
-    title: "Unpaid credit trade closed out",
-    description: "The credit client didn't pay, so its position is unwound at market. What that recovers comes off its balance: Dr 21110 (recovered) / Cr 11710 at carrying value (amount, default all that is open in the asset). written_off is the part that cannot be recovered from the client: Dr 60110. The rest of the difference (quantity and value) goes to 79040. Whatever is not recovered is still owed to the counterparty in 21110 with no client money behind it, so Stabyl funds it from its own money: NGN 10210 → 10410, USD 10220 → 10330, otherwise OWN → CLIENT in the asset's client-money account. Send fund_shortfall: false if it was funded separately.",
+    title: "Unpaid credit trade closed out (Stabyl steps in at spot)",
+    description: "A credit-backed T1 past its credit terms (48 hours): Stabyl steps in at spot. The trade's reserved asset (what the client got) comes off its balance and becomes Stabyl's (client money → own); Stabyl funds what's owed into client money (own → client money), so the counterparty's balance is backed; 11710 clears at its carrying value. The rate move since execution is realised on 11710 (79010) and the close-out gain or loss of the reserved asset against what was owed goes to 79040. The default fee (default_fee_pct of what's unpaid, from Rates & BC) is charged to the client's balance (Dr 21110 / Cr 40270). spot_rate (quote per base) values the sale in the memo. The server fills the rest from the trade. A legacy T5: its position is unwound at market. What that recovers comes off its balance: Dr 21110 (recovered) / Cr 11710 at carrying value (amount, default all that is open in the asset). written_off is the part that cannot be recovered from the client: Dr 60110. The rest of the difference (quantity and value) goes to 79040. Whatever is not recovered is still owed to the counterparty in 21110 with no client money behind it, so Stabyl funds it from its own money: NGN 10210 → 10410, USD 10220 → 10330, otherwise OWN → CLIENT in the asset's client-money account. Send fund_shortfall: false if it was funded separately.",
     entities: ["STABYL-PAY"],
-    required: ["asset", "recovered"],
+    required: ["asset"],
     sample: { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 0 },
     build(p, ctx) {
+      // A credit-backed T1 past its terms: Stabyl takes the reserved asset at spot (the server fills reserved_asset)
+      if (p.reserved_asset) return closeoutAtSpot(p, ctx);
+      if (p.recovered === undefined || p.recovered === null || p.recovered === "") throw new Error("recovered is required (what the unwind recovered, in the asset)");
       const asset = p.asset;
       const open = openReceivable(ctx, "11710", asset);
       const amt = r2(num(p.amount, open));
@@ -3361,9 +3646,10 @@ for (const r of RULES) {
 // The values each rule's choice fields take: New entry offers only these, and the engine refuses
 // any other. A field left out takes any value the rule itself accepts; null marks a free-text field
 // (no list) whose name is a list elsewhere.
-const CORRIDORS = ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"];
+const CORRIDORS = ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR", "USDT-USD"];
 const FORWARD = ["NGN-USD", "NGN-GBP", "NGN-EUR"]; // naira in, paid out abroad: C3, its fills, C4
 const REVERSED = ["USD-NGN"]; // USD in at Bridge, naira out: U1–U4
+const OFFRAMP = ["USDT-USD"]; // USDT in, USD out at Bridge: O1, O2, then A3a–A4–A5
 const ROUTES = ["A", "B-DIRECT", "B-VIA", "B-INC"];
 const B_ROUTES = ["B-DIRECT", "B-VIA", "B-INC"];
 const COINS = ["USDT", "USDC", "OUSD"]; // DFNS hot / treasury wallets
@@ -3382,9 +3668,12 @@ const RULE_OPTIONS = {
   "otc.desk_arbitrage_sale": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
   "otc.conversion_rerouted": { corridor: FORWARD, route: B_ROUTES },
   "otc.desk_maker_fee": { asset: ["NGN", ...DESK_COINS], counterparty: ["EXTERNAL", "LP"] },
-  "otc.stablecoin_conversion": { corridor: FORWARD, route: ["A"], from_asset: COINS, to_asset: COINS, rail: CONVERTERS },
-  "otc.bridge_offramp": { corridor: FORWARD, route: ["A"] },
-  "otc.bridge_payout": { corridor: FORWARD, route: ["A"], payment_rail: BRIDGE_RAILS, source_asset: COINS },
+  "otc.stablecoin_conversion": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], from_asset: COINS, to_asset: COINS, rail: CONVERTERS },
+  "otc.bridge_offramp": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"] },
+  "otc.bridge_payout": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], payment_rail: BRIDGE_RAILS, source_asset: COINS },
+  "otc.offramp_agreed": { corridor: OFFRAMP, route: ["A"] },
+  "otc.offramp_received": { corridor: OFFRAMP, route: ["A"] },
+  "otc.offramp_refund": { corridor: OFFRAMP, route: ["A"] },
   "otc.bank_offramp": { corridor: FORWARD, route: ["A"], variant: ["BANK"] },
   "otc.bank_payout": { corridor: FORWARD, route: ["A"], variant: ["BANK"] },
   "otc.lp_stablecoin_sent": { corridor: FORWARD, route: ["A"], variant: ["LP"] },
@@ -3398,8 +3687,8 @@ const RULE_OPTIONS = {
   "otc.prefunded_client_paid": { corridor: FORWARD, received_into: RECEIVED_INTO },
   "otc.facility_interest": { corridor: FORWARD },
   "otc.client_refund": { corridor: CORRIDORS, route: ROUTES, reason: Object.keys(REFUND_REASONS) },
-  "otc.payout_returned": { corridor: FORWARD, route: ROUTES, reason: null },
-  "otc.payout_resent": { corridor: FORWARD, route: ROUTES, payee: ["BENEFICIARY", "CLIENT"] },
+  "otc.payout_returned": { corridor: [...FORWARD, ...OFFRAMP], route: ROUTES, reason: null },
+  "otc.payout_resent": { corridor: [...FORWARD, ...OFFRAMP], route: ROUTES, payee: ["BENEFICIARY", "CLIENT"] },
   "otc.reverse_conversion": { corridor: REVERSED, route: ["A"], asset: DESK_COINS },
   "otc.reverse_naira_to_settyl": { corridor: REVERSED, route: ["A"] },
   "otc.reverse_naira_payout": { corridor: REVERSED, route: ["A"] },
@@ -3410,9 +3699,10 @@ const RULE_OPTIONS = {
   "pro.stablecoin_deposit": { asset: COINS },
   "pro.bridge_va_onramp": { asset: COINS, payment_rail: BRIDGE_RAILS },
   "pro.multigate_deposit": { asset: MULTIGATE },
-  "pro.trading_fee": { asset: PRO_ASSETS, counterparty: ["EXTERNAL", "ATRIUM", "LP"] },
+  "pro.trading_fee": { asset: PRO_ASSETS, counterparty: ["EXTERNAL", "LP"] }, // Atrium and the desk pay no trading fee
   "pro.fee_sweep": { asset: PRO_ASSETS },
   "pro.credit_trade": { asset: PRO_ASSETS, counterparty: ["ATRIUM", "EXTERNAL"] },
+  "pro.order_match": { base_asset: PRO_ASSETS, quote_asset: PRO_ASSETS, counterparty: ["EXTERNAL", "ATRIUM", "DESK", "LP"], credit_side: ["BUYER", "SELLER"] },
   "pro.credit_trade_funded": { asset: PRO_ASSETS },
   "pro.credit_trade_closeout": { asset: PRO_ASSETS },
   "pro.ngn_withdrawal": { presentation: ["GROSS", "NET"] },

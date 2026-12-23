@@ -135,10 +135,10 @@ export default function Overview() {
                     name={`Credit trade · ${c.customer} · ${c.asset}`}
                     sub={`11710 open since ${c.oldest} · ${c.age_days} day${c.age_days === 1 ? "" : "s"}`}
                     pass={!c.overdue}
-                    okLabel={`Within ${c.terms_days}d`}
+                    okLabel={`Within ${c.terms_hours ?? c.terms_days * 24}h`}
                     badge="Overdue"
                     detail={`open ${formatMoney(c.open, c.asset)}`}
-                    explain={c.overdue ? `Unfunded past ${c.terms_days} day${c.terms_days === 1 ? "" : "s"} (terms pending credit policy P4): chase the client, or close out (T7)` : null}
+                    explain={c.overdue ? `Unfunded past the ${c.terms_hours ?? c.terms_days * 24}-hour credit terms: the client pays (T6), or Stabyl closes it out at spot (T7)` : null}
                   />
                 ))}
               </>

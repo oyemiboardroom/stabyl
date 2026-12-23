@@ -23,7 +23,7 @@ const ENDPOINTS = [
   ["GET", "/api/v1/meta", "Companies, chart of accounts, dimensions, rates, BC settings."],
   ["GET", "/api/v1/balances?company=", "Account balances in LCY (posted + pending)."],
   ["GET", "/api/v1/ledger/{company}/{account}", "Account history with running balance."],
-  ["GET", "/api/v1/trial-balance?company=", "Trial balance per company, or GROUP for the consolidated view."],
+  ["GET", "/api/v1/trial-balance?company=&as_of=", "Trial balance per company, or GROUP for the consolidated view. as_of (YYYY-MM-DD) counts only journals with a value date on or before it; leave it out for every posted journal."],
   ["GET", "/api/v1/management-accounts?company=&from=&to=", "Income statement, balance sheet and cash flow per company (its LCY), or GROUP (USD, intercompany eliminated). Dates YYYY-MM-DD; default year to date."],
   ["GET", "/api/v1/controls/client-funds", "Daily client-funds tests: OTC naira, and Stabyl Pro by asset (client-money accounts vs 21110, with open credit trades and any overdrawn own balance shown). credit: open credit trades (11710) by customer and asset, oldest first, overdue after the credit terms."],
   ["GET", "/api/v1/controls/intercompany", "Each company pair agrees on what it owes the other, per currency; journals posted in one company only, with their age."],

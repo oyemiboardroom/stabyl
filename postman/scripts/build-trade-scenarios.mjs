@@ -16,7 +16,7 @@ const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "Staby
 // (in the line's currency), has(account) says whether any line posts to it, memo(text) finds a
 // memo row.
 let scenario = "";
-const step = (name, event_type, date, payload, { save = {}, checks = [], ext = null, allowRecorded = false } = {}) => ({ kind: "event", name, event_type, date, payload, save, checks, ext, allowRecorded });
+const step = (name, event_type, date, payload, { save = {}, checks = [], ext = null, allowRecorded = false, expect = null } = {}) => ({ kind: "event", name, event_type, date, payload, save, checks, ext, allowRecorded, expect });
 const call = (name, method, url, { body = null, save = {}, checks = [], script = "", pre = "" } = {}) => ({ kind: "call", name, method, url, body, save, checks, script, pre });
 
 const OTC = { client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435 };
@@ -55,7 +55,9 @@ const otc = [
         script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
 const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collectionVariables.get("t02"));
 pm.test("complete", () => { pm.expect(row, "tracker row").to.be.ok; pm.expect(row.state).to.eql("complete"); });
-pm.test("nothing unfilled", () => pm.expect(row.unfilled).to.be.below(0.005));`,
+pm.test("nothing unfilled", () => pm.expect(row.unfilled).to.be.below(0.005));
+pm.test("Gross P&L counts the lock's fee (40120 NGN 3,500)", () => pm.expect(row.income_ngn).to.eql(3500));
+pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row.gross_pnl).to.be.closeTo(row.expected_spread - row.execution_variance + row.income_ngn + (row.fx_forward_ngn || 0) + (row.arbitrage_gain_ngn || 0) - row.charges_ngn, 0.011));`,
       }),
     ],
   },
@@ -89,6 +91,25 @@ pm.test("nothing unfilled", () => pm.expect(row.unfilled).to.be.below(0.005));`,
       step("A3c Bridge off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t04}}", ousd_sent: 6895.86, usd_received: 6895.86, gas_usd: 0.9, route: "A" }),
       step("A4–A5 Bridge wire payout from OUSD", "otc.bridge_payout", "d0", { trade_id: "{{t04}}", usd_amount: USD_TEN_M, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "Guangzhou Agri Machinery", route: "A" }, { checks: [["Cr 10330 principal", "cr('10330')", USD_TEN_M], ["Bridge fee accrued to 50130", "has('50130')", true]] }),
       step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t04}}" }),
+    ],
+  },
+  {
+    id: "04b",
+    name: "04b USDT off-ramp via Bridge",
+    description: "The Blotter's OFFRAMP: the client sends USDT and its beneficiary is paid USD through Bridge. O1 agrees USD 49,855 to the beneficiary with a 0.24% fee on top (USD 119.65), so USDT 49,974.65 is due. O2 takes the USDT into the DFNS hot wallet (Stabyl's own at once): Dr 10321 / Cr 21020 USD owed / Cr 40120 fee. Then the Bridge leg of route A: A3a USDT → USDC (Codex), A3b USDC → OUSD (OpenFX), A3c Bridge off-ramp, A4–A5 the wire. No A1, A2 or C4: there is no naira. A second off-ramp arrives short: the beneficiary is still owed the full USD and the gap is receivable from the client (11011). The client tops it up (O2B, as a C2 top-up): the shortfall clears and the USDT over it is owed back (21011), refunded by O3.",
+    steps: [
+      step("O1 Off-ramp agreed (USD 49,855, fee 0.24%)", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 49855, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04b: "payload.trade_id" } }),
+      step("O2 USDT received", "otc.offramp_received", "d0", { trade_id: "{{t04b}}", amount_received: 49974.65, gas_usd: 0.3 }, { checks: [["Dr 10321 USDT 49,974.65", "dr('10321')", 49974.65], ["Cr 21020 USD 49,855 owed", "cr('21020')", 49855], ["Cr 40120 fee 119.65", "cr('40120')", 119.65], ["nothing short or over", "has('11011') || has('21011')", false]] }),
+      step("A3a USDT → USDC (Codex)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04b}}", from_asset: "USDT", to_asset: "USDC", amount_sent: 49855, amount_received: 49850, gas_usd: 1.2, rail: "CODEX" }, { checks: [["corridor from O2", "r.payload.corridor", "USDT-USD"]] }),
+      step("A3b USDC → OUSD (OpenFX)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04b}}", from_asset: "USDC", to_asset: "OUSD", amount_sent: 49850, amount_received: 49850, gas_usd: 0.85, rail: "OPENFX" }),
+      step("A3c Bridge off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t04b}}", ousd_sent: 49850, usd_received: 49850, gas_usd: 0.9 }),
+      step("A4–A5 Bridge wire payout from OUSD", "otc.bridge_payout", "d0", { trade_id: "{{t04b}}", usd_amount: 49855, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "LOTUSMONT LIMITED" }, { checks: [["Dr 21020 the USD owed", "dr('21020')", 49855], ["Bridge fee accrued to 50130", "has('50130')", true]] }),
+      step("O1 Off-ramp agreed (USD 10,000, fee 0.24%)", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 10000, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04c: "payload.trade_id" } }),
+      step("O2 USDT received short (9,990 of 10,024)", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 9990 }, { checks: [["Cr 21020 still the full USD 10,000", "cr('21020')", 10000], ["Dr 11011 USD 34 receivable", "dr('11011')", 34], ["warned", "(r.warnings || []).some((w) => /receivable from the client/.test(w))", true]] }),
+      step("O2B Top-up: USDT 40 (34 short)", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 40 }, { checks: [["document O2B", "/O2B$/.test(r.document_no)", true], ["Cr 11011 the 34 short", "cr('11011')", 34], ["Cr 21011 the 6 over", "cr('21011')", 6], ["no payout or fee again", "has('21020') || has('40120')", false]] }),
+      step("O2 Top-up again: refused (nothing short)", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 5 }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /nothing to top up/.test(e))", true]] }),
+      step("O3 Refund over the excess: refused", "otc.offramp_refund", "d0", { trade_id: "{{t04c}}", amount: 10 }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /owed back to the client/.test(e))", true]] }),
+      step("O3 Refund the excess (amount left out: USDT 6)", "otc.offramp_refund", "d0", { trade_id: "{{t04c}}", gas_usd: 0.1 }, { checks: [["Dr 21011 USDT 6", "dr('21011')", 6], ["Cr 10321 USDT 6", "cr('10321')", 6]] }),
     ],
   },
   {
@@ -270,10 +291,23 @@ pm.test("no shortfall warning", () => pm.expect((r.reroute && r.reroute.warnings
   {
     id: "13",
     name: "13 Cancelled, and an excess deposit",
-    description: "a) The client cancels before execution: refunded less a cancellation fee (C2R CANCELLED). b) The client pays NGN 47,500 more than the trade: the excess is refunded after it settles (C2R EXCESS).",
+    description: "a) The client cancels before execution: refunded less the cancellation fee set under OTC charges (C2R CANCELLED, sent without cancellation_fee_ngn). b) The client pays NGN 47,500 more than the trade: the excess is refunded after it settles (C2R EXCESS).",
     steps: [
       step("a C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1131", client_name: "Kaduna Agro Processing", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t13a: "payload.trade_id" } }),
-      step("a C2R Cancelled, refunded less the fee", "otc.client_refund", "d0", { trade_id: "{{t13a}}", reason: "CANCELLED", amount_ngn: 9980000, cancellation_fee_ngn: 25000, route: "B-DIRECT", corridor: "NGN-USD" }, { checks: [["Dr 21010 the whole deposit", "dr('21010')", 10005000]] }),
+      step("a C2R Cancelled, refunded less the console's cancellation fee", "otc.client_refund", "d0", { trade_id: "{{t13a}}", reason: "CANCELLED", amount_ngn: 10005000, route: "B-DIRECT", corridor: "NGN-USD" }, {
+        checks: [
+          ["Dr 21010 the whole deposit", "dr('21010')", 10005000],
+          ["Cr 40120 the cancellation fee set under OTC charges", "r.payload.cancellation_fee_ngn > 0 && cr('40120') === r.payload.cancellation_fee_ngn", true],
+          ["refund = deposit less the fee", "r.payload.amount_ngn + r.payload.cancellation_fee_ngn", 10005000],
+        ],
+      }),
+      call("a Tracker: the cancellation fee is in the trade's Gross P&L", "GET", "/trade-tracker?state=all&q={{t13a}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collectionVariables.get("t13a"));
+pm.test("refunded", () => { pm.expect(row, "tracker row").to.be.ok; pm.expect(row.state).to.eql("refunded"); });
+pm.test("income = the fee kept on the C2R (40120)", () => pm.expect(row.income_ngn).to.be.above(0) && pm.expect(row.trade_income.map((i) => i.account_no)).to.include("40120"));
+pm.test("Gross P&L = fee − charges (no fill)", () => pm.expect(row.gross_pnl).to.be.closeTo(row.income_ngn - row.charges_ngn, 0.011));`,
+      }),
       step("b C1 Rate locked (USD 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1145", client_name: "Lekki Freight Services", corridor: "NGN-USD", destination_amount: 5000, fee_ngn: 2500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t13b: "payload.trade_id" } }),
       step("b C2 Client deposit (NGN 47,500 over)", "otc.client_deposit", "d0", { trade_id: "{{t13b}}", amount_ngn: 7300000 }),
       step("b C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t13b}}", principal_ngn: 7250000, fee_ngn: 2500, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01" }),
@@ -384,8 +418,17 @@ const pro = [
       step("D1 NGN deposit", "pro.ngn_deposit", "d0", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 25000000 }, { checks: [["Cr 21110 NGN 25,000,000", "cr('21110')", 25000000]] }),
       step("W1 NGN withdrawal, GROSS", "pro.ngn_withdrawal", "d0", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 1000000, stabyl_fee_ngn: 100, presentation: "GROSS" }),
       step("W1 NGN withdrawal, NET", "pro.ngn_withdrawal", "d0", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 500000, stabyl_fee_ngn: 100, presentation: "NET" }),
+      // More than the client's NGN balance (NGN + cNGN on the Pro portal): refused, nothing posts
+      step("W1 NGN withdrawal over the client's balance (refused)", "pro.ngn_withdrawal", "d0", { client_id: "CL-2201", client_name: "Okafor Ventures", amount_ngn: 10000000000, stabyl_fee_ngn: 100, presentation: "GROSS" }, {
+        expect: "failed",
+        checks: [
+          ["refused for the client's NGN balance", "(r.errors || []).some((e) => /^CL-2201 has NGN [\\d,.]+.* on 21110 .*NGN [\\d,.]+ short$/.test(e))", true],
+          ["refused at validation, never sent to BC", "r.failure_stage", "validation"],
+        ],
+      }),
       step("T2 NGN trading fees (EXTERNAL)", "pro.trading_fee", "d0", { trade_date: "{{d0}}", asset: "NGN", fee_amount: 9800, counterparty: "EXTERNAL", trades: 214 }, { checks: [["Cr 40210 NGN 9,800", "cr('40210')", 9800]] }),
-      step("T3 NGN fees swept to own funds", "pro.fee_sweep", "d0", { asset: "NGN", amount: 9800 }),
+      // No amount: the platform sweeps what's left (the surplus less sweeps staged), at least today's fees
+      step("T3 NGN fees swept to own funds (amount from the platform)", "pro.fee_sweep", "d0", { asset: "NGN" }, { checks: [["swept at least the day's NGN 9,800 + 200 fees", "dr('10210') >= 10000", true], ["what was swept leaves 10410", "cr('10410') === dr('10210')", true]] }),
     ],
   },
   {
@@ -412,7 +455,18 @@ const pro = [
   },
   {
     id: "P4",
-    name: "P4 Client USD on-ramped through a Bridge virtual account (D6)",
+    name: "P4 Multigate (GHS, XOF)",
+    description: "Cedi and CFA franc collected through Multigate (pay-in fee from own funds, the client's deposit fee as revenue) and paid out (flat payout fee).",
+    steps: [
+      step("D5 GHS deposit", "pro.multigate_deposit", "d0", { client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 150000, deposit_fee: 450 }),
+      step("W4 GHS payout", "pro.multigate_payout", "d1", { withdrawal_ref: "WDGHS-{{rt}}", client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 60000 }, { checks: [["GHS 10 fee to 50110", "dr('50110')", 10]] }),
+      step("D5 XOF deposit", "pro.multigate_deposit", "d0", { client_id: "CL-2241", client_name: "Dakar Agri Commodities", asset: "XOF", amount: 5000000, deposit_fee: 12500 }),
+      step("W4 XOF payout", "pro.multigate_payout", "d1", { withdrawal_ref: "WDXOF-{{rt}}", client_id: "CL-2241", client_name: "Dakar Agri Commodities", asset: "XOF", amount: 2000000 }, { checks: [["XOF 1,100 fee to 50110", "dr('50110')", 1100]] }),
+    ],
+  },
+  {
+    id: "P5",
+    name: "P5 Client USD on-ramped through a Bridge virtual account (D6)",
     description: "Every asset (USDC, USDT, OUSD) and payment rail (FEDNOW, ACH, WIRE, SWIFT, FPS); the developer fee from the console (0.15%) or as sent; Bridge's fee from the order form or as sent (bridge_fee_usd).",
     steps: [
       step("D6 USDC / FEDNOW, console developer fee", "pro.bridge_va_onramp", "d0", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 20000, asset: "USDC", payment_rail: "FEDNOW", va_reference: "PM-VA-1-{{runTag}}" }, { checks: [["Dr 10322 USDC (CLIENT) 19,970", "dr('10322')", 20000], ["Cr 40260 developer fee $30", "cr('40260')", 30], ["Cr 21110 USDC 19,970", "cr('21110')", 19970]] }),
@@ -425,24 +479,15 @@ const pro = [
     ],
   },
   {
-    id: "P5",
-    name: "P5 Multigate (GHS, XOF)",
-    description: "Cedi and CFA franc collected through Multigate (pay-in fee from own funds, the client's deposit fee as revenue) and paid out (flat payout fee).",
-    steps: [
-      step("D5 GHS deposit", "pro.multigate_deposit", "d0", { client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 150000, deposit_fee: 450 }),
-      step("W4 GHS payout", "pro.multigate_payout", "d1", { withdrawal_ref: "WDGHS-{{rt}}", client_id: "CL-2240", client_name: "Accra Cocoa Traders", asset: "GHS", amount: 60000 }, { checks: [["GHS 10 fee to 50110", "dr('50110')", 10]] }),
-      step("D5 XOF deposit", "pro.multigate_deposit", "d0", { client_id: "CL-2241", client_name: "Dakar Agri Commodities", asset: "XOF", amount: 5000000, deposit_fee: 12500 }),
-      step("W4 XOF payout", "pro.multigate_payout", "d1", { withdrawal_ref: "WDXOF-{{rt}}", client_id: "CL-2241", client_name: "Dakar Agri Commodities", asset: "XOF", amount: 2000000 }, { checks: [["XOF 1,100 fee to 50110", "dr('50110')", 1100]] }),
-    ],
-  },
-  {
     id: "P6",
     name: "P6 Credit trades",
-    description: "Atrium trades on credit and funds it the next day (T5 → T6). Another credit client defaults and is closed out: part recovered, part written off (T5 → T7).",
+    description: "Atrium trades on credit and funds it the next day (T5 → T6). Another credit client defaults and is closed out: part recovered, part written off (T5 → T7). Credit-backed orders need the client's credit privilege (Clients), so both get it first.",
     steps: [
-      step("T5 Credit trade, ATRIUM, NGN", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", asset: "NGN", amount: 15000000 }, { checks: [["Dr 11710", "dr('11710')", 15000000]] }),
+      call("Clients: Atrium has the credit privilege (USD 100,000)", "PATCH", "/clients/CL-2290", { body: { credit_enabled: true, credit_limit_usd: 100000, pro_role: "ATRIUM" }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));\npm.test("credit enabled", () => pm.expect(pm.response.json().credit_enabled).to.eql(true));` }),
+      call("Clients: Meridian has the credit privilege (USD 50,000)", "PATCH", "/clients/CL-2291", { body: { credit_enabled: true, credit_limit_usd: 50000 }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
+      step("T5 Credit trade, ATRIUM, NGN", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", counterparty_client_id: "CL-2201", asset: "NGN", amount: 15000000 }, { checks: [["Dr 11710", "dr('11710')", 15000000], ["the counterparty's balance credited", "lines('21110')[0].dims.CUSTOMER", "CL-2201"]] }),
       step("T6 Atrium funds the trade", "pro.credit_trade_funded", "d1", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 }, { checks: [["Cr 11710", "cr('11710')", 15000000]] }),
-      step("T5 Credit trade, EXTERNAL, USDC", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", client_id: "CL-2291", client_name: "Meridian Liquidity", counterparty: "EXTERNAL", asset: "USDC", amount: 20000 }),
+      step("T5 Credit trade, EXTERNAL, USDC", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", client_id: "CL-2291", client_name: "Meridian Liquidity", counterparty: "EXTERNAL", counterparty_client_id: "CL-2207", asset: "USDC", amount: 20000 }),
       step("T7 Close-out: 19,700 recovered, 100 written off", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 100 }, { checks: [["write-off to 60110", "dr('60110')", 100]] }),
     ],
   },
@@ -453,8 +498,69 @@ const pro = [
     steps: [
       step("T2 USDT fees (EXTERNAL)", "pro.trading_fee", "d1", { trade_date: "{{d1}}", asset: "USDT", fee_amount: 42.5, counterparty: "EXTERNAL", trades: 37 }),
       step("T2 USDC fees (LP)", "pro.trading_fee", "d1", { trade_date: "{{d1}}", asset: "USDC", fee_amount: 18, counterparty: "LP", trades: 9 }),
-      step("T2 NGN fees (ATRIUM)", "pro.trading_fee", "d1", { trade_date: "{{d1}}", asset: "NGN", fee_amount: 12000, counterparty: "ATRIUM", trades: 21 }),
-      step("T3 USDT fees swept to own funds", "pro.fee_sweep", "d1", { asset: "USDT", amount: 42.5 }),
+      step("T2 Atrium fees (refused: the market maker pays no trading fee)", "pro.trading_fee", "d1", { trade_date: "{{d1}}", asset: "NGN", fee_amount: 12000, counterparty: "ATRIUM", trades: 21 }, { expect: "failed", checks: [["ATRIUM isn't a fee counterparty", "(r.errors || []).some((e) => /counterparty must be EXTERNAL, LP/.test(e))", true]] }),
+      step("T3 USDT fees swept to own funds (amount from the platform)", "pro.fee_sweep", "d1", { asset: "USDT" }, { checks: [["swept at least the day's USDT 42.50 fees", "dr('10411') >= 42.5", true]] }),
+    ],
+  },
+  {
+    id: "P8",
+    name: "P8 Order book (T1) and credit-backed orders",
+    description: "Each match on the order book posts between the two clients' balances on 21110, with each external side's trading fee on the asset it receives (its own rate, else 5 bps; Atrium and the OTC desk pay none). A match against the OTC desk books only the client's side (the desk's is its OTC step). A credit-backed order needs the client's credit privilege and headroom in its USD limit: what it owes is Dr 11710, what it got is reserved (no withdrawal) until it pays (T6) or, past the 48-hour terms, Stabyl closes it out at spot (T7): the reserved coin taken, the naira funded from own funds, the 1% default fee (40270) and the close-out gain or loss (79040).",
+    steps: [
+      call("Clients: a client without the credit privilege", "POST", "/clients", { body: { name: "PM no-credit {{runTag}}" }, save: { pmNoCredit: "id" }, script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));` }),
+      call("Clients: Atrium has the credit privilege (USD 100,000)", "PATCH", "/clients/CL-2290", { body: { credit_enabled: true, credit_limit_usd: 100000, pro_role: "ATRIUM" }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));\npm.test("credit enabled", () => pm.expect(pm.response.json().credit_enabled).to.eql(true));` }),
+      step("T1 Match, client to client (USDT 1,000 at 1,450)", "pro.order_match", "d0", { trade_ref: "PM-TB-1-{{runTag}}", buyer_id: "CL-2201", buyer_name: "Okafor Ventures", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 1000, quote_asset: "NGN", quote_amount: 1450000, counterparty: "EXTERNAL" }, {
+        checks: [
+          ["the seller gives the USDT", "lines('21110').find((l) => l.currency === 'USDT' && l.debit > 0).dims.CUSTOMER", "CL-2207"],
+          ["the buyer gets it", "lines('21110').find((l) => l.currency === 'USDT' && l.credit > 0).dims.CUSTOMER", "CL-2201"],
+          ["the buyer pays the naira", "lines('21110').find((l) => l.currency === 'NGN' && l.debit > 0).dims.CUSTOMER", "CL-2201"],
+          ["the buyer's fee in the USDT it gets", "lines('40210').find((l) => l.currency === 'USDT').dims.CUSTOMER", "CL-2201"],
+          ["the seller's fee in the naira it gets", "lines('40210').find((l) => l.currency === 'NGN').dims.CUSTOMER", "CL-2207"],
+          ["fees at the client's rate", "r.payload.buyer_fee_bps >= 0 && r.payload.seller_fee_bps >= 0", true],
+        ],
+      }),
+      step("T1 Match against the OTC desk (the desk buys USDT 100)", "pro.order_match", "d0", { trade_ref: "PM-TB-2-{{runTag}}", buyer_id: "DESK", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 100, quote_asset: "NGN", quote_amount: 145000, counterparty: "DESK" }, {
+        checks: [
+          ["the client's USDT leaves client money", "lines('10321')[0].dims.HOLDER", "CLIENT"],
+          ["its naira comes into client money", "dr('10410')", 145000],
+          ["the desk's own side is its OTC step's", "has('10310')", false],
+          ["only the client pays a fee", "lines('40210').every((l) => l.dims.CUSTOMER === 'CL-2207')", true],
+          ["asks for the OTC trade", "(r.warnings || []).some((w) => /otc_trade_id/.test(w))", true],
+        ],
+      }),
+      step("T1 Credit-backed, client without the privilege (refused)", "pro.order_match", "d0", { trade_ref: "PM-CR-T1X-{{runTag}}", buyer_id: "{{pmNoCredit}}", seller_id: "CL-2207", base_asset: "USDT", base_amount: 100, quote_asset: "NGN", quote_amount: 145000, credit_side: "BUYER" }, {
+        expect: "failed",
+        checks: [["no credit privilege", "(r.errors || []).some((e) => /doesn't have the credit privilege/.test(e))", true]],
+      }),
+      step("T1 Credit-backed, over Atrium's USD 100,000 limit (refused)", "pro.order_match", "d0", { trade_ref: "PM-CR-T1Y-{{runTag}}", buyer_id: "CL-2290", seller_id: "CL-2207", base_asset: "USDT", base_amount: 101000, quote_asset: "NGN", quote_amount: 146450000, credit_side: "BUYER", counterparty: "ATRIUM" }, {
+        expect: "failed",
+        checks: [["over the limit", "(r.errors || []).some((e) => /over its USD [\\d,.]+ limit/.test(e))", true]],
+      }),
+      step("T1 Credit-backed: Atrium buys USDT 2,000 before funding", "pro.order_match", "d0", { trade_ref: "PM-CR-T1A-{{runTag}}", buyer_id: "CL-2290", seller_id: "CL-2207", base_asset: "USDT", base_amount: 2000, quote_asset: "NGN", quote_amount: 2900000, credit_side: "BUYER", counterparty: "ATRIUM" }, {
+        checks: [
+          ["Dr 11710 the naira owed", "dr('11710')", 2900000],
+          ["owed by Atrium", "lines('11710')[0].dims.CUSTOMER", "CL-2290"],
+          ["the seller credited in full", "lines('21110').find((l) => l.currency === 'NGN').dims.CUSTOMER", "CL-2207"],
+          ["due 48 hours later", "!!r.payload.due_at", true],
+          ["Atrium pays no trading fee", "lines('40210').every((l) => l.dims.CUSTOMER !== 'CL-2290')", true],
+        ],
+      }),
+      step("W3 Atrium withdraws the reserved USDT (refused)", "pro.stablecoin_withdrawal", "d0", { withdrawal_ref: "PM-WD-RES-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", asset: "USDT", amount: 10000000 }, {
+        expect: "failed",
+        checks: [["the USDT is reserved", "(r.errors || []).some((e) => /reserved against credit-backed/.test(e))", true]],
+      }),
+      step("T6 Atrium pays (amount from the trade)", "pro.credit_trade_funded", "d1", { trade_ref: "PM-CR-T1A-{{runTag}}" }, { checks: [["Cr 11710 all that's open", "cr('11710')", 2900000], ["Atrium's", "r.payload.client_id", "CL-2290"]] }),
+      step("T1 Credit-backed: Atrium buys USDT 1,000, then doesn't pay", "pro.order_match", "d0", { trade_ref: "PM-CR-T1B-{{runTag}}", buyer_id: "CL-2290", seller_id: "CL-2207", base_asset: "USDT", base_amount: 1000, quote_asset: "NGN", quote_amount: 1450000, credit_side: "BUYER", counterparty: "ATRIUM" }),
+      step("T7 Closed out at spot 1,400 (the rate moved)", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-CR-T1B-{{runTag}}", spot_rate: 1400 }, {
+        checks: [
+          ["Cr 11710 what's owed", "cr('11710')", 1450000],
+          ["the reserved USDT taken off Atrium's balance", "lines('21110').find((l) => l.currency === 'USDT').amount_fcy", 1000],
+          ["funded into client money from own funds", "dr('10410')", 1450000],
+          ["1% default fee (40270)", "cr('40270')", 14500],
+          ["close-out loss (79040)", "dr('79040') > 0", true],
+          ["warned of the shortfall at spot", "(r.warnings || []).some((w) => /NGN 50,000 short/.test(w))", true],
+        ],
+      }),
     ],
   },
 ];
@@ -682,7 +788,7 @@ function eventItem(sc, s) {
   return {
     name: s.name,
     event: [{ listen: "test", script: { type: "text/javascript", exec: exec(tests) } }],
-    request: { method: "POST", header: [{ key: "Content-Type", value: "application/json" }, ...(s.allowRecorded ? [{ key: "X-Scenario-Expect", value: "posted,recorded" }] : [])], body: jsonBody(body), url: url("/events"), description: `${s.event_type} — posts to Business Central.` },
+    request: { method: "POST", header: [{ key: "Content-Type", value: "application/json" }, ...(s.expect || s.allowRecorded ? [{ key: "X-Scenario-Expect", value: s.expect || "posted,recorded" }] : [])], body: jsonBody(body), url: url("/events"), description: s.expect === "failed" ? `${s.event_type} — refused at validation: nothing posts.` : `${s.event_type} — posts to Business Central.` },
   };
 }
 function callItem(s) {

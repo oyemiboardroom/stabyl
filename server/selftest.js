@@ -14,6 +14,7 @@ import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
 import { datesToFetch } from "./rateHistory.js";
 import { managementAccounts } from "./managementAccounts.js";
+import { clientProfitability } from "./clientProfitability.js";
 import { bridgeFeeFor, bridgeMinimumFor, normaliseBridgeRow, reconcileBridgeInvoice } from "./bridgeFees.js";
 import { BRIDGE_ACTIVITY_2026_10_11, BRIDGE_INVOICE_NOV_2026, BRIDGE_INVOICE_OCT_2026 } from "./fixtures/bridge-2026-10-11.js";
 
@@ -72,6 +73,23 @@ check("every posting account is on exactly one financial statement line, on the 
       assert.equal(incomeLine, Number(no[0]) >= 4, `${no} (${a.name}) is on the wrong statement for ${l.name}`);
     }
   for (const a of ACCOUNTS.filter((x) => x.type === "Posting")) assert.ok(seen.has(a.no), `${a.no} ${a.name} is on no statement line`);
+});
+
+check("client profitability: every rule's sample, posted, splits net profit into clients and the rest", () => {
+  const journals = RULES.map((r, i) => ({ ...build(r.code, r.sample, "2026-12-09"), id: `J${i}`, status: "posted", value_date: "2026-12-09", payload: r.sample, event_type: r.code }));
+  const s = { journals, openings: {}, rates: DEFAULT_RATES, clients: [{ id: "CL-1042", name: "Adeyemi Imports Ltd" }] };
+  for (const company of ["STABYL-PAY", "SETTYL", "STABYL-INC", "GROUP"]) {
+    const q = { company, from: "2026-12-01", to: "2026-12-31" };
+    const cp = clientProfitability(s, q);
+    assert.equal(cp.totals.net_income, managementAccounts(s, q).income_statement.net_profit, `${company}: clients + not attributed = net profit`);
+  }
+  const pay = clientProfitability(s, { company: "STABYL-PAY", from: "2026-12-01", to: "2026-12-31" });
+  assert.ok(pay.clients.length > 0, "sample journals carry clients");
+  const named = pay.clients.find((c) => c.client_id === "CL-1042");
+  if (named) assert.equal(named.client_name, "Adeyemi Imports Ltd");
+  const none = clientProfitability(s, { company: "STABYL-PAY", from: "2027-01-01", to: "2027-01-31" });
+  assert.equal(none.clients.length, 0);
+  assert.throws(() => clientProfitability(s, { company: "STABYL-PAY", from: "2026-12-31", to: "2026-12-01" }), /after/);
 });
 
 check("every rule's sample payload builds a valid, balanced journal", () => {
@@ -885,6 +903,148 @@ check("Withdrawals: blocked past the client's 21110 balance, warned past the hot
   const usdc = docs("pro.stablecoin_deposit", { client_id: "CL-2207", asset: "USDC", amount: 300 });
   assert.deepEqual(withdrawalChecks("pro.usd_withdrawal", docs("pro.usd_withdrawal", { client_id: "CL-2207", amount_usd: 750 }), [usdt, usdc]).errors, [], "USDT 500 + USDC 300 covers USD 750");
   assert.match(withdrawalChecks("pro.stablecoin_withdrawal", docs("pro.stablecoin_withdrawal", { client_id: "CL-2207", asset: "USDT", amount: 900 }), [usdt, usdc]).errors[0], /has USD 800\.00 \(USDT 500\.00 \+ USDC 300\.00\)/);
+});
+
+check("USDT off-ramp: O1 memo; O2 takes the client's USDT, owes the beneficiary USD and books the fee on top", () => {
+  const terms = { trade_id: "STB-1", client_id: "CL-1101", destination_amount: 49855, fee_pct: 0.24 };
+  const o1 = build("otc.offramp_agreed", { ...terms, expected_settlement_date: "2026-12-09" });
+  assert.deepEqual(o1.errors, []);
+  assert.equal(o1.documents.length, 0, "memo only");
+  assert.deepEqual(o1.memo.rows.slice(0, 3).map((r) => r[1]), [49855, 119.65, 49974.65]);
+  const o2 = (amount_received, extra = {}) => build("otc.offramp_received", { ...terms, amount_received, ...extra });
+  const exact = o2(49974.65, { gas_usd: 0.3 });
+  assert.deepEqual(exact.errors, []);
+  const doc = exact.documents[0];
+  assert.equal(doc.totals.debit, doc.totals.credit);
+  assert.equal(line(doc, "10321").amount_fcy, 49974.65);
+  assert.equal(line(doc, "10321").dims.HOLDER, "OWN");
+  assert.equal(line(doc, "21020").amount_fcy, 49855);
+  assert.equal(line(doc, "40120").amount_fcy, 119.65);
+  assert.equal(line(doc, "40120").dims.CORRIDOR, "USDT-USD");
+  assert.equal(sumOf(doc, "50140"), 0.3);
+  assert.ok(!doc.lines.some((l) => ["21011", "11011", "50135"].includes(l.account_no)), "nothing over, short or off face");
+  // Over: owed back to the client in USDT; short: receivable from it. The beneficiary gets 49,855 either way.
+  const over = o2(50000).documents[0];
+  assert.equal(line(over, "21011").amount_fcy, 25.35);
+  assert.equal(line(over, "21011").currency, "USDT");
+  assert.equal(line(over, "21020").amount_fcy, 49855);
+  const short = o2(49900).documents[0];
+  assert.equal(line(short, "11011").amount_fcy, 74.65);
+  assert.equal(line(short, "21020").amount_fcy, 49855);
+  assert.equal(short.totals.debit, short.totals.credit);
+  // USDT below face: the residual is conversion spread
+  const below = buildJournal({ event_type: "otc.offramp_received", external_id: "T", value_date: "2026-12-09", payload: { ...terms, amount_received: 49974.65 } }, { ...ctx, rates: { ...DEFAULT_RATES, USDT: 1.001 } }).documents[0];
+  assert.equal(below.totals.debit, below.totals.credit);
+  assert.ok(sumOf(below, "50135") > 0);
+  assert.match(build("otc.offramp_received", { ...terms, destination_amount: 0, amount_received: 1 }).errors[0], /destination_amount/);
+  assert.ok(build("otc.offramp_received", { ...terms, amount_received: 49974.65, corridor: "NGN-USD" }).errors.some((e) => e.startsWith("corridor must be USDT-USD")));
+  // The Bridge leg takes the off-ramp corridor
+  assert.deepEqual(build("otc.bridge_offramp", { trade_id: "STB-1", ousd_sent: 100, usd_received: 100, corridor: "USDT-USD", route: "A" }).errors, []);
+});
+
+check("USDT off-ramp: a top-up O2 (O2B…) clears the 11011 shortfall, anything over goes to 21011; O3 refunds 21011", () => {
+  const top = (amount_received, shortfall_open) => build("otc.offramp_received", { trade_id: "STB-1", client_id: "CL-1101", amount_received, shortfall_open, deposit_seq: 2 });
+  const exact = top(74.65, 74.65);
+  assert.deepEqual(exact.errors, []);
+  const d = exact.documents[0];
+  assert.equal(d.totals.debit, d.totals.credit);
+  assert.equal(line(d, "10321").amount_fcy, 74.65);
+  assert.equal(line(d, "11011").amount_fcy, 74.65);
+  assert.ok(line(d, "11011").credit > 0, "the shortfall is credited off");
+  assert.ok(!d.lines.some((l) => ["21020", "40120", "21011"].includes(l.account_no)), "a top-up owes no payout and books no fee again");
+  assert.match(d.document_no, /O2B$/);
+  const over = top(100, 74.65).documents[0];
+  assert.equal(line(over, "11011").amount_fcy, 74.65);
+  assert.equal(line(over, "21011").amount_fcy, 25.35);
+  assert.equal(over.totals.debit, over.totals.credit);
+  const part = top(50, 74.65).documents[0];
+  assert.equal(line(part, "11011").amount_fcy, 50);
+  const o3 = build("otc.offramp_refund", { trade_id: "STB-1", client_id: "CL-1101", amount: 25.35, gas_usd: 0.2 });
+  assert.deepEqual(o3.errors, []);
+  const r = o3.documents[0];
+  assert.equal(r.totals.debit, r.totals.credit);
+  assert.equal(line(r, "21011").amount_fcy, 25.35);
+  assert.equal(line(r, "10321").amount_fcy, 25.35);
+  assert.equal(line(r, "10321").dims.HOLDER, "OWN");
+  assert.equal(sumOf(r, "50140"), 0.2);
+});
+
+check("Stabyl Pro T1: each match moves the two clients' balances; against the OTC desk only the client's side posts", () => {
+  const m = { trade_ref: "PRO-TB-1", buyer_id: "CL-2201", seller_id: "CL-2207", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_amount: 7250000 };
+  const d = build("pro.order_match", m).documents[0];
+  assert.equal(d.totals.debit, d.totals.credit);
+  const on = (acct, side, cur, who) => d.lines.find((l) => l.account_no === acct && (side === "D" ? l.debit > 0 : l.credit > 0) && l.currency === cur && (!who || l.dims.CUSTOMER === who));
+  assert.equal(on("21110", "D", "USDT", "CL-2207").amount_fcy, 5000, "the seller gives the USDT");
+  assert.equal(on("21110", "C", "USDT", "CL-2201").amount_fcy, 5000, "the buyer gets it");
+  assert.equal(on("21110", "D", "NGN", "CL-2201").amount_fcy, 7250000, "the buyer pays the naira");
+  assert.equal(on("21110", "C", "NGN", "CL-2207").amount_fcy, 7250000, "the seller gets it");
+  assert.ok(!d.lines.some((l) => /^4/.test(l.account_no)), "no revenue: fees are T2");
+  // The desk buys the client's USDT: its own side is A2's; T1 moves the client's coin out of client money and its naira in
+  const desk = build("pro.order_match", { ...m, buyer_id: "DESK" }).documents[0];
+  assert.equal(desk.totals.debit, desk.totals.credit);
+  assert.equal(desk.lines.find((l) => l.account_no === "10321").dims.HOLDER, "CLIENT");
+  assert.ok(desk.lines.find((l) => l.account_no === "10321").credit > 0, "USDT out of client money");
+  assert.ok(desk.lines.find((l) => l.account_no === "10410").debit > 0, "naira into client money");
+  assert.ok(!desk.lines.some((l) => l.account_no === "10310" || l.dims.HOLDER === "OWN"), "the desk's own side is A2's, not T1's");
+  assert.equal(desk.lines.filter((l) => l.account_no === "21110").every((l) => l.dims.CUSTOMER === "CL-2207"), true);
+  // Credit-backed: the buyer owes the naira on 11710; the seller is credited in full
+  const cr = build("pro.order_match", { ...m, buyer_id: "CL-2290", credit_side: "BUYER" });
+  const c = cr.documents[0];
+  assert.equal(c.lines.find((l) => l.account_no === "11710").amount_fcy, 7250000);
+  assert.equal(c.lines.find((l) => l.account_no === "11710").dims.CUSTOMER, "CL-2290");
+  assert.equal(on.call(null, "21110", "C", "NGN", "CL-2207") && c.lines.find((l) => l.account_no === "21110" && l.currency === "NGN" && l.credit > 0).dims.CUSTOMER, "CL-2207");
+  assert.ok(!c.lines.some((l) => l.account_no === "21110" && l.dims.CUSTOMER === "CL-2290" && l.debit > 0), "the credit client's balance isn't debited");
+  assert.deepEqual(cr.memo.rows.slice(0, 2).map((r) => [r[1], r[2]]), [[7250000, "NGN"], [5000, "USDT"]]);
+  assert.match(build("pro.order_match", { ...m, seller_id: "DESK", credit_side: "BUYER" }).errors[0], /can't be against the OTC desk/);
+  assert.match(build("pro.order_match", { ...m, seller_id: "CL-2201" }).errors[0], /both CL-2201/);
+  assert.ok(build("pro.order_match", { ...m, credit_side: "maybe" }).errors.some((e) => /credit_side/.test(e)));
+});
+
+check("Stabyl Pro T1 trading fees: each external side on the asset it receives, to 40210; never the OTC desk", () => {
+  const m = { trade_ref: "PRO-TB-1", buyer_id: "CL-2201", seller_id: "CL-2207", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_amount: 7250000, buyer_fee: 2.5, buyer_fee_bps: 5, seller_fee: 2900, seller_fee_bps: 4, seller_fee_counterparty: "LP" };
+  const d = build("pro.order_match", m).documents[0];
+  assert.equal(d.totals.debit, d.totals.credit);
+  const fee = (cur) => d.lines.find((l) => l.account_no === "40210" && l.currency === cur);
+  assert.equal(fee("USDT").amount_fcy, 2.5, "the buyer pays in the USDT it gets");
+  assert.equal(fee("USDT").dims.CUSTOMER, "CL-2201");
+  assert.equal(fee("USDT").dims.COUNTERPARTY, "EXTERNAL");
+  assert.equal(fee("NGN").amount_fcy, 2900, "the seller pays in the naira it gets");
+  assert.equal(fee("NGN").dims.COUNTERPARTY, "LP");
+  assert.ok(d.lines.some((l) => l.account_no === "21110" && l.debit > 0 && l.currency === "NGN" && l.dims.CUSTOMER === "CL-2207" && l.amount_fcy === 2900), "off the seller's balance");
+  assert.match(build("pro.order_match", { ...m, buyer_id: "DESK" }).errors[0], /OTC desk pays no trading fee/);
+  assert.equal(build("pro.order_match", { ...m, buyer_fee: 0, seller_fee: 0 }).documents[0].lines.some((l) => l.account_no === "40210"), false);
+});
+
+check("Stabyl Pro T7 at spot: the reserved asset is taken, what's owed funded, the default fee charged, the move to 79040", () => {
+  const p = { trade_ref: "PRO-TB-1", client_id: "CL-2290", asset: "NGN", amount: 7250000, reserved_asset: "USDT", sold_amount: 5000, credit_side: "buyer", owed_lcy: 5000 };
+  const ngnRate = DEFAULT_RATES.NGN;
+  const loss = build("pro.credit_trade_closeout", { ...p, spot_rate: 1400 });
+  assert.deepEqual(loss.errors, []);
+  const d = loss.documents[0];
+  assert.equal(d.totals.debit, d.totals.credit);
+  assert.equal(line(d, "11710").amount_fcy, 7250000);
+  assert.equal(line(d, "11710").credit, 5000, "11710 clears at its carrying value");
+  assert.equal(d.lines.find((l) => l.account_no === "10410").debit > 0, true, "the owed naira is funded into client money");
+  assert.equal(line(d, "10210").credit > 0, true, "from own funds");
+  assert.equal(line(d, "40270").amount_fcy, 72500, "1% default fee");
+  assert.ok(d.lines.some((l) => l.account_no === "21110" && l.currency === "NGN" && l.debit === line(d, "40270").credit), "charged to the client's balance");
+  assert.ok(Math.abs(line(d, "79040").debit - 250000 / ngnRate) <= 0.011, "NGN 250,000 short at spot: a close-out loss");
+  assert.match(loss.warnings[0], /NGN 250,000 short/);
+  const gain = build("pro.credit_trade_closeout", { ...p, spot_rate: 1500 }).documents[0];
+  assert.equal(gain.totals.debit, gain.totals.credit);
+  assert.ok(line(gain, "79040").credit > 0, "USDT 5,000 at 1,500 is more than the naira owed: a gain");
+  assert.equal(build("pro.credit_trade_closeout", { ...p, default_fee_pct: 0, spot_rate: 1500 }).documents[0].lines.some((l) => l.account_no === "40270"), false);
+  // A legacy T7 still needs recovered
+  assert.match(build("pro.credit_trade_closeout", { trade_ref: "X", client_id: "CL-2291", asset: "USDC", amount: 100 }).errors[0], /recovered is required/);
+});
+
+check("Withdrawals can't touch what's reserved against an open credit-backed order", () => {
+  const docs = (t, p) => build(t, p).documents;
+  const got = docs("pro.order_match", { trade_ref: "PRO-CR-1", buyer_id: "CL-2290", seller_id: "CL-2207", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_amount: 7250000, credit_side: "BUYER" });
+  const wd = (amount, reserved) => withdrawalChecks("pro.stablecoin_withdrawal", docs("pro.stablecoin_withdrawal", { client_id: "CL-2290", asset: "USDT", amount }), [got], reserved);
+  assert.deepEqual(wd(5000, []).errors, [], "without a reservation the USDT is the client's");
+  assert.match(wd(100, [{ customer: "CL-2290", asset: "USDT", amount: 5000, trade_ref: "PRO-CR-1" }]).errors[0], /reserved against credit-backed order PRO-CR-1/);
+  assert.deepEqual(wd(1000, [{ customer: "CL-2290", asset: "USDT", amount: 4000, trade_ref: "PRO-CR-1" }]).errors, [], "the part released by a payment can go");
 });
 
 check("Each rule's choice fields take only its own options (RULE_OPTIONS)", () => {

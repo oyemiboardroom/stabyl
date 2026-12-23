@@ -135,6 +135,7 @@ route("GET", "/api/v1/rules/:code", ({ params }) => svc.rulesCatalog().find((r) 
 route("GET", "/api/v1/trades", ({ query }) => svc.trades(query.event_type, query.value_date));
 route("GET", "/api/v1/trade-tracker", ({ query }) => svc.tradeTracker(query));
 route("GET", "/api/v1/pro-tracker", ({ query }) => svc.proTracker(query));
+route("GET", "/api/v1/pro/sweepable", () => svc.sweepable());
 // Route A arbitrage: stage the arbitrage sale (A2X) and the re-route C3 (C3R) together; ?dry_run=true
 // previews them. direct: true (technical user) also approves and posts both.
 route("POST", "/api/v1/trades/:trade_id/arbitrage", async ({ params, body, query, actor, user, via, res }) => {
@@ -221,9 +222,10 @@ route("POST", "/api/v1/journals/:id/resubmit", ({ params, actor, body }) => svc.
 route("GET", "/api/v1/balances", ({ query }) => svc.balances(query.company || "STABYL-PAY"));
 route("PUT", "/api/v1/balances/:company/:account/opening", ({ params, body }) => svc.setOpening(params.company, params.account, Number(body?.amount) || 0));
 route("GET", "/api/v1/ledger/:company/:account", ({ params }) => svc.accountHistory(params.company, params.account));
-route("GET", "/api/v1/trial-balance", ({ query }) => svc.trialBalance(query.company || "STABYL-PAY"));
+route("GET", "/api/v1/trial-balance", ({ query }) => svc.trialBalance(query.company || "STABYL-PAY", query.as_of || undefined));
 // Management accounts: ?company=STABYL-PAY|SETTYL|STABYL-INC|GROUP&from=YYYY-MM-DD&to=YYYY-MM-DD
 route("GET", "/api/v1/management-accounts", ({ query }) => svc.managementAccounts(query));
+route("GET", "/api/v1/client-profitability", ({ query }) => svc.clientProfitability(query));
 route("GET", "/api/v1/controls/client-funds", () => svc.clientFunds());
 route("GET", "/api/v1/controls/intercompany", () => svc.intercompany());
 route("GET", "/api/v1/controls/fx-residuals", () => svc.fxResiduals());

@@ -71,6 +71,7 @@ export const ACCOUNTS = [
   A("10510", "Mercury – USD", INC, "USD", ["HOLDER"]),
   // Receivables
   A("11010", "Client Trade Receivable – NGN", SP, "NGN"),
+  A("11011", "Client Trade Receivable – USD", SP, "USD", [], { purpose: "USDT off-ramp: what a client's USDT fell short of the destination + fee it owes (O2), until it pays the rest" }),
   A("11110", "Client Funds in Transit – KongaPay", ST, "NGN", ["HOLDER"], { purpose: "Client naira paid straight to KongaPay, until KongaPay credits 10130 (C2S)" }),
   A("11510", "LP Receivable – USD", SP, "USD", ["RAIL"]),
   A("11511", "LP Receivable – EUR", SP, "EUR", ["RAIL"], { purpose: "NGN-EUR: the EUR an LP owes once Settyl has paid it the naira (B1), until it pays the beneficiary (B2-direct)" }),
@@ -118,6 +119,7 @@ export const ACCOUNTS = [
   A("40240", "Withdrawal Charges Recovered", SP, null),
   A("40250", "Payout Fee Recovery", SP, null),
   A("40260", "On-ramp Developer Fee Revenue", SP, null, [], { purpose: "Developer fee kept from a client's USD paid into its Bridge virtual account (USD-NGN corridor, D6)" }),
+  A("40270", "Credit Default Fee Revenue", SP, null, [], { purpose: "Stabyl Pro: the default fee charged when an unpaid credit-backed order is closed out at spot after its terms (T7)" }),
   A("40310", "Treasury Revenue – Open Standard Fee", SP, null, ["ASSET"]),
   A("40320", "Treasury Revenue – Bridge USDB Rewards", SP, null, ["ASSET"]),
   A("40410", "cNGN Revenue – Vantage Incentive", SP, null),
@@ -167,7 +169,7 @@ export const accountByNo = (no) => ACCOUNTS.find((a) => a.no === no);
 
 // Accounts where ROUTE is mandatory when PRODUCT = OTC (OTC guide, section 3)
 export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40130", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160"];
-export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21011", "21020", "21021", "21022", "21023", "11010"];
+export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21011", "21020", "21021", "21022", "21023", "11010", "11011"];
 
 // Financial statement lines in BC: G/L Account Categories, from which BC generates the Balance
 // Sheet, Income Statement, Cash Flow and Retained Earnings reports (bc:setup assigns them and
@@ -182,7 +184,7 @@ export const STATEMENT_LINES = [
   { parent: ["Assets", "Current Assets"], name: "Exchange and Partner Balances", after: "Cash", cashFlow: "cash", accounts: ["10310", "10330", "10350", "10440"] },
   { parent: ["Assets", "Current Assets"], name: "Client Money Accounts", after: "Exchange and Partner Balances", cashFlow: "operating", accounts: ["10410", "10450"] },
   { parent: ["Assets", "Current Assets"], name: "Digital Assets (Stablecoins)", after: "Client Money Accounts", cashFlow: "operating", accounts: ["10321", "10322", "10323", "10324", "10325", "10326", "10340", "10411"] },
-  { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11110", "11510", "11511", "11512", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
+  { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11011", "11110", "11510", "11511", "11512", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
   { parent: ["Assets", "Current Assets"], name: "Derivative Assets", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11910"] },
   { parent: ["Assets", "Current Assets"], name: "Intercompany Receivables", after: "Derivative Assets", cashFlow: "operating", accounts: ["13011", "13013", "13015"] },
   // Balance sheet: liabilities
@@ -194,7 +196,7 @@ export const STATEMENT_LINES = [
   { parent: ["Equity"], name: "Common Stock", standard: true, accounts: ["30010"] },
   // Income statement: revenue
   { parent: ["Income"], name: "OTC Revenue", accounts: ["40110", "40120", "40130", "40190"] },
-  { parent: ["Income"], name: "Stabyl Pro Trading Fees", after: "OTC Revenue", accounts: ["40210"] },
+  { parent: ["Income"], name: "Stabyl Pro Trading Fees", after: "OTC Revenue", accounts: ["40210", "40270"] },
   { parent: ["Income"], name: "Deposit and Withdrawal Fees", after: "Stabyl Pro Trading Fees", accounts: ["40220", "40230", "40240", "40250", "40260"] },
   { parent: ["Income"], name: "Treasury Revenue", after: "Deposit and Withdrawal Fees", accounts: ["40310", "40320"] },
   { parent: ["Income"], name: "cNGN Revenue", after: "Treasury Revenue", accounts: ["40410", "40420", "40430"] },
@@ -219,7 +221,7 @@ export const COMPANY_DIM = "COMPANY"; // Global Dimension 1 in BC
 export const DIMENSIONS = [
   { code: "COMPANY", name: "Company", global: 1, values: COMPANIES.map((c) => c.dimCode), mandatory: "Every line (Global Dimension 1, set from the posting company)" },
   { code: "PRODUCT", name: "Product", values: ["OTC", "TREASURY", "CNGN", "PRO", "REBALANCING"], mandatory: "All P&L accounts" },
-  { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR"], mandatory: "OTC P&L lines, 21010, 21011, 21020–21023, 11010" },
+  { code: "CORRIDOR", name: "Corridor", values: ["NGN-USD", "USD-NGN", "NGN-GBP", "NGN-EUR", "USDT-USD"], mandatory: "OTC P&L lines, 21010, 21011, 21020–21023, 11010, 11011" },
   { code: "ROUTE", name: "Route", values: ["A", "B-DIRECT", "B-VIA", "B-INC"], mandatory: "OTC: 40110, 40120, 40130, 40190, 50110–50160" },
   {
     code: "RAIL",

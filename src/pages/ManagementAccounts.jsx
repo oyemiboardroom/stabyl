@@ -1,10 +1,11 @@
 import { Fragment, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { ChevronRight, Download } from "lucide-react";
 import { useApi } from "@/lib/useApi";
 import { formatDate, formatMoney } from "@/lib/format";
 import { Panel, PageHeader, Tabs, Loading, ErrorNote } from "@/components/Panel";
 import { COMPANY_TABS } from "@/pages/Ledger";
+import { TrialBalanceTable, TrialBalanceSide } from "@/pages/TrialBalance";
 import { cn } from "@/lib/utils";
 
 const ENTITIES = [...COMPANY_TABS, { value: "GROUP", label: "Group · USD", lcy: "USD" }];
@@ -12,6 +13,8 @@ const STATEMENTS = [
   { value: "income", label: "Income statement" },
   { value: "balance", label: "Balance sheet" },
   { value: "cashflow", label: "Cash flow" },
+  { value: "trial", label: "Trial balance" },
+  { value: "clients", label: "Client profitability" },
 ];
 
 // Dates in the user's time zone (toISOString would give UTC's date)
@@ -33,18 +36,23 @@ const money = (v, ccy) => (v < 0 ? `(${formatMoney(-v, ccy)})` : formatMoney(v, 
 
 export default function ManagementAccounts() {
   const [company, setCompany] = useState("STABYL-PAY");
-  const [statement, setStatement] = useState("income");
+  const search = useSearch({ strict: false });
+  const [statement, setStatement] = useState(STATEMENTS.some((s) => s.value === search.view) ? search.view : "income");
+  const trial = statement === "trial";
   const ytd = presets().find((p) => p.key === "ytd");
   const [period, setPeriod] = useState({ from: ytd.from, to: ytd.to });
   const { data, error } = useApi(`/management-accounts?company=${company}&from=${period.from}&to=${period.to}`);
+  // The trial balance is as at the period's end, like the balance sheet
+  const { data: tbData, error: tbError } = useApi(trial ? `/trial-balance?company=${company}&as_of=${period.to}` : null);
   const preset = presets().find((p) => p.from === period.from && p.to === period.to)?.key;
+  const { data: clientData, error: clientError } = useApi(statement === "clients" ? `/client-profitability?company=${company}&from=${period.from}&to=${period.to}` : null);
 
   return (
     <div>
       <PageHeader
         eyebrow="Management accounts"
         title="Financial statements"
-        description="Income statement, balance sheet and cash flow for each entity in its own currency, and for the group in USD. Built from journals posted to Business Central plus opening balances, on the same statement lines BC reports on. The group is a management view: translated at today's closing rate, with intercompany balances and recharges eliminated."
+        description="Income statement, balance sheet, cash flow, trial balance and client profitability for each entity in its own currency, and for the group in USD. Built from journals posted to Business Central plus opening balances, on the same statement lines BC reports on. The group is a management view: translated at today's closing rate, with intercompany balances and recharges eliminated."
         actions={<Tabs value={company} onChange={setCompany} options={ENTITIES} />}
       />
 
@@ -76,18 +84,24 @@ export default function ManagementAccounts() {
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <Tabs value={statement} onChange={setStatement} options={STATEMENTS} />
-                <button type="button" className="btn btn-ghost" onClick={() => downloadCsv(data, statement)} title="Download this statement as CSV">
+                <button type="button" className="btn btn-ghost" onClick={() => (statement === "clients" ? downloadClientsCsv(clientData) : trial ? downloadTrialCsv(tbData) : downloadCsv(data, statement))} disabled={(statement === "clients" && !clientData) || (trial && !tbData)} title="Download this statement as CSV">
                   <Download className="h-3.5 w-3.5" /> CSV
                 </button>
               </div>
             }
           >
             <p className="border-b border-border px-5 py-2.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
-              {statement === "balance" ? `As at ${formatDate(data.to)}` : `${formatDate(data.from)} – ${formatDate(data.to)}`}
+              {statement === "balance" || trial ? `As at ${formatDate(data.to)}` : `${formatDate(data.from)} – ${formatDate(data.to)}`}
             </p>
-            <StatementTable rows={rowsFor(data, statement)} currency={data.currency} company={data.company} />
+            {statement === "clients" ? (
+              <ClientTable data={clientData} error={clientError} />
+            ) : trial ? (
+              tbError ? <div className="p-5"><ErrorNote error={tbError} /></div> : !tbData ? <Loading /> : <TrialBalanceTable data={tbData} company={company} />
+            ) : (
+              <StatementTable rows={rowsFor(data, statement)} currency={data.currency} company={data.company} />
+            )}
           </Panel>
-          <Summary data={data} />
+          {trial ? tbData && <TrialBalanceSide data={tbData} /> : <Summary data={data} />}
         </div>
       )}
     </div>
@@ -275,6 +289,115 @@ function downloadCsv(data, statement) {
   }
   const url = URL.createObjectURL(new Blob([out.join("\n")], { type: "text/csv" }));
   const link = Object.assign(document.createElement("a"), { href: url, download: `${statement}-${data.company}-${data.from}-${data.to}.csv` });
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+// Client profitability: each client's revenue, direct costs and contribution, then what isn't any
+// one client's, adding up to the income statement's net profit
+const CLIENT_COLS = [
+  ["revenue", "Revenue"],
+  ["direct_costs", "Direct costs"],
+  ["gross_profit", "Gross profit"],
+  ["other", "FX & other"],
+  ["contribution", "Contribution"],
+];
+function ClientTable({ data, error }) {
+  const [open, setOpen] = useState({});
+  if (error) return <div className="p-5"><ErrorNote error={error} /></div>;
+  if (!data) return <Loading label="Working out client profitability" />;
+  const ccy = data.currency;
+  const pct = (v) => (v === null || v === undefined ? "—" : `${v.toFixed(1)}%`);
+  const Row = ({ r, k, muted }) => (
+    <>
+      <tr className={cn("border-b border-border/60", muted && "bg-secondary/20 text-muted-foreground")}>
+        <td className="px-5 py-2.5">
+          <button type="button" onClick={() => setOpen((o) => ({ ...o, [k]: !o[k] }))} className="inline-flex items-center gap-1.5 text-left hover:text-primary">
+            <ChevronRight className={cn("h-3 w-3 shrink-0 text-muted-foreground transition-transform", open[k] && "rotate-90")} />
+            <span>{r.client_name}</span>
+            {r.client_id && <span className="font-mono text-[10.5px] text-muted-foreground">{r.client_id}</span>}
+          </button>
+        </td>
+        <td className="px-3 py-2.5 text-right font-mono tabular">{r.client_id ? r.trades : ""}</td>
+        {CLIENT_COLS.map(([key]) => (
+          <td key={key} className={cn("px-3 py-2.5 text-right font-mono tabular", key === "contribution" && "font-medium")}>{money(r[key] ?? r.contribution, ccy)}</td>
+        ))}
+        <td className="px-5 py-2.5 text-right font-mono tabular">{pct(r.margin_pct)}</td>
+      </tr>
+      {open[k] &&
+        Object.entries(r.by_line).map(([line, v]) => (
+          <tr key={line} className="border-b border-border/40 bg-secondary/15 text-[12px] text-muted-foreground">
+            <td className="py-1.5 pl-12 pr-5" colSpan={6}>{line}</td>
+            <td className="px-3 py-1.5 text-right font-mono tabular">{money(v, ccy)}</td>
+            <td />
+          </tr>
+        ))}
+    </>
+  );
+  const t = data.totals;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[820px] border-collapse text-[12.5px]">
+        <thead>
+          <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+            <th className="px-5 py-2.5 text-left font-normal">Client</th>
+            <th className="px-3 py-2.5 text-right font-normal">Trades</th>
+            {CLIENT_COLS.map(([k, label]) => (
+              <th key={k} className="px-3 py-2.5 text-right font-normal">{label}</th>
+            ))}
+            <th className="px-5 py-2.5 text-right font-normal">Margin</th>
+          </tr>
+        </thead>
+        <tbody>
+          {!data.clients.length && (
+            <tr className="border-b border-border/60">
+              <td colSpan={8} className="px-5 py-2.5 text-muted-foreground">No client income or cost in this period</td>
+            </tr>
+          )}
+          {data.clients.map((r) => <Row key={r.client_id} k={r.client_id} r={r} />)}
+          {data.unattributed && <Row k="_un" r={data.unattributed} muted />}
+          <tr className="border-t-2 border-t-border bg-secondary/30 font-medium">
+            <td className="px-5 py-2.5">Net profit for the period</td>
+            <td />
+            {[t.revenue, t.direct_costs, t.gross_profit, t.other, t.net_income].map((v, i) => (
+              <td key={i} className="px-3 py-2.5 text-right font-mono tabular">{money(v, ccy)}</td>
+            ))}
+            <td className="px-5 py-2.5 text-right font-mono tabular">{t.revenue > 0 ? pct((t.net_income / t.revenue) * 100) : "—"}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="border-t border-border px-5 py-3 text-[11.5px] leading-relaxed text-muted-foreground">
+        A line is a client's by its CUSTOMER dimension, the journal's client, the client of its trade, the step it settles, or a payout split by USD share.
+        {data.attributed_share_pct !== null && ` ${data.attributed_share_pct}% of this period's income and cost is attributed to a client.`} The rest (Bridge's minimum fee,
+        cNGN incentives, facility interest, intercompany service fees, manual journals) is shown as not attributed, not spread over clients. Direct costs are cost of sales; FX & other
+        is FX gains and losses, credit losses and interest.
+        {data.unposted_journals > 0 && ` ${data.unposted_journals} staged or approved journal(s) in the period aren't posted, so aren't included.`}
+      </p>
+    </div>
+  );
+}
+
+function downloadClientsCsv(data) {
+  const q = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+  const out = [[`Client profitability`, data.company_name, data.currency].map(q).join(","), `From,${data.from},To,${data.to}`];
+  out.push("Client ID,Client,Trades,Revenue,Direct costs,Gross profit,FX & other,Contribution,Margin %");
+  for (const r of [...data.clients, ...(data.unattributed ? [data.unattributed] : [])])
+    out.push([r.client_id || "", q(r.client_name), r.client_id ? r.trades : "", r.revenue, r.direct_costs, r.gross_profit, r.other, r.contribution, r.margin_pct ?? ""].join(","));
+  const t = data.totals;
+  out.push(["", q("Net profit for the period"), "", t.revenue, t.direct_costs, t.gross_profit, t.other, t.net_income, ""].join(","));
+  const url = URL.createObjectURL(new Blob([out.join("\n")], { type: "text/csv" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: `client-profitability-${data.company}-${data.from}-${data.to}.csv` });
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function downloadTrialCsv(data) {
+  const q = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+  const out = [["Trial balance", data.company_name, data.currency].map(q).join(","), `As at,${data.as_of}`, "Account,Name,Category,Debit,Credit"];
+  for (const r of data.rows) out.push([r.account_no, q(r.name), r.category, r.debit || "", r.credit || ""].join(","));
+  out.push(["", q("Totals"), "", data.total_debit, data.total_credit].join(","));
+  const url = URL.createObjectURL(new Blob([out.join("\n")], { type: "text/csv" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: `trial-balance-${data.company}-${data.as_of}.csv` });
   link.click();
   URL.revokeObjectURL(url);
 }

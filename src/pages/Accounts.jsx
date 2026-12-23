@@ -431,7 +431,7 @@ function ProCharges({ initial, className }) {
   const [c, setC] = useState(initial);
   const [saving, setSaving] = useState(false);
   if (!c) return null;
-  const KEYS = ["cngnDepositFeeBps", "cngnWithdrawalFeeBps", "vantageRatePct", "polytopeRebateBps", "onrampDeveloperFeeBps"];
+  const KEYS = ["cngnDepositFeeBps", "cngnWithdrawalFeeBps", "vantageRatePct", "polytopeRebateBps", "onrampDeveloperFeeBps", "creditTermsHours", "creditDefaultFeePct", "proTradingFeeBps"];
   const mg = c.multigate || {};
   const setMg = (asset, k, v) => setC({ ...c, multigate: { ...mg, [asset]: { ...(mg[asset] || {}), [k]: v } } });
 
@@ -500,6 +500,9 @@ function ProCharges({ initial, className }) {
           {field({ k: "vantageRatePct", label: "Vantage incentive rate (V2)", suffix: "% p.a.", hint: "On the end-of-day cNGN balance, actual/365 (11620 / 40410). Each accrual keeps the rate it was posted at." })}
           {field({ k: "polytopeRebateBps", label: "Polytope rebate (PR1)", suffix: "bps", hint: "On qualifying cNGN deposit and withdrawal volume (11630 / 40420)." })}
           {field({ k: "onrampDeveloperFeeBps", label: "On-ramp developer fee (D6)", suffix: "bps", hint: "Kept from the USD a client pays into its Bridge virtual account (40260). New entry fills developer_fee and amount_credited from it." })}
+          {field({ k: "proTradingFeeBps", label: "Trading fee, default (T1)", suffix: "bps", hint: "Charged to an external client on each match, on the asset it receives (40210), unless the client has its own rate (Clients). The OTC desk and Atrium pay none." })}
+          {field({ k: "creditTermsHours", label: "Credit-backed order terms (T1)", suffix: "hours", hint: "How long a credit client has to fund a credit-backed order. Past it, the tracker marks it overdue and Stabyl closes it out at spot (T7)." })}
+          {field({ k: "creditDefaultFeePct", label: "Default fee (T7 at spot)", suffix: "%", hint: "Of what's unpaid, charged to the defaulting client's balance (40270) when its credit-backed order is closed out." })}
         </div>
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
@@ -632,7 +635,7 @@ function OtcCharges({ initial, className }) {
         method: "PUT",
         body: {
           // Only this panel's fields: the Pro and cNGN panel saves its own
-          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "facilityRatePct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd"].map((k) => [k, c[k]])),
+          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd"].map((k) => [k, c[k]])),
           bridgeFeeSchedule: c.bridgeFeeSchedule || [],
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
@@ -732,6 +735,7 @@ function OtcCharges({ initial, className }) {
           {field({ k: "kongapayFeeMarkupPct", label: "Markup on the KongaPay fee recharge", suffix: "%", hint: "Settyl's markup when it recharges the fee (to 40510). 0 recharges at cost." })}
           {field({ k: "facilityRatePct", label: "KongaPay facility interest rate (P6)", suffix: "% p.a.", hint: "Accrued daily, actual/365, on the facility applied to each pre-funded trade (70110 / 25020). Each accrual keeps the rate it was posted at." })}
           {field({ k: "costOfFundsMarkupPct", label: "Cost-of-funds markup (P7)", suffix: "%", hint: "Added to the facility interest Settyl recharges each month (to 40520)." })}
+          {field({ k: "cancellationFeeNgn", label: "Cancellation fee (C2R, client cancels)", suffix: "NGN", hint: "Kept (40120) when a client cancels before execution and the C2R leaves cancellation_fee_ngn out; capped at the naira open. The tracker's Cancel button fills it in. Send 0 to waive it on one trade." })}
           {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn; split by the allocations." })}
           {field({ k: "bridgeFloatMinUsd", label: "Bridge float minimum", suffix: "USD", hint: "A payout or invoice paid from Bridge warns when it leaves Stabyl's own USD there (10330, HOLDER = OWN) below this. Conversion spreads and Bridge fees use it up; top it up from 10220. 0 warns only below zero, when client money would pay." })}
           {field({ k: "mercuryPayoutFeeUsd", label: "Mercury payout fee (B2-Inc, R2)", suffix: "USD", hint: "Paid by Stabyl, Inc. from Mercury on each payout it makes for Stabyl Payments, and recharged at cost in the same journal (Stabyl Payments 50110, RAIL = MERCURY / 13016). mercury_fee_usd overrides it." })}

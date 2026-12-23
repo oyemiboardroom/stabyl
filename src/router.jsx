@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Outlet } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect } from "@tanstack/react-router";
 import AppShell from "@/components/layout/AppShell";
 import { DefaultCatchBoundary } from "@/components/DefaultCatchBoundary";
 
@@ -9,7 +9,6 @@ const TransactionDetail = lazyRouteComponent(() => import("@/pages/TransactionDe
 const NewEntry = lazyRouteComponent(() => import("@/pages/NewEntry"));
 const Ledger = lazyRouteComponent(() => import("@/pages/Ledger"));
 const AccountHistory = lazyRouteComponent(() => import("@/pages/AccountHistory"));
-const TrialBalance = lazyRouteComponent(() => import("@/pages/TrialBalance"));
 const ManagementAccounts = lazyRouteComponent(() => import("@/pages/ManagementAccounts"));
 const Accounts = lazyRouteComponent(() => import("@/pages/Accounts"));
 const ApiReference = lazyRouteComponent(() => import("@/pages/ApiReference"));
@@ -52,7 +51,8 @@ const routeTree = rootRoute.addChildren([
   r("/new", NewEntry),
   r("/ledger", Ledger),
   r("/ledger/$accountNo", AccountHistory),
-  r("/trial-balance", TrialBalance),
+  // The trial balance is now a tab of the management accounts page; old links land on it
+  createRoute({ getParentRoute: () => rootRoute, path: "/trial-balance", beforeLoad: () => { throw redirect({ to: "/management-accounts", search: { view: "trial" } }); } }),
   r("/management-accounts", ManagementAccounts),
   r("/trades", TradeTracker),
   r("/pro", ProTracker),

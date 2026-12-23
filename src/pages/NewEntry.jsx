@@ -222,8 +222,10 @@ function NewEntryForm({ search }) {
       if (LINKED[rule.code]) delete sample.trade_id;
       else sample.trade_id = "";
     }
+    // O2: the destination and fee are the O1's (the trade picked), never the sample's
+    if (rule.code === "otc.offramp_received") for (const k of ["destination_amount", "fee_pct"]) delete sample[k];
     // The client is picked from the client list (or comes from the lock or link): never the sample's demo client
-    for (const k of ["client_id", "client_name"]) if (k in sample) sample[k] = "";
+    for (const k of ["client_id", "client_name", "buyer_id", "buyer_name", "seller_id", "seller_name"]) if (k in sample) sample[k] = "";
     // Opened from the Pro tracker: the client, asset, trade ref and amount it knows, over the sample
     if (search.prefill && rule.code === search.rule) {
       let pre = search.prefill;
@@ -412,7 +414,7 @@ function NewEntryForm({ search }) {
 
   // Trade: a step that starts one (C1, C2, P2) gets a new ID or carries on an open rate lock;
   // other per-trade steps without a funding link pick an existing trade
-  const tradeMode = mode !== "event" || !rule?.trade_step || editing ? null : link ? "linked" : code === "otc.rate_agreed" ? "new" : rule.starts_trade ? "lock" : "existing";
+  const tradeMode = mode !== "event" || !rule?.trade_step || editing ? null : link ? "linked" : code === "otc.rate_agreed" || code === "otc.offramp_agreed" ? "new" : rule.starts_trade ? "lock" : "existing";
   const [trades, setTrades] = useState(null);
   useEffect(() => {
     setTrades(null);
@@ -464,6 +466,22 @@ function NewEntryForm({ search }) {
     if (d6Stale) Object.assign(patch, d6Split);
     if (Object.keys(patch).length) setFields(patch);
   }, [mode, knownClient?.name, payload.client_name, d6Stale]);
+  // T3: the amount starts at what's left to sweep in the asset (the client-funds surplus less the
+  // sweeps already staged), refilled when the asset changes; it can be lowered, not raised past it
+  const [sweepable, setSweepable] = useState(null);
+  const sweepFilled = useRef(null);
+  useEffect(() => {
+    if (code !== "pro.fee_sweep" || mode !== "event") return;
+    sweepFilled.current = editing ? String(payload.asset || "").toUpperCase() : null; // a correction keeps its amount
+    api("/pro/sweepable").then(setSweepable).catch(() => setSweepable({}));
+  }, [code, mode]);
+  const sweepAsset = code === "pro.fee_sweep" ? String(payload.asset || "").toUpperCase() : "";
+  const sweepLeft = sweepAsset && sweepable ? (sweepable[sweepAsset] ?? null) : null;
+  useEffect(() => {
+    if (!sweepAsset || !sweepable || sweepFilled.current === sweepAsset) return;
+    sweepFilled.current = sweepAsset;
+    setFields({ amount: sweepLeft ? sweepLeft.available : 0 });
+  }, [sweepAsset, sweepable]);
   function pickClient(id) {
     const c = clients?.find((x) => x.id === id);
     if (!c) return setFields({ client_id: "", client_name: "" });
@@ -498,6 +516,10 @@ function NewEntryForm({ search }) {
     }
     if (t) {
       for (const k of ["client_id", "client_name", "corridor", "route"]) if (t[k] && k in payload) patch[k] = t[k];
+      // O2: the USDT due on the off-ramp (O1's destination + fee)
+      if (code === "otc.offramp_received" && t.offramp) patch.amount_received = t.offramp.topup ? t.offramp.short_open : t.offramp.due;
+      // O3: the excess USDT owed back (21011)
+      if (code === "otc.offramp_refund" && t.offramp) patch.amount = t.offramp.excess_open;
       // C2: the client pays principal + fee agreed at the lock
       // C2: what's still due on the lock (principal + fee, less any earlier deposit)
       // USD-NGN after the deposit: U1 sells the coin held for the client at the lock's rates; U2
@@ -589,6 +611,8 @@ function NewEntryForm({ search }) {
   // A per-fill step on a picked fill: its route, variant and corridor are the fill's (server:
   // resolveFillDims, resolveVariant), shown, not typed
   const fillRow = tradeMode === "existing" && payload.trade_id ? trades?.rows.find((r) => r.fill && r.trade_id === payload.trade_id && r.fill === (Number(payload.fill_seq) || 1)) : null;
+  // O2: the off-ramp's terms from its O1 (the trade picked)
+  const offTerms = (code === "otc.offramp_received" || code === "otc.offramp_refund") && payload.trade_id ? trades?.rows.find((r) => r.trade_id === payload.trade_id)?.offramp || null : null;
   const FILL_DIMS = ["route", "variant", "corridor"];
   // A swap on a picked fill: the leg is the one the fill needs next (server: nextSwap), shown, not
   // picked; a correction (resubmit) can still change it
@@ -734,7 +758,34 @@ function NewEntryForm({ search }) {
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
                     {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.rate_agreed" && key === "source_amount" && !c1Src) && !(code === "otc.client_deposit" && (c2Usd ? C2_NGN_KEYS.includes(key) : key in C2_USD_DEFAULTS)) && !(code === "otc.desk_purchase" && key === "rate")).map((key) =>
-                      key === "client_name" && knownClient ? (
+                      code === "pro.order_match" && (key === "buyer_id" || key === "seller_id") ? (
+                        <Field key={key} label={`${key === "buyer_id" ? "buyer" : "seller"} (client, or the OTC desk) *`}>
+                          <select
+                            value={payload[key] || ""}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              const c = activeClients?.find((x) => x.id === v);
+                              const side = key === "buyer_id" ? "buyer" : "seller";
+                              setFields({ [key]: v, [`${side}_name`]: v === "DESK" ? "OTC desk" : c?.name || "" });
+                            }}
+                            className="field w-full"
+                          >
+                            <option value="">— pick —</option>
+                            <option value="DESK">OTC desk (its side is its OTC step)</option>
+                            {payload[key] && payload[key] !== "DESK" && !activeClients?.some((c) => c.id === payload[key]) && <option value={payload[key]}>{payload[key]}</option>}
+                            {(activeClients || []).map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} · {c.id}
+                                {c.credit_enabled ? ` · credit up to ${formatMoney(Number(c.credit_limit_usd || 0), "USD")}` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </Field>
+                      ) : code === "pro.order_match" && (key === "buyer_name" || key === "seller_name") ? (
+                        <Field key={key} label={`${key} (from the client list)`}>
+                          <p className="field flex w-full items-center bg-secondary/40">{payload[key] || "—"}</p>
+                        </Field>
+                      ) : key === "client_name" && knownClient ? (
                         <Field key={key} label="client_name (from the client list)">
                           <p className="field flex w-full items-center bg-secondary/40">{knownClient.name}</p>
                         </Field>
@@ -748,6 +799,12 @@ function NewEntryForm({ search }) {
                         <Field key={key} label={`principal_ngn (${c1Src} × client rate)`}>
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload.principal_ngn) ? formatMoney(Number(payload.principal_ngn), "NGN") : "—"}</p>
                         </Field>
+                      ) : key === "amount_received" && code === "otc.offramp_received" ? (
+                        <PayloadField key={key} name={key} label={!offTerms ? "amount_received (USDT) *" : offTerms.topup ? `amount_received (USDT top-up; ${formatMoney(offTerms.short_open, "USD")} short) *` : `amount_received (USDT; due ${formatMoney(offTerms.due, "USD").replace("$", "")} = ${formatMoney(offTerms.destination, "USD")} + fee ${formatMoney(offTerms.fee, "USD")}) *`} value={payload[key]} sample={0} onChange={(v) => setField(key, v)} />
+                      ) : key === "amount" && code === "otc.offramp_refund" ? (
+                        <PayloadField key={key} name={key} label={offTerms ? `amount (USDT; ${formatMoney(offTerms.excess_open, "USD").replace("$", "")} owed back on 21011) *` : "amount (USDT) *"} value={payload[key]} sample={0} onChange={(v) => setField(key, v)} />
+                      ) : key === "amount" && sweepAsset && sweepable ? (
+                        <PayloadField key={key} name={key} label={`amount (left to sweep: ${sweepAsset} ${formatMoney(sweepLeft?.available ?? 0, sweepAsset)}${sweepLeft?.staged ? `, after ${formatMoney(sweepLeft.staged, sweepAsset)} staged` : ""}; empty sweeps it all)`} value={payload[key]} sample={0} onChange={(v) => setField(key, v)} />
                       ) : key === "amount_usd" && c2Usd ? (
                         <PayloadField key={key} name={key} label="amount_usd (into the Bridge virtual account) *" value={payload[key]} sample={10000} onChange={(v) => setField(key, v)} />
                       ) : key === "destination_amount" && c1Dest ? (
@@ -1102,7 +1159,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
           t.client_name || t.client_id,
           `fill ${t.fill}${t.fills > 1 ? ` of ${t.fills}` : ""}`,
           [t.route, t.variant && t.variant !== "BRIDGE" ? t.variant : null, t.rail].filter(Boolean).join(" · "),
-          `${formatMoney(t.fill_ngn, "NGN")} converted`,
+          t.fill_ngn != null ? `${formatMoney(t.fill_ngn, "NGN")} converted` : "USDT off-ramp",
           `${formatMoney(t.usd_owed, "USD")} owed`,
           t.next_swap ? `next swap ${t.next_swap.from}→${t.next_swap.to}` : null,
           t.holding ? `holds ${formatMoney(t.holding.amount, "USD").replace("$", "")} ${t.holding.asset}` : null,
@@ -1119,6 +1176,13 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
           ? `${formatMoney(Number(t.lock.principal_ngn) + (Number(t.lock.fee_ngn) || 0), "NGN")} @ ${t.lock.client_sell_rate}`
           : null,
       t.deposits ? (t.due == null ? `${formatMoney(t.paid, t.deposit_currency || "NGN")} deposited, no rate lock` : `short ${formatMoney(t.remaining, t.deposit_currency || "NGN")}`) : null,
+      t.offramp
+        ? t.offramp.excess_open > 0.005 && t.offramp.topup && code === "otc.offramp_refund"
+          ? `USDT ${formatMoney(t.offramp.excess_open, "USD").replace("$", "")} owed back`
+          : t.offramp.topup
+            ? `${formatMoney(t.offramp.short_open, "USD")} short`
+            : `${formatMoney(t.offramp.destination, "USD")} to ${t.offramp.beneficiary || "the beneficiary"} · USDT ${formatMoney(t.offramp.due, "USD").replace("$", "")} due (fee ${t.offramp.pct}%)`
+        : null,
       t.steps.map((s) => s.step).join(" "),
     ]
       .filter(Boolean)
