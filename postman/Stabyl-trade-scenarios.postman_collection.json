@@ -7133,6 +7133,131 @@
             },
             "description": "otc.margin_remitted — posts to Business Central."
           }
+        },
+        {
+          "name": "EUR on route A is refused (preview)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "pm.test(\"refused: EUR pays out through an LP, route B-DIRECT only\", () => pm.expect(errs).to.match(/route must be B-DIRECT/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.conversion_executed\",\n  \"external_id\": \"PM-SC-16-RA-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"corridor\": \"NGN-EUR\",\n    \"principal_ngn\": 8500000,\n    \"fee_ngn\": 5000,\n    \"client_sell_rate\": 1700,\n    \"quoted_buy_rate\": 1680,\n    \"actual_buy_rate\": 1685,\n    \"route\": \"A\",\n    \"rail\": \"BRIDGE\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Payout liability: EUR and GBP payables in their own currency",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json().rows || [];",
+                  "for (const [acct, ccy] of [[\"21022\", \"EUR\"], [\"21023\", \"GBP\"]]) {",
+                  "  const t = rows.find((x) => x.label === acct + \" total vs open items\");",
+                  "  pm.test(acct + \" is checked in \" + ccy, () => { pm.expect(t, acct + \" row\").to.be.ok; pm.expect(t.currency).to.eql(ccy); });",
+                  "  pm.test(acct + \" equals its open payouts\", () => pm.expect(t.pass).to.eql(true));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/run/otc.payout_liability?as_of={{d0}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "run",
+                "otc.payout_liability"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{d0}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "LP control: LP01's EUR and GBP rows",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json().rows || [];",
+                  "for (const ccy of [\"EUR\", \"GBP\"]) {",
+                  "  const r = rows.find((x) => x.label === \"LP01 (\" + ccy + \")\");",
+                  "  pm.test(\"LP01 (\" + ccy + \") row in \" + ccy, () => { pm.expect(r, \"row\").to.be.ok; pm.expect(r.currency).to.eql(ccy); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/run/otc.lp?as_of={{d0}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "run",
+                "otc.lp"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{d0}}"
+                }
+              ]
+            }
+          }
         }
       ]
     },

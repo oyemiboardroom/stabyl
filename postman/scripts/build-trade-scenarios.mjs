@@ -322,6 +322,29 @@ console.log("P6", p6.length, "days, NGN", total);`,
       step("EUR B1 LP01 paid", "otc.lp_funded", "d0", { trade_id: "{{t16e}}", lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 11511 EUR due from LP01", "dr('11511')", 5000]] }),
       step("EUR B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t16e}}", usd_amount: 5000, lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 21022 EUR 5,000", "dr('21022')", 5000], ["Cr 11511 EUR 5,000", "cr('11511')", 5000]] }),
       step("EUR C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t16e}}" }),
+      call("EUR on route A is refused (preview)", "POST", "/events/preview", {
+        body: { event_type: "otc.conversion_executed", external_id: "PM-SC-16-RA-{{runTag}}", value_date: "{{d0}}", payload: { client_id: "CL-1077", client_name: "Kanem Agro Exports", corridor: "NGN-EUR", principal_ngn: 8500000, fee_ngn: 5000, client_sell_rate: 1700, quoted_buy_rate: 1680, actual_buy_rate: 1685, route: "A", rail: "BRIDGE" } },
+        script: `const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+pm.test("refused: EUR pays out through an LP, route B-DIRECT only", () => pm.expect(errs).to.match(/route must be B-DIRECT/));`,
+      }),
+      call("Payout liability: EUR and GBP payables in their own currency", "GET", "/controls/run/otc.payout_liability?as_of={{d0}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const rows = pm.response.json().rows || [];
+for (const [acct, ccy] of [["21022", "EUR"], ["21023", "GBP"]]) {
+  const t = rows.find((x) => x.label === acct + " total vs open items");
+  pm.test(acct + " is checked in " + ccy, () => { pm.expect(t, acct + " row").to.be.ok; pm.expect(t.currency).to.eql(ccy); });
+  pm.test(acct + " equals its open payouts", () => pm.expect(t.pass).to.eql(true));
+}`,
+      }),
+      call("LP control: LP01's EUR and GBP rows", "GET", "/controls/run/otc.lp?as_of={{d0}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const rows = pm.response.json().rows || [];
+for (const ccy of ["EUR", "GBP"]) {
+  const r = rows.find((x) => x.label === "LP01 (" + ccy + ")");
+  pm.test("LP01 (" + ccy + ") row in " + ccy, () => { pm.expect(r, "row").to.be.ok; pm.expect(r.currency).to.eql(ccy); });
+}`,
+      }),
     ],
   },
   {
