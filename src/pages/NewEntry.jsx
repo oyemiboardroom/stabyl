@@ -340,6 +340,10 @@ function NewEntryForm({ search }) {
   const pickedRows = picked.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
   const oneLock = code === "otc.conversion_executed" && pickedRows.length && pickedRows.every((r) => r.trade_id && r.trade_id === pickedRows[0].trade_id) ? pickedRows[0].lock : null;
   const lockRate = oneLock?.client_sell_rate ?? null;
+  // A batch over several locked trades: each client at its own lock's rates (shown, not typed)
+  const batchByTrade = code === "otc.conversion_executed" && !oneLock ? [...new Map(pickedRows.map((r) => [r.trade_id || r.id, r])).values()] : [];
+  const batchLocks = batchByTrade.length > 1 && batchByTrade.every((r) => r.lock) ? batchByTrade : null;
+  const legRates = (k) => (batchLocks && batchLocks.every((r) => r.lock[k]) ? batchLocks.map((r) => `${r.client_name || r.client_id || r.trade_id} ${r.lock[k]}`).join(" · ") : null);
   const lockQuote = oneLock?.quoted_buy_rate ?? null;
   // A later fill keeps fill 1's quoted buy rate: shown, not typed
   const fill1Quote = code === "otc.conversion_executed" && pickedRows.length && pickedRows[0].converted?.fills ? pickedRows[0].converted.quoted_buy_rate : null;
@@ -384,8 +388,9 @@ function NewEntryForm({ search }) {
           principal_ngn: sum("principal_ngn"),
           ...(batchLocks.every((l) => l.fee_ngn !== undefined && l.fee_ngn !== null && l.fee_ngn !== "") ? { fee_ngn: sum("fee_ngn") } : {}),
           usd_owed: Math.round(batchLocks.reduce((t, l) => t + Math.floor((Number(l.principal_ngn) / Number(l.client_sell_rate)) * 100) / 100, 0) * 100) / 100,
-          client_sell_rate: batchLocks[0].client_sell_rate,
-          ...(batchLocks[0].quoted_buy_rate ? { quoted_buy_rate: batchLocks[0].quoted_buy_rate } : {}),
+          // Each client converts at its own lock's rates: the server sets the batch's (their blend)
+          client_sell_rate: undefined,
+          ...(batchLocks.every((l) => l.quoted_buy_rate) ? { quoted_buy_rate: undefined } : {}),
         });
     }
     for (const k of link.fromC3 || []) patch[k] = undefined; // the server takes them from the C3
@@ -770,6 +775,10 @@ function NewEntryForm({ search }) {
                       ) : key === "corridor" && code === "otc.conversion_executed" && payload.corridor && new Set(pickedRows.map((r) => r.corridor).filter(Boolean)).size === 1 ? (
                         <Field key={key} label="corridor (from the deposit)">
                           <p className="field flex w-full items-center bg-secondary/40 font-mono">{payload.corridor}</p>
+                        </Field>
+                      ) : (key === "client_sell_rate" || key === "quoted_buy_rate") && legRates(key) ? (
+                        <Field key={key} label={`${key} (each client's rate lock, C1)`}>
+                          <p className="field flex w-full items-center bg-secondary/40 font-mono text-[11.5px] tabular">{legRates(key)}</p>
                         </Field>
                       ) : key === "client_sell_rate" && lockRate ? (
                         <Field key={key} label="client_sell_rate (from the rate lock, C1)">

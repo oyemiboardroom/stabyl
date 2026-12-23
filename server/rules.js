@@ -792,7 +792,18 @@ export const RULES = [
     },
     build(p, ctx) {
       // Batch mode: the platform sends Σ USD owed (each client rounded down individually, guide §9)
-      const { principal, fee, usdOwed, ngnPaid, spread, variance, margin } = c3Economics(p);
+      const legs = Array.isArray(p.legs) && p.legs.length > 1 ? p.legs : null;
+      const fullLegs = legs && legs.every((l) => l.principal_ngn != null && l.principal_ngn !== "");
+      // A batch leg converts at its own lock's client rate and quote (the batch's quote when its lock has none)
+      const legEcon = (l) => ({ ...c3Economics({ principal_ngn: l.principal_ngn, fee_ngn: l.fee_ngn, client_sell_rate: clientSell(l), usd_owed: l.usd_owed, quoted_buy_rate: quotedBuy(l) || quotedBuy(p), actual_buy_rate: actualBuy(p) }), qr: fmtRate(quotedBuy(l) || quotedBuy(p)) });
+      // Locked legs: the batch's spread and variance are the legs' sums, whatever rate the batch shows
+      const { principal, fee, usdOwed, ngnPaid, spread, variance, margin } = (() => {
+        const e = c3Economics(p);
+        if (!fullLegs) return e;
+        const es = legs.map(legEcon);
+        const spread = r2(es.reduce((t, x) => t + x.spread, 0)), variance = r2(es.reduce((t, x) => t + x.variance, 0));
+        return { ...e, spread, variance };
+      })();
       const variant = checkVariant(p);
       checkPayRoute(p);
       // Naira per USD (LCY): the deal rate as it is, or through the day's EUR / GBP rate
@@ -803,16 +814,16 @@ export const RULES = [
       // Each revenue line shows its formula (NGN figures are converted at the deal rate, @ actual)
       const ar = fmtRate(actualBuy(p)), qr = fmtRate(quotedBuy(p));
       const ccy = payCcy(p);
-      const revenue = (e, dims = {}, tag = "") => [
+      const revenue = (e, dims = {}, tag = "", q = e.qr || qr) => [
         e.variance >= 0
-          ? L("40190", "D", "NGN", e.variance, dims, `Execution variance${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × (${ar} − ${qr}) @ ${ar}`, { fx })
-          : L("40190", "C", "NGN", -e.variance, dims, `Execution variance (favourable)${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × (${qr} − ${ar}) @ ${ar}`, { fx }),
+          ? L("40190", "D", "NGN", e.variance, dims, `Execution variance${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × (${ar} − ${q}) @ ${ar}`, { fx })
+          : L("40190", "C", "NGN", -e.variance, dims, `Execution variance (favourable)${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × (${q} − ${ar}) @ ${ar}`, { fx }),
         ...payLine(p, ctx, payAcct(p), "C", e.usdOwed, dims, `${ccy} owed to beneficiary${tag}`),
         L("40120", "C", "NGN", e.fee, dims, `Customer fee${tag}: NGN ${fmtAmt(e.fee)} @ ${ar}`, { fx }),
         // Quoted rate above the client rate: the trade is priced at a loss, so the spread is a debit
         e.spread >= 0
-          ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}: NGN ${fmtAmt(e.principal)} − ${ccy} ${fmtAmt(e.usdOwed)} × ${qr} @ ${ar}`, { fx })
-          : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative)${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × ${qr} − NGN ${fmtAmt(e.principal)} @ ${ar}`, { fx }),
+          ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}: NGN ${fmtAmt(e.principal)} − ${ccy} ${fmtAmt(e.usdOwed)} × ${q} @ ${ar}`, { fx })
+          : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative)${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × ${q} − NGN ${fmtAmt(e.principal)} @ ${ar}`, { fx }),
       ];
       const clientFunds = (amount, c, dims = {}, tag = "") =>
         prefunded
@@ -821,13 +832,10 @@ export const RULES = [
       // A batch C3 (legs set by the server): one set of lines per client trade, with its CUSTOMER
       // and trade ID, so client money and revenue reconcile per client. Legs without a rate lock
       // split only the client funds; their revenue stays at batch level.
-      const legs = Array.isArray(p.legs) && p.legs.length > 1 ? p.legs : null;
       // A later fill of a partial fill (parent_trade_id and fill_seq, set by the server)
       const fill = Number(p.fill_seq) > 1 ? { of: p.trade_id, n: Number(p.fill_seq) } : null;
       const fillTag = fill ? ` – fill ${fill.n}` : "";
-      const fullLegs = legs && legs.every((l) => l.principal_ngn != null && l.principal_ngn !== "");
       const legTag = (l) => ` – ${l.trade_id || l.key}${p.trade_id ? ` (batch ${p.trade_id})` : ""}`;
-      const legEcon = (l) => c3Economics({ principal_ngn: l.principal_ngn, fee_ngn: l.fee_ngn, client_sell_rate: clientSell(l), usd_owed: l.usd_owed, quoted_buy_rate: quotedBuy(p), actual_buy_rate: actualBuy(p) });
       const lines = legs
         ? [
             ...legs.flatMap((l) =>
@@ -881,6 +889,7 @@ export const RULES = [
                   return [
                     [`${who}: principal + fee`, r2(e.principal + e.fee), "NGN"],
                     [`${who}: USD owed`, e.usdOwed, "USD"],
+                    [`${who}: client rate ${fmtRate(clientSell(l))}, quoted ${e.qr}`, "", ""],
                     [`${who}: spread + fee`, r2(e.spread + e.fee), "NGN"],
                   ];
                 })

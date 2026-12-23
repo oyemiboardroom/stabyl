@@ -3768,7 +3768,7 @@
     },
     {
       "name": "09 Daily batch",
-      "description": "Three clients lock and pay; one C3 converts the three deposits together (funding_journal_ids). It gets a trade ID of its own, which B1, B2 and C4 use. 21010 clears by client; the payout clears 21020 by client.",
+      "description": "Three clients lock at different client rates and quotes, and pay; one C3 converts the three deposits together (funding_journal_ids), each client at its own lock's rates (the C3 sends neither rate). It gets a trade ID of its own, which B1, B2 and C4 use. 21010 clears by client; the payout clears 21020 by client.",
       "item": [
         {
           "name": "C1 Client 1 locks USD 5,000",
@@ -3845,7 +3845,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-SC-09-C1-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"corridor\": \"NGN-USD\",\n    \"destination_amount\": 3000,\n    \"fee_ngn\": 1500,\n    \"client_sell_rate\": 1450,\n    \"quoted_buy_rate\": 1430,\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-SC-09-C1-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"corridor\": \"NGN-USD\",\n    \"destination_amount\": 3000,\n    \"fee_ngn\": 1500,\n    \"client_sell_rate\": 1460,\n    \"quoted_buy_rate\": 1425,\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -3892,7 +3892,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-SC-09-C1-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1090\",\n    \"client_name\": \"Benue Pharma Ltd\",\n    \"corridor\": \"NGN-USD\",\n    \"destination_amount\": 2000,\n    \"fee_ngn\": 1000,\n    \"client_sell_rate\": 1450,\n    \"quoted_buy_rate\": 1430,\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-SC-09-C1-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1090\",\n    \"client_name\": \"Benue Pharma Ltd\",\n    \"corridor\": \"NGN-USD\",\n    \"destination_amount\": 2000,\n    \"fee_ngn\": 1000,\n    \"client_sell_rate\": 1440,\n    \"quoted_buy_rate\": 1432,\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -3986,7 +3986,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-09-C2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t09b}}\",\n    \"amount_ngn\": 4351500\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-09-C2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t09b}}\",\n    \"amount_ngn\": 4381500\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -4033,7 +4033,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-09-C2-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t09c}}\",\n    \"amount_ngn\": 2901000\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-09-C2-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t09c}}\",\n    \"amount_ngn\": 2881000\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -4067,7 +4067,12 @@
                   "const has = (no) => lines(no).length > 0;",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t09\", r.payload.trade_id);",
                   "pm.test(\"three legs\", () => pm.expect((r.payload.legs || []).length).to.eql(3));",
-                  "pm.test(\"Cr 21020 USD 10,000\", () => pm.expect(cr('21020')).to.eql(10000));"
+                  "pm.test(\"Cr 21020 USD 10,000\", () => pm.expect(cr('21020')).to.eql(10000));",
+                  "pm.test(\"client 1 spread at its own lock: 5,000 × (1450 − 1430)\", () => pm.expect(lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1042').amount_fcy).to.eql(100000));",
+                  "pm.test(\"client 2 spread at its own lock: 3,000 × (1460 − 1425)\", () => pm.expect(lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1077').amount_fcy).to.eql(105000));",
+                  "pm.test(\"client 3 spread at its own lock: 2,000 × (1440 − 1432)\", () => pm.expect(lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1090').amount_fcy).to.eql(16000));",
+                  "pm.test(\"batch client rate = blend, 14,510,000 ÷ 10,000\", () => pm.expect(r.payload.client_sell_rate).to.eql(1451));",
+                  "pm.test(\"batch quoted rate = blend weighted by USD\", () => pm.expect(r.payload.quoted_buy_rate).to.eql(1428.9));"
                 ]
               }
             }
@@ -4082,7 +4087,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.conversion_executed\",\n  \"external_id\": \"PM-SC-09-C3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"funding_journal_ids\": [\n      \"{{j09a}}\",\n      \"{{j09b}}\",\n      \"{{j09c}}\"\n    ],\n    \"principal_ngn\": 14500000,\n    \"fee_ngn\": 5000,\n    \"usd_owed\": 10000,\n    \"client_sell_rate\": 1450,\n    \"quoted_buy_rate\": 1430,\n    \"actual_buy_rate\": 1435,\n    \"route\": \"B-DIRECT\",\n    \"rail\": \"LP01\",\n    \"corridor\": \"NGN-USD\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.conversion_executed\",\n  \"external_id\": \"PM-SC-09-C3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"funding_journal_ids\": [\n      \"{{j09a}}\",\n      \"{{j09b}}\",\n      \"{{j09c}}\"\n    ],\n    \"principal_ngn\": 14510000,\n    \"fee_ngn\": 5000,\n    \"usd_owed\": 10000,\n    \"actual_buy_rate\": 1435,\n    \"route\": \"B-DIRECT\",\n    \"rail\": \"LP01\",\n    \"corridor\": \"NGN-USD\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"

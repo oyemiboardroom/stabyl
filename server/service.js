@@ -1801,7 +1801,7 @@ function resolveFunding(event, excludeId) {
           client_id: lock?.client_id || cp.client_id || null,
           client_name: lock?.client_name || cp.client_name || null,
           sources: ids,
-          ...(lock ? { principal_ngn: ngn(lock.principal_ngn), fee_ngn: ngn(lock.fee_ngn), fee_locked: hasValue(lock.fee_ngn), client_sell_rate: Number(clientSell(lock)), usd_owed: lockUsdOwed(lock) } : {}),
+          ...(lock ? { principal_ngn: ngn(lock.principal_ngn), fee_ngn: ngn(lock.fee_ngn), fee_locked: hasValue(lock.fee_ngn), client_sell_rate: Number(clientSell(lock)), quoted_buy_rate: Number(quotedBuy(lock)) || null, usd_owed: lockUsdOwed(lock) } : {}),
           amount_ngn: prefundedLot ? null : openIn(lotBook, "21010", true),
           lotBook,
         };
@@ -1822,6 +1822,27 @@ function resolveFunding(event, excludeId) {
         } else if (Math.abs(sum("fee_ngn") - ngn(p.fee_ngn)) > 0.005) errors.push(`fee_ngn ${fmtNum(ngn(p.fee_ngn))} doesn't match the batch's rate locks: ${list("fee_ngn")} = ${fmtNum(sum("fee_ngn"))}`);
         if (p.usd_owed === undefined || p.usd_owed === null || p.usd_owed === "") p.usd_owed = sum("usd_owed");
         else if (Math.abs(ngn(p.usd_owed) - sum("usd_owed")) > 0.005) errors.push(`usd_owed ${fmtNum(ngn(p.usd_owed))} doesn't match the batch's rate locks (each client rounded down): ${list("usd_owed")} = ${fmtNum(sum("usd_owed"))}`);
+        // Each client converts at its own lock's rates: the leg carries them (a lock without a quote
+        // takes the batch's quoted_buy_rate). The batch's own rates are then the blend: Σ principal ÷
+        // Σ USD owed, and the quote weighted by USD owed. Left out they are filled in; a value sent
+        // must be the locks' common rate or that blend.
+        const blendOf = (k, rate) => {
+          const rates = legs.map((l) => Number(l[k]));
+          const same = rates.every((r) => Math.abs(r - rates[0]) < 1e-9);
+          const value = same ? rates[0] : Math.round(rate() * 1e6) / 1e6;
+          if (!hasValue(p[k])) {
+            p[k] = value;
+            if (!same) warnings.push(`${k} differs by client (${legs.map((l) => `${l.key} ${l[k]}`).join(", ")}): each client converts at its own lock's; the batch shows the blend, ${value}`);
+          } else if (Math.abs(Number(p[k]) - value) > 1e-6)
+            errors.push(
+              same
+                ? `${k} ${p[k]} doesn't match the batch's rate locks (${value}). Leave it out to take theirs`
+                : `${k} ${p[k]}: the batch's rate locks differ by client (${legs.map((l) => `${l.key} ${l[k]}`).join(", ")}), and each converts at its own. Leave it out`,
+            );
+        };
+        blendOf("client_sell_rate", () => sum("principal_ngn") / sum("usd_owed"));
+        if (legs.every((l) => l.quoted_buy_rate)) blendOf("quoted_buy_rate", () => legs.reduce((t, l) => t + ngn(l.usd_owed) * l.quoted_buy_rate, 0) / sum("usd_owed"));
+        else if (hasValue(p.quoted_buy_rate)) for (const l of legs) if (!l.quoted_buy_rate) l.quoted_buy_rate = Number(p.quoted_buy_rate);
         if (!prefundedLot)
           for (const l of legs) {
             const due = r2(l.principal_ngn + l.fee_ngn);

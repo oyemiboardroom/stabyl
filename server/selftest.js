@@ -1429,6 +1429,27 @@ check("batch C3 split per client: each client's 21010 clears by CUSTOMER; revenu
   assert.equal(c3.documents[0].lines.filter((l) => l.account_no === "40110").length, 3, "spread per client");
 });
 
+check("batch C3 with different locks: each client at its own client rate and quote; the batch's spread is the legs' sum", () => {
+  const rates = (ngn) => ({ ...DEFAULT_RATES, NGN: ngn, CNGN: ngn });
+  const mk = (id, cl, amt) => ({ ...buildJournal({ event_type: "otc.client_deposit", external_id: id, value_date: "2026-12-12", payload: { amount_ngn: amt, client_id: cl, corridor: "NGN-USD" } }, { rates: rates(1435), docNoFactory: () => id, book: () => null }), id, funding: null });
+  const spec = [["D1", "CL-1", 5000, 1450, 1430, 2500], ["D2", "CL-2", 3000, 1460, 1425, 1500], ["D3", "CL-3", 2000, 1440, 1432, 1000]];
+  const deps = spec.map(([id, cl, usd, rate, , fee]) => mk(id, cl, usd * rate + fee));
+  const legs = spec.map(([key, client_id, usd, rate, quote, fee]) => ({ key, trade_id: key, client_id, sources: [key], principal_ngn: usd * rate, fee_ngn: fee, client_sell_rate: rate, quoted_buy_rate: quote, usd_owed: usd, amount_ngn: usd * rate + fee }));
+  const p = { principal_ngn: 14630000, fee_ngn: 5000, usd_owed: 10000, client_sell_rate: 1463, quoted_buy_rate: 1428.9, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", legs };
+  const c3 = buildJournal({ event_type: "otc.conversion_executed", external_id: "B", value_date: "2026-12-12", payload: p }, { rates: rates(1435), docNoFactory: () => "B", book: lotFrom(deps, ["D1", "D2", "D3"]), lotBooks: Object.fromEntries(legs.map((l) => [l.key, lotFrom(deps, [l.key])])) });
+  assert.deepEqual(c3.errors, []);
+  const lines = c3.documents[0].lines;
+  for (const [, cl, usd, rate, quote] of spec) {
+    const sp = lines.find((l) => l.account_no === "40110" && l.dims.CUSTOMER === cl);
+    assert.equal(sp.amount_fcy, usd * rate - usd * quote, `${cl} spread at its own quote`);
+    assert.ok(sp.description.includes(`× ${quote}`), sp.description);
+    const v = lines.find((l) => l.account_no === "40190" && l.dims.CUSTOMER === cl);
+    assert.equal(v.amount_fcy, usd * (1435 - quote), `${cl} variance against its own quote`);
+  }
+  const memo = Object.fromEntries(c3.memo.rows.map((r) => [r[0], r[1]]));
+  assert.equal(memo["Expected spread (40110)"], spec.reduce((t, [, , usd, rate, quote]) => t + usd * (rate - quote), 0), "batch spread = Σ legs");
+});
+
 check("a payout clears 21020 by client: one line per batch client (payout_split)", () => {
   const split = [{ client_id: "CL-1", trade_id: "T1", usd: 6896.55 }, { client_id: "CL-2", trade_id: "T2", usd: 10344.82 }];
   const j = buildJournal({ event_type: "otc.bridge_payout", external_id: "PO", value_date: "2026-12-12", payload: { usd_amount: 17241.37, payments: 2, route: "A", corridor: "NGN-USD", payout_split: split } }, { rates: DEFAULT_RATES, docNoFactory: () => "PO" });
