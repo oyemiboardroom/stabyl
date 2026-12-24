@@ -518,8 +518,15 @@ export function orderMatchTerms(p) {
   const base = String(p.base_asset || "").trim().toUpperCase(), quote = String(p.quote_asset || "").trim().toUpperCase();
   if (!base || !quote) throw new Error("base_asset and quote_asset are required");
   if (base === quote) throw new Error(`base and quote are both ${base}`);
-  const baseAmt = r2(num(p.base_amount)), quoteAmt = r2(num(p.quote_amount));
-  if (!(baseAmt > 0) || !(quoteAmt > 0)) throw new Error("base_amount and quote_amount must be more than 0");
+  const baseAmt = r2(num(p.base_amount));
+  if (!(baseAmt > 0)) throw new Error("base_amount must be more than 0");
+  // Entered at a rate (quote per base): the quote amount is base × rate; a platform may send quote_amount instead
+  const rate = num(p.quote_rate);
+  const sentQuote = p.quote_amount !== undefined && p.quote_amount !== null && p.quote_amount !== "";
+  if (!sentQuote && !(rate > 0)) throw new Error("quote_rate (quote per base) is required, or quote_amount");
+  const quoteAmt = sentQuote ? r2(num(p.quote_amount)) : r2(baseAmt * rate);
+  if (!(quoteAmt > 0)) throw new Error("quote_amount must be more than 0");
+  if (sentQuote && rate > 0 && Math.abs(quoteAmt - baseAmt * rate) > 0.01 + baseAmt * rate * 1e-6) throw new Error(`quote_amount ${quoteAmt} isn't base_amount × quote_rate (${r2(baseAmt * rate)}): send one of them`);
   const side = String(p.credit_side || "").trim().toLowerCase();
   if (side && side !== "buyer" && side !== "seller") throw new Error("credit_side is buyer, seller or empty");
   const desk = buyer === PRO_DESK ? "buyer" : seller === PRO_DESK ? "seller" : null;
@@ -2542,10 +2549,10 @@ export const RULES = [
     product: "PRO",
     title: "Order matched on the order book (client to client, Atrium, the OTC desk)",
     description:
-      "Orders match and settle at once; the buyer gets base_amount of base_asset and pays quote_amount of quote_asset. Each match moves the two clients' balances on 21110 (CUSTOMER on each line). Each external side pays its trading fee on the asset it receives: Dr 21110 / Cr 40210 (COUNTERPARTY EXTERNAL, or LP), at the client's own rate (Clients) or the console's default (5 bps); the server fills buyer_fee / seller_fee unless sent. The OTC desk and Atrium (the market maker) pay none. buyer_id or seller_id DESK is the OTC desk (a maker and taker on the exchange): its own side is its OTC step's (A2, C3R, U1; otc_trade_id links it), so only the client opposite it posts, against client money. credit_side (buyer or seller) is a credit-backed order: the credit client needs the privilege (Clients) and headroom in its USD limit; what it owes is Dr 11710 instead of its balance, the asset it gets is reserved (no withdrawal) until it pays (T6) or, after the credit terms (48 hours), Stabyl closes it out at spot (T7).",
+      "Orders match and settle at once (trade_date is the day it matched; empty is today); the buyer gets base_amount of base_asset and pays base_amount × quote_rate (quote per base) of quote_asset (a platform may send quote_amount instead). Each match moves the two clients' balances on 21110 (CUSTOMER on each line). Each external side pays its trading fee on the asset it receives: Dr 21110 / Cr 40210 (COUNTERPARTY EXTERNAL, or LP), at the client's own rate (Clients) or the console's default (5 bps); the server fills buyer_fee / seller_fee unless sent. The OTC desk and Atrium (the market maker) pay none. COUNTERPARTY comes from the two sides (DESK, else ATRIUM, else LP, else EXTERNAL). buyer_id or seller_id DESK is the OTC desk (a maker and taker on the exchange): its own side is its OTC step's (A2, C3R, U1; otc_trade_id links it), so only the client opposite it posts, against client money. credit_side (buyer or seller) is a credit-backed order: the credit client needs the privilege (Clients) and headroom in its USD limit; what it owes is Dr 11710 instead of its balance, the asset it gets is reserved (no withdrawal) until it pays (T6) or, after the credit terms (48 hours), Stabyl closes it out at spot (T7).",
     entities: ["STABYL-PAY"],
-    required: ["buyer_id", "seller_id", "base_asset", "base_amount", "quote_asset", "quote_amount"],
-    sample: { trade_ref: "PRO-TB-551201", buyer_id: "CL-2201", buyer_name: "Okafor Ventures", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_amount: 7250000, counterparty: "EXTERNAL", credit_side: "" },
+    required: ["buyer_id", "seller_id", "base_asset", "base_amount", "quote_asset"], // and quote_rate (or quote_amount)
+    sample: { trade_ref: "PRO-TB-551201", trade_date: "2026-12-10", buyer_id: "CL-2201", buyer_name: "Okafor Ventures", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_rate: 1450, credit_side: "" },
     build(p) {
       const t = orderMatchTerms(p);
       const lines = [];
@@ -2580,19 +2587,23 @@ export const RULES = [
         common: { PRODUCT: "PRO", ...(p.counterparty || t.desk ? { COUNTERPARTY: p.counterparty || "DESK" } : {}) },
         documents: [{ company: "STABYL-PAY", lines }],
         headline: { amount: t.baseAmt, currency: t.base, counterparty: `${p.seller_name || t.seller} → ${p.buyer_name || t.buyer}` },
-        ...(c
-          ? {
-              memo: {
-                title: "Credit-backed order",
-                rows: [
+        memo: {
+          title: c ? "Credit-backed order" : "Match",
+          rows: [
+            ...(p.trade_date ? [["Trade date", p.trade_date, ""]] : []),
+            [`${t.base} to the buyer`, t.baseAmt, t.base],
+            [`Rate (${t.quote} per ${t.base})`, t.price, ""],
+            [`Quote amount: ${t.quote} to the seller (base × rate)`, t.quoteAmt, t.quote],
+            ...[["buyer", t.base], ["seller", t.quote]].filter(([side]) => num(p[`${side}_fee`]) > 0).map(([side, asset]) => [`${side === "buyer" ? "Buyer" : "Seller"}'s trading fee${num(p[`${side}_fee_bps`]) ? ` (${p[`${side}_fee_bps`]} bps)` : ""}`, r2(num(p[`${side}_fee`])), asset]),
+            ...(c
+              ? [
                   [`Owed by ${c.client} (11710)`, c.owed.amount, c.owed.asset],
                   [`Reserved for ${c.client} until it pays`, c.reserved.amount, c.reserved.asset],
-                  ["Price", t.price, `${t.quote} per ${t.base}`],
                   ...(p.due_at ? [["Due by (then closed out at spot, T7)", p.due_at, ""]] : []),
-                ],
-              },
-            }
-          : {}),
+                ]
+              : []),
+          ],
+        },
       };
     },
   },
@@ -2681,26 +2692,30 @@ export const RULES = [
     step: "T6",
     product: "PRO",
     title: "Credit client pays",
-    description: "The credit client funds the trade: Dr the asset's client-money account (HOLDER = CLIENT) / Cr 11710. 11710 is relieved at its carrying value; a rate move since T5 goes to 79010. client_account picks another client-money account for the asset (10450 for USD into Augustus).",
+    description: "The credit client funds the trade. funded_from EXTERNAL (new funds come in): Dr the asset's client-money account (HOLDER = CLIENT) / Cr 11710; client_account picks another client-money account for the asset (10450 for USD into Augustus). funded_from BALANCE (from what it already holds on Stabyl Pro): Dr 21110 (the client, in the asset) / Cr 11710; no money moves, the client money it held now backs the counterparty's credit, and the console checks the balance first. 11710 is relieved at its carrying value; a rate move since the trade goes to 79010.",
     entities: ["STABYL-PAY"],
     required: ["asset", "amount"],
-    sample: { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 },
+    sample: { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000, funded_from: "EXTERNAL" },
     build(p, ctx) {
       const amt = r2(num(p.amount));
-      const acct = clientMoneyAccount(p.asset, p.client_account);
+      const fromBalance = String(p.funded_from || "EXTERNAL").toUpperCase() === "BALANCE";
+      const acct = fromBalance ? "21110" : clientMoneyAccount(p.asset, p.client_account);
       const open = openReceivable(ctx, "11710", p.asset);
+      if (fromBalance && p.client_account) throw new Error("client_account is for new funds: funded_from BALANCE takes the client's balance on 21110");
       return {
         common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
         documents: [
           {
             company: "STABYL-PAY",
             lines: [
-              L(acct, "D", p.asset, amt, moneyDims(acct, p.asset, "CLIENT"), `Credit client paid ${p.trade_ref || ""}`.trim()),
+              fromBalance
+                ? L("21110", "D", p.asset, amt, { ASSET: p.asset }, `Credit client paid from its balance ${p.trade_ref || ""}`.trim())
+                : L(acct, "D", p.asset, amt, moneyDims(acct, p.asset, "CLIENT"), `Credit client paid ${p.trade_ref || ""}`.trim()),
               ...settleReceivable(ctx, "11710", p.asset, amt, r2(amt / ctx.rate(p.asset)), { ASSET: p.asset }, "Credit trade funded", "Realised FX on 11710"),
             ],
           },
         ],
-        warnings: amt > open + 0.005 ? [`11710 has ${open} ${p.asset} open before this payment; the excess ${r2(amt - open)} belongs on the client's balance as a deposit`] : [],
+        warnings: amt > open + 0.005 ? [fromBalance ? `11710 has ${open} ${p.asset} open before this payment: pay no more than that from the balance` : `11710 has ${open} ${p.asset} open before this payment; the excess ${r2(amt - open)} belongs on the client's balance as a deposit`] : [],
         headline: { amount: amt, currency: p.asset, counterparty: p.client_name || p.client_id },
       };
     },
@@ -3702,8 +3717,8 @@ const RULE_OPTIONS = {
   "pro.trading_fee": { asset: PRO_ASSETS, counterparty: ["EXTERNAL", "LP"] }, // Atrium and the desk pay no trading fee
   "pro.fee_sweep": { asset: PRO_ASSETS },
   "pro.credit_trade": { asset: PRO_ASSETS, counterparty: ["ATRIUM", "EXTERNAL"] },
+  "pro.credit_trade_funded": { asset: PRO_ASSETS, funded_from: ["EXTERNAL", "BALANCE"] },
   "pro.order_match": { base_asset: PRO_ASSETS, quote_asset: PRO_ASSETS, counterparty: ["EXTERNAL", "ATRIUM", "DESK", "LP"], credit_side: ["BUYER", "SELLER"] },
-  "pro.credit_trade_funded": { asset: PRO_ASSETS },
   "pro.credit_trade_closeout": { asset: PRO_ASSETS },
   "pro.ngn_withdrawal": { presentation: ["GROSS", "NET"] },
   "pro.usd_withdrawal": { payment_rail: BRIDGE_RAILS },

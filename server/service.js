@@ -2525,7 +2525,21 @@ function resolveProCredit(event, excludeId) {
     }
     p.buyer_id = m.buyer;
     p.seller_id = m.seller;
-    if (!p.executed_at) p.executed_at = now();
+    // Kept on the journal: the quote amount (base × rate) and the rate it was entered at
+    p.quote_amount = m.quoteAmt;
+    if (!hasValue(p.quote_rate)) p.quote_rate = m.price;
+    // The trade date: the day it matched. executed_at (the platform's time) gives it when sent;
+    // a trade date alone is that day's start, or now when it is today. Credit terms run from executed_at
+    const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ""));
+    if (hasValue(p.trade_date) && !isDay(p.trade_date)) errors.push(`trade_date ${p.trade_date} is not a date (YYYY-MM-DD)`);
+    else {
+      const todayUtc = now().slice(0, 10);
+      if (!p.executed_at) p.executed_at = !hasValue(p.trade_date) || p.trade_date === todayUtc ? now() : `${p.trade_date}T00:00:00.000Z`;
+      const execDay = String(p.executed_at).slice(0, 10);
+      if (!hasValue(p.trade_date)) p.trade_date = execDay;
+      else if (p.trade_date !== execDay) errors.push(`trade_date ${p.trade_date} is not the day of executed_at (${p.executed_at})`);
+      if (p.trade_date > todayUtc) errors.push(`trade_date ${p.trade_date} is in the future`);
+    }
     for (const side of ["buyer", "seller"]) {
       const id = p[`${side}_id`];
       if (id === PRO_DESK) {
@@ -2580,6 +2594,13 @@ function resolveProCredit(event, excludeId) {
       p[`${k}_counterparty`] = c?.pro_role === "LP" ? "LP" : "EXTERNAL";
       feeOf[side] = ngn(p[k]);
     }
+    // COUNTERPARTY (the dimension on 40210) comes from the two sides: the OTC desk, else Atrium, else
+    // an LP, else EXTERNAL
+    const roleOf = (id) => (id === PRO_DESK ? "DESK" : clientById(id)?.pro_role || "EXTERNAL");
+    const roles = [roleOf(m.buyer), roleOf(m.seller)];
+    const cpty = ["DESK", "ATRIUM", "LP"].find((r) => roles.includes(r)) || "EXTERNAL";
+    if (hasValue(p.counterparty) && String(p.counterparty).toUpperCase() !== cpty) warnings.push(`counterparty ${p.counterparty} as sent; the sides make it ${cpty}`);
+    p.counterparty = cpty;
     if (m.credit) {
       const c = m.credit;
       p.credit_side = c.side;
@@ -2607,6 +2628,7 @@ function resolveProCredit(event, excludeId) {
       p.asset = ct.owed_asset;
       if (ct.open <= 0.005) errors.push(`Nothing is open on ${p.trade_ref}: it's paid or closed out`);
       if (t === PRO.T6 && !hasValue(p.amount)) p.amount = ct.open;
+      if (t === PRO.T6 && String(p.funded_from || "").toUpperCase() === "BALANCE" && ngn(p.amount) - ct.open > 0.005) errors.push(`Pays ${ct.owed_asset} ${fmtNum(ngn(p.amount))} from the balance; ${fmtNum(ct.open)} is open on ${p.trade_ref}`);
       if (t === PRO.T7) {
         delete p.recovered;
         delete p.written_off;
@@ -2620,6 +2642,20 @@ function resolveProCredit(event, excludeId) {
         if (ct.due_at && now() < ct.due_at) warnings.push(`${p.trade_ref} isn't due until ${ct.due_at.slice(0, 16).replace("T", " ")} UTC: the client can still pay (T6)`);
         if (!hasValue(p.spot_rate)) warnings.push("No spot_rate: the reserved asset is valued at today's rate; send the rate it was sold at");
       }
+    }
+  }
+  // T6 from the client's balance: it must hold the amount in the asset (posted and staged, less what's
+  // reserved against its other credit-backed orders)
+  if (t === PRO.T6 && String(p.funded_from || "").toUpperCase() === "BALANCE") {
+    const id = p.client_id;
+    const asset = String(p.asset || "").toUpperCase();
+    if (!id) errors.push("Pick the client: paying from its balance draws on its 21110 balance");
+    else if (asset) {
+      const bal = r2(-liveJournals(excludeId).flatMap(spLinesOf).filter((l) => l.account_no === "21110" && l.dims?.CUSTOMER === id && (l.dims?.ASSET || l.currency) === asset).reduce((s2, l) => s2 + (l.debit > 0 ? 1 : -1) * (Number(l.amount_fcy) || 0), 0));
+      const held = r2(proReserved(excludeId).filter((r) => r.customer === id && r.asset === asset).reduce((s2, r) => s2 + r.amount, 0));
+      const free = r2(bal - held);
+      if (ngn(p.amount) - free > 0.005)
+        errors.push(`${id} has ${asset} ${fmtNum(Math.max(bal, 0))} on 21110${held > 0.005 ? ` (${asset} ${fmtNum(held)} reserved against its credit-backed orders)` : ""}; paying ${asset} ${fmtNum(ngn(p.amount))} from it leaves ${asset} ${fmtNum(ngn(p.amount) - Math.max(free, 0))} short: the client sends new funds (funded_from EXTERNAL)`);
     }
   }
   event.payload = p;
@@ -3480,7 +3516,7 @@ export function proTracker(query = {}) {
     c.steps.push({ j, m });
     if (j.event_type === "pro.credit_trade") c.counterparty = p.counterparty || c.counterparty;
     if (isCreditMatch(j)) {
-      c.counterparty = p.counterparty || (p.credit_side === "buyer" ? p.seller_name || p.seller_id : p.buyer_name || p.buyer_id);
+      c.counterparty = p.credit_side === "buyer" ? p.seller_name || p.seller_id : p.buyer_name || p.buyer_id;
       c.asset = p.owed_asset;
     }
     c.client_name = c.client_name || p.client_name || null;
@@ -3506,7 +3542,7 @@ export function proTracker(query = {}) {
     const actions =
       open > 0.005 && t5
         ? [
-            { kind: "next", code: "T6", event_type: "pro.credit_trade_funded", label: "Client pays", prefill: { ...who, amount: open } },
+            { kind: "next", code: "T6", event_type: "pro.credit_trade_funded", label: "Client pays", prefill: { ...who, amount: open, funded_from: "EXTERNAL" } /* new funds or its balance: funded_from on the form */ },
             ct
               ? { kind: "closeout", code: "T7", event_type: "pro.credit_trade_closeout", label: ct.overdue ? "Default: close out at spot" : "Close out at spot", prefill: { ...who, amount: open, sold_amount: ct.reserved_left, spot_rate: "", recovered: "", written_off: "" } }
               : { kind: "closeout", code: "T7", event_type: "pro.credit_trade_closeout", label: "Close out", prefill: { ...who, amount: open, recovered: open, written_off: 0 } },

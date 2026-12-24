@@ -994,9 +994,18 @@ check("Stabyl Pro T1: each match moves the two clients' balances; against the OT
   assert.equal(c.lines.find((l) => l.account_no === "11710").dims.CUSTOMER, "CL-2290");
   assert.equal(on.call(null, "21110", "C", "NGN", "CL-2207") && c.lines.find((l) => l.account_no === "21110" && l.currency === "NGN" && l.credit > 0).dims.CUSTOMER, "CL-2207");
   assert.ok(!c.lines.some((l) => l.account_no === "21110" && l.dims.CUSTOMER === "CL-2290" && l.debit > 0), "the credit client's balance isn't debited");
-  assert.deepEqual(cr.memo.rows.slice(0, 2).map((r) => [r[1], r[2]]), [[7250000, "NGN"], [5000, "USDT"]]);
+  assert.ok(cr.memo.rows.some((r) => r[0].startsWith("Owed by CL-2290") && r[1] === 7250000 && r[2] === "NGN"));
+  assert.ok(cr.memo.rows.some((r) => r[0].startsWith("Reserved for CL-2290") && r[1] === 5000 && r[2] === "USDT"));
   assert.match(build("pro.order_match", { ...m, seller_id: "DESK", credit_side: "BUYER" }).errors[0], /can't be against the OTC desk/);
   assert.match(build("pro.order_match", { ...m, seller_id: "CL-2201" }).errors[0], /both CL-2201/);
+  // Entered at a rate: quote_amount is base × rate, shown in the memo
+  const { quote_amount, ...atRate } = m;
+  const r = build("pro.order_match", { ...atRate, quote_rate: 1450 });
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.documents[0].lines.find((l) => l.account_no === "21110" && l.currency === "NGN" && l.debit > 0).amount_fcy, 7250000);
+  assert.ok(r.memo.rows.some((row) => row[1] === 7250000 && row[2] === "NGN"), "the quote amount is in the memo");
+  assert.match(build("pro.order_match", { ...m, quote_rate: 1500 }).errors[0], /isn't base_amount × quote_rate/);
+  assert.match(build("pro.order_match", atRate).errors[0], /quote_rate/);
   assert.ok(build("pro.order_match", { ...m, credit_side: "maybe" }).errors.some((e) => /credit_side/.test(e)));
 });
 
@@ -1036,6 +1045,21 @@ check("Stabyl Pro T7 at spot: the reserved asset is taken, what's owed funded, t
   assert.equal(build("pro.credit_trade_closeout", { ...p, default_fee_pct: 0, spot_rate: 1500 }).documents[0].lines.some((l) => l.account_no === "40270"), false);
   // A legacy T7 still needs recovered
   assert.match(build("pro.credit_trade_closeout", { trade_ref: "X", client_id: "CL-2291", asset: "USDC", amount: 100 }).errors[0], /recovered is required/);
+});
+
+check("T6: the credit client pays with new funds (client money in) or from its balance (21110)", () => {
+  const p = { trade_ref: "PRO-CR-1", client_id: "CL-2290", asset: "NGN", amount: 1450000 };
+  const ext = build("pro.credit_trade_funded", { ...p, funded_from: "EXTERNAL" }).documents[0];
+  assert.ok(line(ext, "10410").debit > 0, "new naira into client money");
+  assert.ok(line(ext, "11710").credit > 0);
+  assert.equal(ext.lines.some((l) => l.account_no === "21110"), false);
+  const bal = build("pro.credit_trade_funded", { ...p, funded_from: "BALANCE" }).documents[0];
+  assert.equal(bal.totals.debit, bal.totals.credit);
+  assert.equal(line(bal, "21110").amount_fcy, 1450000, "off the client's balance");
+  assert.equal(line(bal, "21110").dims.CUSTOMER, "CL-2290");
+  assert.equal(bal.lines.some((l) => l.account_no === "10410"), false, "no money moves");
+  assert.match(build("pro.credit_trade_funded", { ...p, funded_from: "BALANCE", client_account: "10410" }).errors[0], /client_account is for new funds/);
+  assert.ok(build("pro.credit_trade_funded", { ...p, funded_from: "CARD" }).errors.some((e) => /funded_from must be/.test(e)));
 });
 
 check("Withdrawals can't touch what's reserved against an open credit-backed order", () => {

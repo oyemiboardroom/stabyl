@@ -42,6 +42,9 @@ const ENUMS = {
   account: ["BRIDGE", "AUGUSTUS"],
   to_account: ["10323", "10325"],
   holder: ["CLIENT", "OWN"],
+  // T6: where the client's payment comes from
+  funded_from: ["EXTERNAL", "BALANCE"],
+  credit_side: ["BUYER", "SELLER"],
 };
 // Rules where the client starts a trade: picking one fills its default route and corridor
 const STARTS_TRADE = ["otc.rate_agreed", "otc.client_deposit"];
@@ -50,6 +53,7 @@ const OPTION_LABELS = {
   account: { BRIDGE: "Bridge balance (10330)", AUGUSTUS: "Augustus FBO (10450)" },
   to_account: { 10323: "DFNS wallet – OUSD (10323)", 10325: "Bridge wallets – OUSD (10325)" },
   holder: { CLIENT: "Client funds", OWN: "Stabyl's own" },
+  funded_from: { EXTERNAL: "New funds from outside (into client money)", BALANCE: "From the client's Stabyl Pro balance (21110)" },
   received_into: { KONGAPAY: "KongaPay (10130)", WEMA: "Wema (10140)", PROVIDUS: "Providus (10141)", KONGAPAY_DIRECT: "KongaPay direct (11110)" },
   from: { WEMA: "Wema (10140)", PROVIDUS: "Providus (10141)", KONGAPAY_DIRECT: "KongaPay direct (11110)" },
   payee: { BENEFICIARY: "The beneficiary", CLIENT: "The client" },
@@ -242,6 +246,8 @@ function NewEntryForm({ search }) {
         Object.assign(sample, pre);
       }
     }
+    // A match is entered on the day it happened: start on today
+    if (rule?.code === "pro.order_match" && sample.trade_date === rule.sample?.trade_date) sample.trade_date = today();
     setPayload(sample);
     setJsonText(JSON.stringify(sample, null, 2));
   }, [rule?.code]);
@@ -781,10 +787,8 @@ function NewEntryForm({ search }) {
                             ))}
                           </select>
                         </Field>
-                      ) : code === "pro.order_match" && (key === "buyer_name" || key === "seller_name") ? (
-                        <Field key={key} label={`${key} (from the client list)`}>
-                          <p className="field flex w-full items-center bg-secondary/40">{payload[key] || "—"}</p>
-                        </Field>
+                      ) : code === "pro.order_match" && (key === "buyer_name" || key === "seller_name") ? null /* the picker shows the name and sets it */ : code === "pro.order_match" && key === "counterparty" ? null /* from the two sides (server) */ : code === "pro.order_match" && key === "quote_amount" ? null /* derived: base_amount × quote_rate, in the preview */ : code === "pro.order_match" && key === "quote_rate" ? (
+                        <PayloadField key={key} name={key} label={`quote_rate (per ${payload.base_asset || "base"}) *`} value={payload[key]} sample={rule?.sample?.[key]} onChange={(v) => setField(key, v)} />
                       ) : key === "client_name" && knownClient ? (
                         <Field key={key} label="client_name (from the client list)">
                           <p className="field flex w-full items-center bg-secondary/40">{knownClient.name}</p>
