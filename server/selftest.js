@@ -519,9 +519,10 @@ check("C1 from a destination amount: principal = destination × client rate, rou
   // GBP corridor labels the currency
   const gbp = build("otc.rate_agreed", { corridor: "NGN-GBP", destination_amount: 145000, client_sell_rate: 1940 }, "2026-12-10");
   assert.equal(row(gbp, "GBP owed"), 145000);
-  // USD-NGN pays out naira: the typed principal, not the destination amount
-  const usdNgn = build("otc.rate_agreed", { corridor: "USD-NGN", destination_amount: 5, principal_ngn: 1e6, client_sell_rate: 1450 }, "2026-12-10");
-  assert.equal(row(usdNgn, "Principal"), 1e6);
+  // C1 and C2 take the naira-in corridors only: USD in is an on-ramp (Pro D6), USDT-USD the off-ramp (O1)
+  for (const code of ["otc.rate_agreed", "otc.client_deposit"])
+    for (const corridor of ["USD-NGN", "USDT-USD"])
+      assert.ok(build(code, { corridor, destination_amount: 5, principal_ngn: 1e6, client_sell_rate: 1450, amount_ngn: 1e6 }, "2026-12-10").errors.some((e) => e.includes("corridor")), `${code} refuses ${corridor}`);
   const none = build("otc.rate_agreed", { corridor: "NGN-USD", client_sell_rate: 1448 }, "2026-12-10");
   assert.ok(none.errors.some((e) => e.includes("principal_ngn or destination_amount is required")));
 });
@@ -837,10 +838,6 @@ check("D6 on-ramp: developer_fee defaults to the console's 0.15% of the USD depo
   assert.equal(line(doc, "21110").amount_fcy, 29955);
   assert.equal(line(build("pro.bridge_va_onramp", { usd_deposited: 30000, asset: "USDC", developer_fee_bps: 20 }).documents[0], "40260").amount_fcy, 60, "developer_fee_bps overrides the console");
   assert.equal(build("pro.bridge_va_onramp", { usd_deposited: 30000, asset: "USDC", developer_fee: 0 }).documents[0].lines.some((l) => l.account_no === "40260" && l.amount_fcy > 0), false, "an explicit 0 is kept");
-  // D6 only: a USD-NGN deposit (C2) sent without a developer_fee has none
-  const c2 = build("otc.client_deposit", { corridor: "USD-NGN", trade_id: "TRD-X", client_id: "CL-1", amount_usd: 30000, asset: "USDT", payment_rail: "FEDNOW" }, "2026-12-21");
-  assert.deepEqual(c2.errors, []);
-  assert.equal(c2.documents[0].lines.some((l) => l.account_no === "40260" && l.amount_fcy > 0), false, "no default developer fee on C2");
 });
 
 check("D3 refuses cNGN (CD1–CD2 charges its fee); deposits land in the hot wallet and treasury_amount moves to the treasury wallet", () => {
@@ -923,10 +920,19 @@ check("USDT off-ramp: O1 memo; O2 takes the client's USDT, owes the beneficiary 
   assert.equal(line(doc, "40120").dims.CORRIDOR, "USDT-USD");
   assert.equal(sumOf(doc, "50140"), 0.3);
   assert.ok(!doc.lines.some((l) => ["21011", "11011", "50135"].includes(l.account_no)), "nothing over, short or off face");
-  // Over: owed back to the client in USDT; short: receivable from it. The beneficiary gets 49,855 either way.
+  // Over: credited to the client's Stabyl Pro balance (client money); short: receivable from it. The beneficiary gets 49,855 either way.
   const over = o2(50000).documents[0];
-  assert.equal(line(over, "21011").amount_fcy, 25.35);
-  assert.equal(line(over, "21011").currency, "USDT");
+  assert.equal(over.totals.debit, over.totals.credit);
+  assert.ok(!over.lines.some((l) => l.account_no === "21011"), "no O3 refund liability");
+  assert.equal(line(over, "21110").amount_fcy, 25.35);
+  assert.equal(line(over, "21110").currency, "USDT");
+  assert.equal(line(over, "21110").dims.PRODUCT, "PRO");
+  assert.equal(line(over, "21110").dims.CUSTOMER, "CL-1101");
+  const own = over.lines.find((l) => l.account_no === "10321" && l.dims.HOLDER === "OWN");
+  const client = over.lines.find((l) => l.account_no === "10321" && l.dims.HOLDER === "CLIENT");
+  assert.equal(own.amount_fcy, 49974.65);
+  assert.equal(client.amount_fcy, 25.35);
+  assert.equal(client.dims.PRODUCT, "PRO");
   assert.equal(line(over, "21020").amount_fcy, 49855);
   const short = o2(49900).documents[0];
   assert.equal(line(short, "11011").amount_fcy, 74.65);
@@ -942,7 +948,7 @@ check("USDT off-ramp: O1 memo; O2 takes the client's USDT, owes the beneficiary 
   assert.deepEqual(build("otc.bridge_offramp", { trade_id: "STB-1", ousd_sent: 100, usd_received: 100, corridor: "USDT-USD", route: "A" }).errors, []);
 });
 
-check("USDT off-ramp: a top-up O2 (O2B…) clears the 11011 shortfall, anything over goes to 21011; O3 refunds 21011", () => {
+check("USDT off-ramp: a top-up O2 (O2B…) clears the 11011 shortfall, anything over goes to the client's Pro balance (21110)", () => {
   const top = (amount_received, shortfall_open) => build("otc.offramp_received", { trade_id: "STB-1", client_id: "CL-1101", amount_received, shortfall_open, deposit_seq: 2 });
   const exact = top(74.65, 74.65);
   assert.deepEqual(exact.errors, []);
@@ -955,18 +961,16 @@ check("USDT off-ramp: a top-up O2 (O2B…) clears the 11011 shortfall, anything 
   assert.match(d.document_no, /O2B$/);
   const over = top(100, 74.65).documents[0];
   assert.equal(line(over, "11011").amount_fcy, 74.65);
-  assert.equal(line(over, "21011").amount_fcy, 25.35);
+  assert.equal(line(over, "21110").amount_fcy, 25.35);
+  assert.equal(line(over, "21110").dims.PRODUCT, "PRO");
+  assert.equal(over.lines.find((l) => l.account_no === "10321" && l.dims.HOLDER === "OWN").amount_fcy, 74.65);
+  assert.equal(over.lines.find((l) => l.account_no === "10321" && l.dims.HOLDER === "CLIENT").amount_fcy, 25.35);
   assert.equal(over.totals.debit, over.totals.credit);
   const part = top(50, 74.65).documents[0];
   assert.equal(line(part, "11011").amount_fcy, 50);
-  const o3 = build("otc.offramp_refund", { trade_id: "STB-1", client_id: "CL-1101", amount: 25.35, gas_usd: 0.2 });
-  assert.deepEqual(o3.errors, []);
-  const r = o3.documents[0];
-  assert.equal(r.totals.debit, r.totals.credit);
-  assert.equal(line(r, "21011").amount_fcy, 25.35);
-  assert.equal(line(r, "10321").amount_fcy, 25.35);
-  assert.equal(line(r, "10321").dims.HOLDER, "OWN");
-  assert.equal(sumOf(r, "50140"), 0.2);
+  assert.ok(!part.lines.some((l) => l.account_no === "21110"));
+  // O3 is retired: the excess sits on the client's Pro balance (withdraw W3, trade or off-ramp later)
+  assert.ok(!RULES.some((r) => r.code === "otc.offramp_refund"));
 });
 
 check("Stabyl Pro T1: each match moves the two clients' balances; against the OTC desk only the client's side posts", () => {
@@ -1118,7 +1122,7 @@ check("Each rule's choice fields take only its own options (RULE_OPTIONS)", () =
   assert.ok(refused("cngn.mint_sent", { amount_ngn: 1e6, route: "A" }, "route"), "a mint goes through PORTAL or STRAILS");
   assert.deepEqual(build("cngn.mint_sent", { amount_ngn: 1e6, route: "STRAILS" }).errors, []);
   assert.ok(refused("otc.ifx_payout", { trade_id: "TRD-X", usd_amount: 1000, route: "B-DIRECT", corridor: "NGN-USD" }, "route"));
-  assert.ok(refused("otc.reverse_naira_to_settyl", { trade_id: "TRD-X", amount_ngn: 1e6, corridor: "NGN-USD", route: "A" }, "corridor") || build("otc.reverse_naira_to_settyl", { trade_id: "TRD-X", amount_ngn: 1e6, corridor: "NGN-USD", route: "A" }).errors.some((e) => e.includes("reversed corridor")));
+  for (const code of ["otc.reverse_conversion", "otc.reverse_naira_to_settyl", "otc.reverse_naira_payout", "otc.reverse_margin_remitted", "otc.offramp_refund"]) assert.ok(!RULES.some((r) => r.code === code), `${code} is retired`);
   // Lowercase is the same value
   assert.ok(!refused("pro.stablecoin_deposit", { asset: "usdt", amount: 1 }, "asset"));
   // Every rule's options are lists of the field's values (or null for free text)
@@ -1196,64 +1200,6 @@ check("OUSD payout: Bridge's orchestration fee and its OUSD credit both post, as
   const usdc = build("otc.bridge_payout", { usd_amount: 10000, payment_rail: "WIRE", source_asset: "USDC", route: "A", corridor: "NGN-USD" }, "2026-12-22");
   assert.deepEqual(lines(usdc, "50130"), [[15, 0]], "from USDC: charged, no credit");
   assert.deepEqual(lines(usdc, "20120"), [[0, 5], [0, 10]]);
-});
-
-check("USD-NGN (reversed corridor): C1 is entered by source_amount (USD); C2 is the client's USD on-ramped to USDT at Bridge", () => {
-  const c1 = build("otc.rate_agreed", { client_id: "CL-1", corridor: "USD-NGN", source_amount: 10000, client_sell_rate: 1430, quoted_buy_rate: 1448 }, "2026-12-21");
-  assert.deepEqual(c1.errors, []);
-  assert.equal(c1.memo.rows.find((r) => r[0].startsWith("Principal"))[1], 14300000, "10,000 × 1,430");
-  assert.equal(c1.memo.rows.find((r) => r[0].startsWith("Expected spread"))[1], 180000, "10,000 × 1,448 − principal");
-  assert.equal(c1.headline.currency, "USD");
-  assert.equal(build("otc.rate_agreed", { corridor: "USD-NGN", source_amount: 3, client_sell_rate: 1430.0755 }, "2026-12-21").memo.rows[1][1], 4290.22, "4,290.2265 rounded down to the kobo");
-  const c2 = build("otc.client_deposit", { client_id: "CL-1", corridor: "USD-NGN", amount_usd: 10000, developer_fee: 15 }, "2026-12-21");
-  assert.deepEqual(c2.errors, []);
-  const d = c2.documents;
-  assert.equal(d.length, 1, "Stabyl Payments only: nothing in Settyl until the naira is paid out");
-  assert.equal(d[0].company, "STABYL-PAY");
-  const at = (acct, holder) => d[0].lines.find((l) => l.account_no === acct && (!holder || l.dims.HOLDER === holder));
-  assert.equal(at("10321", "CLIENT").debit, 9985, "USDT in the wallet for the client");
-  assert.equal(at("21011").credit, 9985);
-  assert.equal(at("21011").dims.CORRIDOR, "USD-NGN");
-  assert.equal(at("40260").credit, 15);
-  assert.equal(sumOf(d[0], "50130"), 15.5, "VA 0.10% + FedNow 0.50 + orchestration 0.05%");
-  assert.equal(at("50130").dims.ROUTE, "A");
-  assert.equal(Math.round(d[0].lines.filter((l) => l.account_no === "20120").reduce((t, l) => t + l.credit, 0) * 100) / 100, 15.5);
-  assert.ok(build("otc.client_deposit", { corridor: "USD-NGN", amount_ngn: 1 }, "2026-12-21").errors.some((e) => e.includes("amount_usd")));
-  assert.ok(build("otc.client_deposit", { corridor: "NGN-USD" }, "2026-12-21").errors.some((e) => e.includes("amount_ngn")));
-});
-
-check("USD-NGN U1–U3: the desk sells the client's coin on Stabyl Pro (revenue at the sale rate), the naira goes to Settyl and is paid out", () => {
-  const base = { client_id: "CL-1", corridor: "USD-NGN", route: "A" };
-  const u1 = build("otc.reverse_conversion", { ...base, asset: "USDT", amount_sold: 10000, proceeds_ngn: 14485000, client_sell_rate: 1430, quoted_buy_rate: 1448, fee_ngn: 5000 }, "2026-12-21");
-  assert.deepEqual(u1.errors, []);
-  const d = u1.documents[0];
-  const row = (k) => u1.memo.rows.find((r) => r[0].startsWith(k))[1];
-  assert.equal(row("Naira owed"), 14295000, "10,000 × 1,430 − fee 5,000");
-  assert.equal(row("Expected spread"), 180000, "10,000 × 1,448 − 14,300,000");
-  assert.equal(row("Execution variance"), 5000, "sold 5,000 above the quote");
-  assert.equal(row("Margin before rail costs (stays"), 190000);
-  assert.equal(line(d, "10321").dims.HOLDER, "CLIENT", "the client's coin leaves the wallet");
-  assert.equal(line(d, "21011").amount_fcy, 10000);
-  assert.equal(line(d, "21021").amount_fcy, 14295000);
-  assert.equal(line(d, "40190").credit > 0, true, "favourable variance is a credit");
-  assert.ok(d.lines.filter((l) => ["40110", "40120", "40190"].includes(l.account_no)).every((l) => l.dims.ROUTE === "A" && l.dims.CORRIDOR === "USD-NGN"));
-  assert.ok(build("otc.reverse_conversion", { ...base, corridor: "NGN-USD", amount_sold: 1, proceeds_ngn: 1, client_sell_rate: 1 }).errors.some((e) => e.includes("reversed corridor")));
-  const u2 = build("otc.reverse_naira_to_settyl", { ...base, amount_ngn: 14295000 }, "2026-12-21");
-  assert.deepEqual(u2.errors, []);
-  assert.equal(u2.documents.find((x) => x.company === "SETTYL").lines.find((l) => l.account_no === "10130").dims.HOLDER, "CLIENT");
-  const u3 = build("otc.reverse_naira_payout", { ...base, amount_ngn: 14295000 }, "2026-12-21");
-  assert.deepEqual(u3.errors, []);
-  const settyl = u3.documents.find((x) => x.company === "SETTYL").lines;
-  assert.equal(settyl.find((l) => l.account_no === "10130").credit > 0, true);
-  assert.equal(u3.documents.find((x) => x.company === "STABYL-PAY").lines.find((l) => l.account_no === "50110").dims.RAIL, "KONGAPAY", "KongaPay payout fee recharged");
-  const u4 = build("otc.reverse_margin_remitted", { ...base, amount_ngn: 190000 }, "2026-12-21");
-  assert.deepEqual(u4.errors, []);
-  assert.equal(u4.documents.length, 1, "Stabyl Payments only");
-  assert.equal(u4.documents[0].lines.find((l) => l.account_no === "10210").dims.HOLDER, "OWN");
-  assert.equal(u4.documents[0].lines.find((l) => l.account_no === "10310").credit > 0, true);
-  const u4fee = build("otc.reverse_margin_remitted", { ...base, amount_ngn: 190000, kongapay_fee_ngn: 50 }, "2026-12-21").documents[0].lines;
-  assert.equal(u4fee.find((l) => l.account_no === "50110").amount_fcy, 50);
-  assert.ok(build("otc.reverse_margin_remitted", { ...base, corridor: "NGN-USD", amount_ngn: 1 }).errors.some((e) => e.includes("C4")));
 });
 
 check("A4–A5 Bridge payout: the rail fee accrues Dr 50130 (RAIL BRIDGE) / Cr 20120; 10330 moves by the principal only", () => {

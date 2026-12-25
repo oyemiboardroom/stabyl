@@ -61,14 +61,6 @@ const EVENTS = [
   ["otc.mercury_payout", "MERC-PO-20261209-0038", "2026-12-09", { usd_amount: 3448.27, mercury_fee_usd: 5, beneficiary: "Medline Industries LP", route: "B-INC", corridor: "NGN-USD", trade_id: "TRD-20261209-0038" }, "approve"],
   // OTC – a rate locked today that settles in 7 days: not regular-way, listed in open locked quotes (D3)
   ["otc.rate_agreed", "BLT-LOCK-20261209-0063", "2026-12-09", { trade_id: "TRD-20261209-0063", client_id: "CL-1131", client_name: "Kaduna Agro Processing", principal_ngn: 15000000, fee_ngn: 7500, client_sell_rate: 1448, quoted_buy_rate: 1429, expected_settlement_date: "2026-12-16", route: "A", corridor: "NGN-USD" }, "record"],
-  // USD-NGN (reversed corridor): the client pays $10,000 into its Bridge virtual account, on-ramped to USDT (C2),
-  // sold on Stabyl Pro for naira (U1), the naira moved to Settyl and paid out (U2, U3); the margin remit is staged (U4)
-  ["otc.rate_agreed", "BLT-LOCK-20261210-0080", "2026-12-10", { trade_id: "TRD-20261210-0080", client_id: "CL-1145", client_name: "Lekki Freight Services", source_amount: 10000, fee_ngn: 5000, client_sell_rate: 1430, quoted_buy_rate: 1448, expected_settlement_date: "2026-12-10", route: "A", corridor: "USD-NGN" }, "record"],
-  ["otc.client_deposit", "BRIDGE-VA-DEP-20261210-0080", "2026-12-10", { trade_id: "TRD-20261210-0080", client_id: "CL-1145", client_name: "Lekki Freight Services", amount_usd: 10000, asset: "USDT", developer_fee: 0, payment_rail: "FEDNOW", va_reference: "VA-DEP-0080", corridor: "USD-NGN" }, "post"],
-  ["otc.reverse_conversion", "PRO-DESK-SELL-55340", "2026-12-10", { trade_id: "TRD-20261210-0080", proceeds_ngn: 14485000, corridor: "USD-NGN", route: "A" }, "post"],
-  ["otc.reverse_naira_to_settyl", "KPAY-STL-882560", "2026-12-10", { trade_id: "TRD-20261210-0080", corridor: "USD-NGN" }, "post"],
-  ["otc.reverse_naira_payout", "KPAY-PO-882566", "2026-12-10", { trade_id: "TRD-20261210-0080", corridor: "USD-NGN" }, "post"],
-  ["otc.reverse_margin_remitted", "KPAY-STL-882570", "2026-12-10", { trade_id: "TRD-20261210-0080", corridor: "USD-NGN", route: "A" }, "stage"],
   // OTC – rejected by validation: the Blotter sent no route (gap D12)
   ["otc.conversion_executed", "TRD-20261209-0007", "2026-12-09", { trade_id: "TRD-20261209-0007", client_id: "CL-1090", client_name: "Benue Pharma Ltd", principal_ngn: 20000000, fee_ngn: 10000, client_sell_rate: 1452, quoted_buy_rate: 1433, actual_buy_rate: 1436, rail: "LP02", corridor: "NGN-USD" }, "stage"],
   // OTC – pre-funded trade (section 8): rate locked, Settyl pays the LP from the facility on 8 Dec,

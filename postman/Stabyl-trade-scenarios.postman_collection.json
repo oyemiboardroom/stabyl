@@ -188,6 +188,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t01\", r.payload.trade_id);"
                 ]
               }
@@ -235,6 +236,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21010 NGN 10,005,000\", () => pm.expect(cr('21010')).to.eql(10005000));"
                 ]
               }
@@ -282,6 +284,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21020 USD owed\", () => pm.expect(cr('21020')).to.eql(6896.55));",
                   "pm.test(\"Cr 40110 spread\", () => pm.expect(cr('40110')).to.eql(137933.5));"
                 ]
@@ -330,6 +333,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11510 USD due from LP01\", () => pm.expect(dr('11510')).to.eql(6896.55));"
                 ]
               }
@@ -377,6 +381,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21020\", () => pm.expect(dr('21020')).to.eql(6896.55));",
                   "pm.test(\"LP fee to 50120\", () => pm.expect(dr('50120')).to.eql(5));"
                 ]
@@ -425,6 +430,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10210 margin\", () => pm.expect(dr('10210')).to.eql(108450.75));"
                 ]
               }
@@ -478,6 +484,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t02\", r.payload.trade_id);"
                 ]
               }
@@ -525,6 +532,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10140 Wema (Settyl)\", () => pm.expect(dr('10140','SETTYL')).to.eql(7253500));"
                 ]
               }
@@ -572,6 +580,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10130\", () => pm.expect(dr('10130','SETTYL')).to.eql(7253500));",
                   "pm.test(\"Cr 10140\", () => pm.expect(cr('10140','SETTYL')).to.eql(7253500));"
                 ]
@@ -620,6 +629,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21020 USD 5,000\", () => pm.expect(cr('21020')).to.eql(5000));",
                   "pm.test(\"Cr 40120 the lock's fee NGN 3,500\", () => pm.expect(cr('40120')).to.eql(3500));"
                 ]
@@ -667,7 +677,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -714,6 +725,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10350 IFX\", () => pm.expect(dr('10350')).to.eql(5000));"
                 ]
               }
@@ -761,6 +773,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21020\", () => pm.expect(dr('21020')).to.eql(5000));"
                 ]
               }
@@ -807,7 +820,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -898,6 +912,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t03\", r.payload.trade_id);",
                   "pm.test(\"Dr 10141 Providus (Settyl)\", () => pm.expect(dr('10141','SETTYL')).to.eql(5002500));"
                 ]
@@ -945,7 +960,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -992,6 +1008,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21020 USD 3,448.27\", () => pm.expect(cr('21020')).to.eql(3448.27));"
                 ]
               }
@@ -1038,7 +1055,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1085,6 +1103,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10510 Mercury (Stabyl, Inc.)\", () => pm.expect(dr('10510','STABYL-INC')).to.eql(3448.27));"
                 ]
               }
@@ -1132,6 +1151,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 10510 payout + Mercury fee\", () => pm.expect(cr('10510','STABYL-INC')).to.eql(3453.27));",
                   "pm.test(\"Cr 13015 trade's IC clears\", () => pm.expect(cr('13015','STABYL-PAY')).to.eql(3448.27));",
                   "pm.test(\"Dr 13011 fee recharged (Stabyl, Inc.)\", () => pm.expect(dr('13011','STABYL-INC')).to.eql(5));",
@@ -1182,7 +1202,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1235,6 +1256,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04\", r.payload.trade_id);"
                 ]
               }
@@ -1281,7 +1303,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1327,7 +1350,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1374,6 +1398,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10310 desk NGN\", () => pm.expect(dr('10310')).to.eql(9896549.25));"
                 ]
               }
@@ -1421,6 +1446,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10321 USDT\", () => pm.expect(dr('10321')).to.eql(6896.55));"
                 ]
               }
@@ -1468,6 +1494,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"PRODUCT PRO\", () => pm.expect(r.product).to.eql(\"PRO\"));",
                   "pm.test(\"Cr 40210 NGN 4,948.27\", () => pm.expect(cr('40210')).to.eql(4948.27));"
                 ]
@@ -1515,7 +1542,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1561,7 +1589,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1607,7 +1636,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1654,6 +1684,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 10330 principal\", () => pm.expect(cr('10330')).to.eql(6896.55));",
                   "pm.test(\"Bridge fee accrued to 50130\", () => pm.expect(has('50130')).to.eql(true));"
                 ]
@@ -1701,7 +1732,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1739,7 +1771,7 @@
     },
     {
       "name": "04b USDT off-ramp via Bridge",
-      "description": "The Blotter's OFFRAMP: the client sends USDT and its beneficiary is paid USD through Bridge. O1 agrees USD 49,855 to the beneficiary with a 0.24% fee on top (USD 119.65), so USDT 49,974.65 is due. O2 takes the USDT into the DFNS hot wallet (Stabyl's own at once): Dr 10321 / Cr 21020 USD owed / Cr 40120 fee. Then the Bridge leg of route A: A3a USDT → USDC (Codex), A3b USDC → OUSD (OpenFX), A3c Bridge off-ramp, A4–A5 the wire. No A1, A2 or C4: there is no naira. A second off-ramp arrives short: the beneficiary is still owed the full USD and the gap is receivable from the client (11011). The client tops it up (O2B, as a C2 top-up): the shortfall clears and the USDT over it is owed back (21011), refunded by O3.",
+      "description": "The Blotter's OFFRAMP: the client sends USDT and its beneficiary is paid USD through Bridge. O1 agrees USD 49,855 to the beneficiary with a 0.24% fee on top (USD 119.65), so USDT 49,974.65 is due. O2 takes the USDT into the DFNS hot wallet (Stabyl's own at once): Dr 10321 / Cr 21020 USD owed / Cr 40120 fee. Then the Bridge leg of route A: A3a USDT → USDC (Codex), A3b USDC → OUSD (OpenFX), A3c Bridge off-ramp, A4–A5 the wire. No A1, A2 or C4: there is no naira. A second off-ramp arrives short and is sent with the O1's full destination: the beneficiary is still owed the full USD and the gap is receivable from the client (11011). The client tops it up (O2B, as a C2 top-up): the shortfall clears and the USDT over it is the client's money, credited to its Stabyl Pro balance (Dr 10321 CLIENT / Cr 21110, PRODUCT PRO) to trade, withdraw or off-ramp later. A third arrives short with destination_amount left out: the beneficiary is paid pro rata (USD 10,000 × 9,990 / 10,024 = 9,966.08) and the fee is the rest (23.92), so nothing is short.",
       "item": [
         {
           "name": "O1 Off-ramp agreed (USD 49,855, fee 0.24%)",
@@ -1754,6 +1786,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04b\", r.payload.trade_id);"
                 ]
               }
@@ -1805,10 +1838,11 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10321 USDT 49,974.65\", () => pm.expect(dr('10321')).to.eql(49974.65));",
                   "pm.test(\"Cr 21020 USD 49,855 owed\", () => pm.expect(cr('21020')).to.eql(49855));",
                   "pm.test(\"Cr 40120 fee 119.65\", () => pm.expect(cr('40120')).to.eql(119.65));",
-                  "pm.test(\"nothing short or over\", () => pm.expect(has('11011') || has('21011')).to.eql(false));"
+                  "pm.test(\"nothing short or over\", () => pm.expect(has('11011') || has('21110')).to.eql(false));"
                 ]
               }
             }
@@ -1855,6 +1889,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"corridor from O2\", () => pm.expect(r.payload.corridor).to.eql(\"USDT-USD\"));"
                 ]
               }
@@ -1901,7 +1936,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1947,7 +1983,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -1994,6 +2031,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21020 the USD owed\", () => pm.expect(dr('21020')).to.eql(49855));",
                   "pm.test(\"Bridge fee accrued to 50130\", () => pm.expect(has('50130')).to.eql(true));"
                 ]
@@ -2042,6 +2080,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04c\", r.payload.trade_id);"
                 ]
               }
@@ -2081,7 +2120,7 @@
           }
         },
         {
-          "name": "O2 USDT received short (9,990 of 10,024)",
+          "name": "O2 USDT received short (9,990 of 10,024), full payout kept",
           "event": [
             {
               "listen": "test",
@@ -2093,6 +2132,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21020 still the full USD 10,000\", () => pm.expect(cr('21020')).to.eql(10000));",
                   "pm.test(\"Dr 11011 USD 34 receivable\", () => pm.expect(dr('11011')).to.eql(34));",
                   "pm.test(\"warned\", () => pm.expect((r.warnings || []).some((w) => /receivable from the client/.test(w))).to.eql(true));"
@@ -2110,7 +2150,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04b-O2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"amount_received\": 9990\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04b-O2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"amount_received\": 9990,\n    \"destination_amount\": 10000\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2142,9 +2182,12 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"document O2B\", () => pm.expect(/O2B$/.test(r.document_no)).to.eql(true));",
                   "pm.test(\"Cr 11011 the 34 short\", () => pm.expect(cr('11011')).to.eql(34));",
-                  "pm.test(\"Cr 21011 the 6 over\", () => pm.expect(cr('21011')).to.eql(6));",
+                  "pm.test(\"Cr 21110 the 6 over, to the client's Pro balance\", () => pm.expect(cr('21110')).to.eql(6));",
+                  "pm.test(\"Dr 10321 all 40 received\", () => pm.expect(dr('10321')).to.eql(40));",
+                  "pm.test(\"warned\", () => pm.expect((r.warnings || []).some((w) => /Stabyl Pro balance/.test(w))).to.eql(true));",
                   "pm.test(\"no payout or fee again\", () => pm.expect(has('21020') || has('40120')).to.eql(false));"
                 ]
               }
@@ -2192,6 +2235,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"refused\", () => pm.expect((r.errors || []).some((e) => /nothing to top up/.test(e))).to.eql(true));"
                 ]
               }
@@ -2231,7 +2275,7 @@
           }
         },
         {
-          "name": "O3 Refund over the excess: refused",
+          "name": "O1 Off-ramp agreed (USD 10,000, fee 0.24%), to be paid pro rata",
           "event": [
             {
               "listen": "test",
@@ -2243,7 +2287,8 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
-                  "pm.test(\"refused\", () => pm.expect((r.errors || []).some((e) => /owed back to the client/.test(e))).to.eql(true));"
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04d\", r.payload.trade_id);"
                 ]
               }
             }
@@ -2257,12 +2302,12 @@
               },
               {
                 "key": "X-Scenario-Expect",
-                "value": "failed"
+                "value": "recorded"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_refund\",\n  \"external_id\": \"PM-SC-04b-O3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"amount\": 10\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_agreed\",\n  \"external_id\": \"PM-SC-04b-O1-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"destination_amount\": 10000,\n    \"fee_pct\": 0.24,\n    \"beneficiary\": \"LOTUSMONT LIMITED\",\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2278,11 +2323,11 @@
                 "events"
               ]
             },
-            "description": "otc.offramp_refund — refused at validation: nothing posts."
+            "description": "otc.offramp_agreed — posts to Business Central."
           }
         },
         {
-          "name": "O3 Refund the excess (amount left out: USDT 6)",
+          "name": "O2 USDT received short (9,990 of 10,024): paid pro rata",
           "event": [
             {
               "listen": "test",
@@ -2294,8 +2339,11 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
-                  "pm.test(\"Dr 21011 USDT 6\", () => pm.expect(dr('21011')).to.eql(6));",
-                  "pm.test(\"Cr 10321 USDT 6\", () => pm.expect(cr('10321')).to.eql(6));"
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Cr 21020 USD 9,966.08 pro rata\", () => pm.expect(cr('21020')).to.eql(9966.08));",
+                  "pm.test(\"Cr 40120 fee the rest, 23.92\", () => pm.expect(cr('40120')).to.eql(23.92));",
+                  "pm.test(\"nothing short or over\", () => pm.expect(has('11011') || has('21110')).to.eql(false));",
+                  "pm.test(\"warned\", () => pm.expect((r.warnings || []).some((w) => /pro rata/.test(w))).to.eql(true));"
                 ]
               }
             }
@@ -2310,7 +2358,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_refund\",\n  \"external_id\": \"PM-SC-04b-O3-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04c}}\",\n    \"gas_usd\": 0.1\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04b-O2-4-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04d}}\",\n    \"amount_received\": 9990\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2326,7 +2374,7 @@
                 "events"
               ]
             },
-            "description": "otc.offramp_refund — posts to Business Central."
+            "description": "otc.offramp_received — posts to Business Central."
           }
         }
       ]
@@ -2348,6 +2396,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t05\", r.payload.trade_id);"
                 ]
               }
@@ -2394,7 +2443,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -2440,7 +2490,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -2487,6 +2538,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10322 USDC\", () => pm.expect(dr('10322')).to.eql(6896.55));"
                 ]
               }
@@ -2534,6 +2586,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10450 Augustus\", () => pm.expect(dr('10450')).to.eql(6896.55));"
                 ]
               }
@@ -2581,6 +2634,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21020\", () => pm.expect(dr('21020')).to.eql(6896.55));"
                 ]
               }
@@ -2627,7 +2681,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -2680,6 +2735,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t06\", r.payload.trade_id);",
                   "pm.test(\"Dr 11110 (Settyl)\", () => pm.expect(dr('11110','SETTYL')).to.eql(10005000));"
                 ]
@@ -2727,7 +2783,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -2773,7 +2830,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -2819,7 +2877,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -2865,7 +2924,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -2912,6 +2972,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 40210 USDT 3.45\", () => pm.expect(cr('40210')).to.eql(3.45));"
                 ]
               }
@@ -2959,6 +3020,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11510 LP01\", () => pm.expect(dr('11510')).to.eql(6896.55));"
                 ]
               }
@@ -3005,7 +3067,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3051,7 +3114,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3104,6 +3168,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t07\", r.payload.trade_id);"
                 ]
               }
@@ -3150,7 +3215,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3196,7 +3262,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3242,7 +3309,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3289,6 +3357,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 40210 USDC 3.45\", () => pm.expect(cr('40210')).to.eql(3.45));"
                 ]
               }
@@ -3382,7 +3451,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3428,7 +3498,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3481,6 +3552,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t07b\", r.payload.trade_id);"
                 ]
               }
@@ -3527,7 +3599,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3573,7 +3646,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3619,7 +3693,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3764,7 +3839,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3810,7 +3886,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3863,6 +3940,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t08\", r.payload.trade_id);"
                 ]
               }
@@ -3909,7 +3987,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -3955,7 +4034,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4001,7 +4081,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4047,7 +4128,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4093,7 +4175,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4139,7 +4222,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4185,7 +4269,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4232,6 +4317,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21020 reopened\", () => pm.expect(cr('21020')).to.eql(6896.55));",
                   "pm.test(\"Dr 10330 back at Bridge\", () => pm.expect(dr('10330')).to.eql(6896.55));"
                 ]
@@ -4280,6 +4366,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21020\", () => pm.expect(dr('21020')).to.eql(6896.55));"
                 ]
               }
@@ -4326,7 +4413,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4379,6 +4467,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t09a\", r.payload.trade_id);"
                 ]
               }
@@ -4426,6 +4515,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t09b\", r.payload.trade_id);"
                 ]
               }
@@ -4473,6 +4563,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t09c\", r.payload.trade_id);"
                 ]
               }
@@ -4520,6 +4611,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.id) pm.collectionVariables.set(\"j09a\", r.id);"
                 ]
               }
@@ -4567,6 +4659,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.id) pm.collectionVariables.set(\"j09b\", r.id);"
                 ]
               }
@@ -4614,6 +4707,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.id) pm.collectionVariables.set(\"j09c\", r.id);"
                 ]
               }
@@ -4661,6 +4755,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t09\", r.payload.trade_id);",
                   "pm.test(\"three legs\", () => pm.expect((r.payload.legs || []).length).to.eql(3));",
                   "pm.test(\"Cr 21020 USD 10,000\", () => pm.expect(cr('21020')).to.eql(10000));",
@@ -4714,7 +4809,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4761,6 +4857,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"21020 cleared by client (3 lines)\", () => pm.expect(lines('21020').length).to.eql(3));"
                 ]
               }
@@ -4807,7 +4904,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4860,6 +4958,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t10\", r.payload.trade_id);"
                 ]
               }
@@ -4906,7 +5005,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -4953,6 +5053,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21020 USD 5,000\", () => pm.expect(cr('21020')).to.eql(5000));"
                 ]
               }
@@ -4999,7 +5100,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5045,7 +5147,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5091,7 +5194,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5138,6 +5242,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21010 NGN 7,253,750\", () => pm.expect(dr('21010')).to.eql(7253750));"
                 ]
               }
@@ -5191,6 +5296,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t11\", r.payload.trade_id);"
                 ]
               }
@@ -5238,6 +5344,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.id) pm.collectionVariables.set(\"j11f1\", r.id);",
                   "pm.test(\"Document No. …-1C3\", () => pm.expect(/-1C3$/.test(r.document_no)).to.eql(true));"
                 ]
@@ -5285,7 +5392,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5331,7 +5439,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5377,7 +5486,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5424,6 +5534,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.id) pm.collectionVariables.set(\"j11f2\", r.id);",
                   "pm.test(\"fill 2\", () => pm.expect(r.payload.fill_seq).to.eql(2));",
                   "pm.test(\"Document No. …-2C3\", () => pm.expect(/-2C3$/.test(r.document_no)).to.eql(true));"
@@ -5472,7 +5583,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5518,7 +5630,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5564,7 +5677,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5617,6 +5731,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t12\", r.payload.trade_id);"
                 ]
               }
@@ -5663,7 +5778,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5710,6 +5826,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"deposit 2 (C2B)\", () => pm.expect(/C2B$/.test(r.document_no)).to.eql(true));"
                 ]
               }
@@ -5756,7 +5873,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5802,7 +5920,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5848,7 +5967,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5894,7 +6014,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -5947,6 +6068,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t13a\", r.payload.trade_id);"
                 ]
               }
@@ -5994,6 +6116,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21010 the whole deposit\", () => pm.expect(dr('21010')).to.eql(10005000));",
                   "pm.test(\"Cr 40120 the cancellation fee set under OTC charges\", () => pm.expect(r.payload.cancellation_fee_ngn > 0 && cr('40120') === r.payload.cancellation_fee_ngn).to.eql(true));",
                   "pm.test(\"refund = deposit less the fee\", () => pm.expect(r.payload.amount_ngn + r.payload.cancellation_fee_ngn).to.eql(10005000));"
@@ -6084,6 +6207,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t13b\", r.payload.trade_id);"
                 ]
               }
@@ -6130,7 +6254,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6176,7 +6301,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6222,7 +6348,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6268,7 +6395,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6314,7 +6442,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6361,6 +6490,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21010 NGN 47,500\", () => pm.expect(dr('21010')).to.eql(47500));"
                 ]
               }
@@ -6414,6 +6544,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t14\", r.payload.trade_id);",
                   "pm.test(\"not regular-way\", () => pm.expect(JSON.stringify(r.memo || r.payload).includes('FX forward')).to.eql(true));"
                 ]
@@ -6461,7 +6592,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6508,6 +6640,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"forward measured\", () => pm.expect(Array.isArray(r.payload.forward) && r.payload.forward.length).to.eql(1));"
                 ]
               }
@@ -6554,7 +6687,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6600,7 +6734,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6646,7 +6781,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6699,6 +6835,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t15\", r.payload.trade_id);"
                 ]
               }
@@ -6746,6 +6883,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10131 (Settyl)\", () => pm.expect(dr('10131','SETTYL')).to.eql(9896549.25));"
                 ]
               }
@@ -6793,6 +6931,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"interest enrolled (P6)\", () => pm.expect(!!r.interest_schedule && !(r.interest_schedule.problems || []).length).to.eql(true));"
                 ]
               }
@@ -6840,6 +6979,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11010 receivable\", () => pm.expect(dr('11010')).to.eql(10005000));"
                 ]
               }
@@ -6886,7 +7026,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6932,7 +7073,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -6978,7 +7120,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -7024,7 +7167,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -7071,6 +7215,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 10131 own funds (Settyl)\", () => pm.expect(cr('10131','SETTYL')).to.eql(108450.75));"
                 ]
               }
@@ -7164,6 +7309,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"no interest left owing\", () => pm.expect((r.warnings || []).some((w) => /is owed/.test(w))).to.eql(false));"
                 ]
               }
@@ -7211,6 +7357,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"recharged to Stabyl Payments\", () => pm.expect((r.documents || []).some((d) => d.company === 'STABYL-PAY')).to.eql(true));"
                 ]
               }
@@ -7264,6 +7411,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t16g\", r.payload.trade_id);"
                 ]
               }
@@ -7310,7 +7458,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -7357,6 +7506,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21023 GBP 5,000 owed\", () => pm.expect(cr('21023')).to.eql(5000));",
                   "pm.test(\"Nothing on 21020\", () => pm.expect(has('21020')).to.eql(false));"
                 ]
@@ -7405,6 +7555,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11512 GBP due from LP01\", () => pm.expect(dr('11512')).to.eql(5000));"
                 ]
               }
@@ -7452,6 +7603,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21023 GBP 5,000\", () => pm.expect(dr('21023')).to.eql(5000));",
                   "pm.test(\"Cr 11512 GBP 5,000\", () => pm.expect(cr('11512')).to.eql(5000));"
                 ]
@@ -7499,7 +7651,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -7546,6 +7699,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t16e\", r.payload.trade_id);"
                 ]
               }
@@ -7592,7 +7746,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -7639,6 +7794,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21022 EUR 5,000 owed\", () => pm.expect(cr('21022')).to.eql(5000));",
                   "pm.test(\"Nothing on 21020\", () => pm.expect(has('21020')).to.eql(false));"
                 ]
@@ -7687,6 +7843,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11511 EUR due from LP01\", () => pm.expect(dr('11511')).to.eql(5000));"
                 ]
               }
@@ -7734,6 +7891,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21022 EUR 5,000\", () => pm.expect(dr('21022')).to.eql(5000));",
                   "pm.test(\"Cr 11511 EUR 5,000\", () => pm.expect(cr('11511')).to.eql(5000));"
                 ]
@@ -7781,7 +7939,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -7959,6 +8118,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"two 50150 lines\", () => pm.expect(lines('50150').length).to.eql(2));"
                 ]
               }
@@ -8012,6 +8172,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21110 NGN 25,000,000\", () => pm.expect(cr('21110')).to.eql(25000000));"
                 ]
               }
@@ -8058,7 +8219,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -8104,7 +8266,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -8151,6 +8314,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"refused for the client's NGN balance\", () => pm.expect((r.errors || []).some((e) => /^CL-2201 has NGN [\\d,.]+.* on 21110 .*NGN [\\d,.]+ short$/.test(e))).to.eql(true));",
                   "pm.test(\"refused at validation, never sent to BC\", () => pm.expect(r.failure_stage).to.eql(\"validation\"));"
                 ]
@@ -8203,6 +8367,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 40210 NGN 9,800\", () => pm.expect(cr('40210')).to.eql(9800));"
                 ]
               }
@@ -8250,6 +8415,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"swept at least the day's NGN 9,800 + 200 fees\", () => pm.expect(dr('10210') >= 10000).to.eql(true));",
                   "pm.test(\"what was swept leaves 10410\", () => pm.expect(cr('10410') === dr('10210')).to.eql(true));"
                 ]
@@ -8304,6 +8470,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10330 (CLIENT)\", () => pm.expect(dr('10330')).to.eql(50000));"
                 ]
               }
@@ -8351,6 +8518,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10450\", () => pm.expect(dr('10450')).to.eql(25000));"
                 ]
               }
@@ -8398,6 +8566,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Bridge wire fee accrued\", () => pm.expect(has('20120')).to.eql(true));"
                 ]
               }
@@ -8444,7 +8613,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -8497,6 +8667,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21110 USDT 150,000\", () => pm.expect(cr('21110')).to.eql(150000));"
                 ]
               }
@@ -8543,7 +8714,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -8590,6 +8762,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"$40 spread to 50135\", () => pm.expect(dr('50135')).to.eql(40));"
                 ]
               }
@@ -8636,7 +8809,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -8688,7 +8862,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -8735,6 +8910,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"GHS 10 fee to 50110\", () => pm.expect(dr('50110')).to.eql(10));"
                 ]
               }
@@ -8781,7 +8957,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -8828,6 +9005,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"XOF 1,100 fee to 50110\", () => pm.expect(dr('50110')).to.eql(1100));"
                 ]
               }
@@ -8881,6 +9059,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10322 USDC (CLIENT) 19,970\", () => pm.expect(dr('10322')).to.eql(20000));",
                   "pm.test(\"Cr 40260 developer fee $30\", () => pm.expect(cr('40260')).to.eql(30));",
                   "pm.test(\"Cr 21110 USDC 19,970\", () => pm.expect(cr('21110')).to.eql(19970));"
@@ -8930,6 +9109,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21110 USDT\", () => pm.expect(cr('21110')).to.eql(14977.5));",
                   "pm.test(\"Dr 10321 USDT\", () => pm.expect(dr('10321')).to.eql(15000));"
                 ]
@@ -8978,6 +9158,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10323 OUSD\", () => pm.expect(dr('10323')).to.eql(30000));",
                   "pm.test(\"Cr 21110 OUSD\", () => pm.expect(cr('21110')).to.eql(29955));"
                 ]
@@ -9026,6 +9207,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"SWIFT fee accrued (20120)\", () => pm.expect(has('20120')).to.eql(true));"
                 ]
               }
@@ -9072,7 +9254,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -9119,6 +9302,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 40260 $35.29\", () => pm.expect(cr('40260')).to.eql(35.29));",
                   "pm.test(\"Cr 21110 23,490.71\", () => pm.expect(cr('21110')).to.eql(23490.71));"
                 ]
@@ -9167,6 +9351,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"one 20120 line of $12.50\", () => pm.expect(lines('20120').length === 1 && cr('20120')).to.eql(12.5));"
                 ]
               }
@@ -9305,6 +9490,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.document_no) pm.collectionVariables.set(\"pmP6T1\", r.document_no);",
                   "pm.test(\"Dr 11710 the naira owed\", () => pm.expect(dr('11710')).to.eql(15000000));",
                   "pm.test(\"owed by Atrium\", () => pm.expect(lines('11710')[0].dims.CUSTOMER).to.eql(\"CL-2290\"));",
@@ -9355,6 +9541,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 11710\", () => pm.expect(cr('11710')).to.eql(15000000));",
                   "pm.test(\"under the trade's document number\", () => pm.expect(r.document_no === String(pm.collectionVariables.get('pmP6T1')).replace(/-1T1$/, '-1T4')).to.eql(true));"
                 ]
@@ -9403,6 +9590,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11710 the USDC owed\", () => pm.expect(dr('11710')).to.eql(20000));"
                 ]
               }
@@ -9450,6 +9638,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 11710 the USDC owed\", () => pm.expect(cr('11710')).to.eql(20000));",
                   "pm.test(\"Okafor sells the USDC\", () => pm.expect(lines('21110').find((l) => l.currency === 'USDC' && l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2201\"));",
                   "pm.test(\"Meridian's whole reserve to 21120\", () => pm.expect(lines('21120').find((l) => l.credit > 0).amount_fcy).to.eql(29000000));",
@@ -9506,7 +9695,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -9552,7 +9742,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -9599,6 +9790,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"ATRIUM isn't a fee counterparty\", () => pm.expect((r.errors || []).some((e) => /counterparty must be EXTERNAL, LP/.test(e))).to.eql(true));"
                 ]
               }
@@ -9650,6 +9842,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"swept at least the day's USDT 42.50 fees\", () => pm.expect(dr('10411') >= 42.5).to.eql(true));"
                 ]
               }
@@ -9789,6 +9982,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"the seller gives the USDT\", () => pm.expect(lines('21110').find((l) => l.currency === 'USDT' && l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2207\"));",
                   "pm.test(\"the buyer gets it\", () => pm.expect(lines('21110').find((l) => l.currency === 'USDT' && l.credit > 0).dims.CUSTOMER).to.eql(\"CL-2201\"));",
                   "pm.test(\"the buyer pays the naira\", () => pm.expect(lines('21110').find((l) => l.currency === 'NGN' && l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2201\"));",
@@ -9841,6 +10035,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"kept on the journal\", () => pm.expect(!!r.payload.trade_date).to.eql(true));",
                   "pm.test(\"executed on that day\", () => pm.expect(String(r.payload.executed_at).slice(0, 10) === r.payload.trade_date).to.eql(true));",
                   "pm.test(\"the quote amount from the rate\", () => pm.expect(r.payload.quote_amount).to.eql(290000));",
@@ -9891,6 +10086,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"in the future\", () => pm.expect((r.errors || []).some((e) => /is in the future/.test(e))).to.eql(true));"
                 ]
               }
@@ -9942,6 +10138,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"the client's USDT leaves client money\", () => pm.expect(lines('10321')[0].dims.HOLDER).to.eql(\"CLIENT\"));",
                   "pm.test(\"its naira comes into client money\", () => pm.expect(dr('10410')).to.eql(145000));",
                   "pm.test(\"the desk's own side is its OTC step's\", () => pm.expect(has('10310')).to.eql(false));",
@@ -9993,6 +10190,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"no credit privilege\", () => pm.expect((r.errors || []).some((e) => /doesn't have the credit privilege/.test(e))).to.eql(true));"
                 ]
               }
@@ -10044,6 +10242,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"over the limit\", () => pm.expect((r.errors || []).some((e) => /over its USD [\\d,.]+ limit/.test(e))).to.eql(true));"
                 ]
               }
@@ -10095,6 +10294,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.document_no) pm.collectionVariables.set(\"pmT1A\", r.document_no);",
                   "pm.test(\"Dr 11710 the naira owed\", () => pm.expect(dr('11710')).to.eql(2900000));",
                   "pm.test(\"owed by Atrium\", () => pm.expect(lines('11710')[0].dims.CUSTOMER).to.eql(\"CL-2290\"));",
@@ -10147,6 +10347,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"the USDT is reserved\", () => pm.expect((r.errors || []).some((e) => /reserved against credit-backed/.test(e))).to.eql(true));"
                 ]
               }
@@ -10166,7 +10367,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.stablecoin_withdrawal\",\n  \"external_id\": \"PM-SC-P8-W3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"withdrawal_ref\": \"PM-WD-RES-{{runTag}}\",\n    \"client_id\": \"CL-2290\",\n    \"client_name\": \"Atrium Markets\",\n    \"asset\": \"USDT\",\n    \"amount\": 10000000\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.stablecoin_withdrawal\",\n  \"external_id\": \"PM-SC-P8-W3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"withdrawal_ref\": \"WDRES-{{rt}}\",\n    \"client_id\": \"CL-2290\",\n    \"client_name\": \"Atrium Markets\",\n    \"asset\": \"USDT\",\n    \"amount\": 10000000\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -10198,6 +10399,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 11710 all that's open\", () => pm.expect(cr('11710')).to.eql(2900000));",
                   "pm.test(\"Atrium's\", () => pm.expect(r.payload.client_id).to.eql(\"CL-2290\"));",
                   "pm.test(\"under the trade's document number (…-1T4)\", () => pm.expect(r.document_no === String(pm.collectionVariables.get('pmT1A')).replace(/-1T1$/, '-1T4')).to.eql(true));"
@@ -10247,6 +10449,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 21110 NGN 1,000,000\", () => pm.expect(cr('21110')).to.eql(1000000));"
                 ]
               }
@@ -10294,6 +10497,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11710 the naira owed\", () => pm.expect(dr('11710')).to.eql(725000));"
                 ]
               }
@@ -10341,6 +10545,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 11710 all that's open\", () => pm.expect(cr('11710')).to.eql(725000));",
                   "pm.test(\"off Atrium's naira balance\", () => pm.expect(lines('21110').find((l) => l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2290\"));",
                   "pm.test(\"Dr 21110 NGN\", () => pm.expect(dr('21110')).to.eql(725000));",
@@ -10390,7 +10595,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -10437,6 +10643,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"the rate is required\", () => pm.expect((r.errors || []).some((e) => /execution_rate is required/.test(e))).to.eql(true));"
                 ]
               }
@@ -10488,6 +10695,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"a client, not the desk\", () => pm.expect((r.errors || []).some((e) => /not the OTC desk/.test(e))).to.eql(true));"
                 ]
               }
@@ -10539,6 +10747,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 11710 what's owed\", () => pm.expect(cr('11710')).to.eql(1450000));",
                   "pm.test(\"Okafor pays the naira owed\", () => pm.expect(lines('21110').find((l) => l.currency === 'NGN' && l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2201\"));",
                   "pm.test(\"Atrium's whole reserve to 21120\", () => pm.expect(lines('21120').find((l) => l.credit > 0).amount_fcy).to.eql(1000));",
@@ -10593,6 +10802,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "if (r && r.document_no) pm.collectionVariables.set(\"pmT1D\", r.document_no);",
                   "pm.test(\"Dr 11710 the USDT owed\", () => pm.expect(dr('11710')).to.eql(500));",
                   "pm.test(\"Meridian's fee on the naira\", () => pm.expect(lines('40210').some((l) => l.dims.CUSTOMER === 'CL-2291')).to.eql(true));"
@@ -10642,6 +10852,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Meridian's trading fee reversed\", () => pm.expect(lines('40210').some((l) => l.debit > 0 && l.dims.CUSTOMER === 'CL-2291')).to.eql(true));",
                   "pm.test(\"its whole reserve to 21120\", () => pm.expect(lines('21120').find((l) => l.credit > 0).amount_fcy).to.eql(725000));",
                   "pm.test(\"Atrium sells the USDT\", () => pm.expect(lines('21110').find((l) => l.currency === 'USDT' && l.debit > 0).dims.CUSTOMER).to.eql(\"CL-2290\"));",
@@ -10701,6 +10912,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11640\", () => pm.expect(dr('11640')).to.eql(100000000));"
                 ]
               }
@@ -10748,6 +10960,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 11640\", () => pm.expect(cr('11640')).to.eql(100000000));"
                 ]
               }
@@ -10794,7 +11007,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -10841,6 +11055,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"no realised FX\", () => pm.expect(has('79010')).to.eql(false));"
                 ]
               }
@@ -10888,6 +11103,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 11650\", () => pm.expect(dr('11650')).to.eql(40000000));"
                 ]
               }
@@ -10935,6 +11151,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 11650\", () => pm.expect(cr('11650')).to.eql(40000000));"
                 ]
               }
@@ -10982,6 +11199,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 50140\", () => pm.expect(dr('50140')).to.eql(0.03));"
                 ]
               }
@@ -11035,6 +11253,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"deposit fee cNGN 10,000 to 40430\", () => pm.expect(cr('40430')).to.eql(10000));"
                 ]
               }
@@ -11081,7 +11300,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11133,7 +11353,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11179,7 +11400,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11225,7 +11447,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11272,6 +11495,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"true-up on 40410\", () => pm.expect(has('40410')).to.eql(true));"
                 ]
               }
@@ -11325,6 +11549,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Cr 40420 NGN 100,000\", () => pm.expect(cr('40420')).to.eql(100000));"
                 ]
               }
@@ -11371,7 +11596,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11417,7 +11643,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11463,7 +11690,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11509,7 +11737,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -11556,6 +11785,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"true-up on 40420\", () => pm.expect(dr('40420')).to.eql(500));"
                 ]
               }
@@ -11817,7 +12047,8 @@
                   "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
-                  "const has = (no) => lines(no).length > 0;"
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
                 ]
               }
             }
@@ -12039,6 +12270,7 @@
                   "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 20110 AP\", () => pm.expect(dr('20110') > 0).to.eql(true));",
                   "pm.test(\"Cr 10330\", () => pm.expect(cr('10330') > 0).to.eql(true));"
                 ]

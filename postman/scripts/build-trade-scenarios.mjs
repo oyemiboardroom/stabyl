@@ -96,20 +96,20 @@ pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row
   {
     id: "04b",
     name: "04b USDT off-ramp via Bridge",
-    description: "The Blotter's OFFRAMP: the client sends USDT and its beneficiary is paid USD through Bridge. O1 agrees USD 49,855 to the beneficiary with a 0.24% fee on top (USD 119.65), so USDT 49,974.65 is due. O2 takes the USDT into the DFNS hot wallet (Stabyl's own at once): Dr 10321 / Cr 21020 USD owed / Cr 40120 fee. Then the Bridge leg of route A: A3a USDT → USDC (Codex), A3b USDC → OUSD (OpenFX), A3c Bridge off-ramp, A4–A5 the wire. No A1, A2 or C4: there is no naira. A second off-ramp arrives short: the beneficiary is still owed the full USD and the gap is receivable from the client (11011). The client tops it up (O2B, as a C2 top-up): the shortfall clears and the USDT over it is owed back (21011), refunded by O3.",
+    description: "The Blotter's OFFRAMP: the client sends USDT and its beneficiary is paid USD through Bridge. O1 agrees USD 49,855 to the beneficiary with a 0.24% fee on top (USD 119.65), so USDT 49,974.65 is due. O2 takes the USDT into the DFNS hot wallet (Stabyl's own at once): Dr 10321 / Cr 21020 USD owed / Cr 40120 fee. Then the Bridge leg of route A: A3a USDT → USDC (Codex), A3b USDC → OUSD (OpenFX), A3c Bridge off-ramp, A4–A5 the wire. No A1, A2 or C4: there is no naira. A second off-ramp arrives short and is sent with the O1's full destination: the beneficiary is still owed the full USD and the gap is receivable from the client (11011). The client tops it up (O2B, as a C2 top-up): the shortfall clears and the USDT over it is the client's money, credited to its Stabyl Pro balance (Dr 10321 CLIENT / Cr 21110, PRODUCT PRO) to trade, withdraw or off-ramp later. A third arrives short with destination_amount left out: the beneficiary is paid pro rata (USD 10,000 × 9,990 / 10,024 = 9,966.08) and the fee is the rest (23.92), so nothing is short.",
     steps: [
       step("O1 Off-ramp agreed (USD 49,855, fee 0.24%)", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 49855, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04b: "payload.trade_id" } }),
-      step("O2 USDT received", "otc.offramp_received", "d0", { trade_id: "{{t04b}}", amount_received: 49974.65, gas_usd: 0.3 }, { checks: [["Dr 10321 USDT 49,974.65", "dr('10321')", 49974.65], ["Cr 21020 USD 49,855 owed", "cr('21020')", 49855], ["Cr 40120 fee 119.65", "cr('40120')", 119.65], ["nothing short or over", "has('11011') || has('21011')", false]] }),
+      step("O2 USDT received", "otc.offramp_received", "d0", { trade_id: "{{t04b}}", amount_received: 49974.65, gas_usd: 0.3 }, { checks: [["Dr 10321 USDT 49,974.65", "dr('10321')", 49974.65], ["Cr 21020 USD 49,855 owed", "cr('21020')", 49855], ["Cr 40120 fee 119.65", "cr('40120')", 119.65], ["nothing short or over", "has('11011') || has('21110')", false]] }),
       step("A3a USDT → USDC (Codex)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04b}}", from_asset: "USDT", to_asset: "USDC", amount_sent: 49855, amount_received: 49850, gas_usd: 1.2, rail: "CODEX" }, { checks: [["corridor from O2", "r.payload.corridor", "USDT-USD"]] }),
       step("A3b USDC → OUSD (OpenFX)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04b}}", from_asset: "USDC", to_asset: "OUSD", amount_sent: 49850, amount_received: 49850, gas_usd: 0.85, rail: "OPENFX" }),
       step("A3c Bridge off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t04b}}", ousd_sent: 49850, usd_received: 49850, gas_usd: 0.9 }),
       step("A4–A5 Bridge wire payout from OUSD", "otc.bridge_payout", "d0", { trade_id: "{{t04b}}", usd_amount: 49855, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "LOTUSMONT LIMITED" }, { checks: [["Dr 21020 the USD owed", "dr('21020')", 49855], ["Bridge fee accrued to 50130", "has('50130')", true]] }),
       step("O1 Off-ramp agreed (USD 10,000, fee 0.24%)", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 10000, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04c: "payload.trade_id" } }),
-      step("O2 USDT received short (9,990 of 10,024)", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 9990 }, { checks: [["Cr 21020 still the full USD 10,000", "cr('21020')", 10000], ["Dr 11011 USD 34 receivable", "dr('11011')", 34], ["warned", "(r.warnings || []).some((w) => /receivable from the client/.test(w))", true]] }),
-      step("O2B Top-up: USDT 40 (34 short)", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 40 }, { checks: [["document O2B", "/O2B$/.test(r.document_no)", true], ["Cr 11011 the 34 short", "cr('11011')", 34], ["Cr 21011 the 6 over", "cr('21011')", 6], ["no payout or fee again", "has('21020') || has('40120')", false]] }),
+      step("O2 USDT received short (9,990 of 10,024), full payout kept", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 9990, destination_amount: 10000 }, { checks: [["Cr 21020 still the full USD 10,000", "cr('21020')", 10000], ["Dr 11011 USD 34 receivable", "dr('11011')", 34], ["warned", "(r.warnings || []).some((w) => /receivable from the client/.test(w))", true]] }),
+      step("O2B Top-up: USDT 40 (34 short)", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 40 }, { checks: [["document O2B", "/O2B$/.test(r.document_no)", true], ["Cr 11011 the 34 short", "cr('11011')", 34], ["Cr 21110 the 6 over, to the client's Pro balance", "cr('21110')", 6], ["Dr 10321 all 40 received", "dr('10321')", 40], ["warned", "(r.warnings || []).some((w) => /Stabyl Pro balance/.test(w))", true], ["no payout or fee again", "has('21020') || has('40120')", false]] }),
       step("O2 Top-up again: refused (nothing short)", "otc.offramp_received", "d0", { trade_id: "{{t04c}}", amount_received: 5 }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /nothing to top up/.test(e))", true]] }),
-      step("O3 Refund over the excess: refused", "otc.offramp_refund", "d0", { trade_id: "{{t04c}}", amount: 10 }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /owed back to the client/.test(e))", true]] }),
-      step("O3 Refund the excess (amount left out: USDT 6)", "otc.offramp_refund", "d0", { trade_id: "{{t04c}}", gas_usd: 0.1 }, { checks: [["Dr 21011 USDT 6", "dr('21011')", 6], ["Cr 10321 USDT 6", "cr('10321')", 6]] }),
+      step("O1 Off-ramp agreed (USD 10,000, fee 0.24%), to be paid pro rata", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 10000, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04d: "payload.trade_id" } }),
+      step("O2 USDT received short (9,990 of 10,024): paid pro rata", "otc.offramp_received", "d0", { trade_id: "{{t04d}}", amount_received: 9990 }, { checks: [["Cr 21020 USD 9,966.08 pro rata", "cr('21020')", 9966.08], ["Cr 40120 fee the rest, 23.92", "cr('40120')", 23.92], ["nothing short or over", "has('11011') || has('21110')", false], ["warned", "(r.warnings || []).some((w) => /pro rata/.test(w))", true]] }),
     ],
   },
   {
@@ -573,7 +573,7 @@ const pro = [
           ["Atrium pays no trading fee", "lines('40210').every((l) => l.dims.CUSTOMER !== 'CL-2290')", true],
         ],
       }),
-      step("W3 Atrium withdraws the reserved USDT (refused)", "pro.stablecoin_withdrawal", "d0", { withdrawal_ref: "PM-WD-RES-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", asset: "USDT", amount: 10000000 }, {
+      step("W3 Atrium withdraws the reserved USDT (refused)", "pro.stablecoin_withdrawal", "d0", { withdrawal_ref: "WDRES-{{rt}}", client_id: "CL-2290", client_name: "Atrium Markets", asset: "USDT", amount: 10000000 }, {
         expect: "failed",
         checks: [["the USDT is reserved", "(r.errors || []).some((e) => /reserved against credit-backed/.test(e))", true]],
       }),
@@ -810,7 +810,8 @@ const HELPERS = `const r = pm.response.json();
 const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);
 const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;
 const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;
-const has = (no) => lines(no).length > 0;`;
+const has = (no) => lines(no).length > 0;
+const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));`;
 
 // W1: what a partner's 13012 (Due To – Stabyl Payments) says is open, posted and still to post
 const IC_DUE = `function icDue(partner) {

@@ -31,7 +31,7 @@ const CHIP_TITLE = { posted: "Posted to BC", queued: "Approved · queued", draft
 const ngn = (n) => formatMoney(n, "NGN");
 // A P&L figure in its trade's currency: NGN, or USD on a USDT off-ramp (server: offrampRow)
 const pnlMoney = (m, n) => formatMoney(n, m?.pnl_currency || "NGN");
-// A trade's deposits: naira, or USD on a reversed corridor (USD-NGN, deposited at Bridge)
+// A trade's deposits (naira; deposit_currency from the server)
 const depositMoney = (t, n) => formatMoney(n, t.deposit_currency || "NGN");
 // A rate as NGN per unit, to 2 decimals; "—" when the fill has none
 const rate = (n) => (n ? Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "—");
@@ -131,7 +131,7 @@ export default function TradeTracker() {
 function TradeCard({ t, expanded, onToggle, onChanged }) {
   const [arbFill, setArbFill] = useState(null);
   const st = STATES[t.state] || STATES.awaiting_deposit;
-  const base = t.reverse ? t.reverse.held : t.prefunded || t.batch_of?.length ? t.converted : t.deposited;
+  const base = t.prefunded || t.batch_of?.length ? t.converted : t.deposited;
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
       <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] items-center gap-4 px-5 py-4 text-left hover:bg-secondary/40">
@@ -292,8 +292,7 @@ function FillBar({ t, base }) {
         <span className="block">
           {t.deposited ? `USDT ${formatMoney(t.deposited, "USD").replace("$", "")} of ${formatMoney(o.due, "USD").replace("$", "")} received` : `USDT ${formatMoney(o.due, "USD").replace("$", "")} due · not received yet`}
           {o.short_open > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {formatMoney(o.short_open, "USD")} short (11011): top up</span> : null}
-          {o.excess_open > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · USDT {formatMoney(o.excess_open, "USD").replace("$", "")} over (21011): refund</span> : null}
-          {o.refunded > 0.005 ? ` · USDT ${formatMoney(o.refunded, "USD").replace("$", "")} refunded` : null}
+          {o.to_pro > 0.005 ? ` · USDT ${formatMoney(o.to_pro, "USD").replace("$", "")} over: credited to the client's Pro balance` : null}
         </span>
       </p>
     );
@@ -307,24 +306,14 @@ function FillBar({ t, base }) {
         <div className="bg-[hsl(205_25%_60%)]" style={{ width: pct(t.refunded) }} title={`Refunded ${ngn(t.refunded)}`} />
       </div>
       <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
-        {t.reverse ? (
-          <>
-            {formatMoney(t.reverse.sold, "USD")} of {formatMoney(t.reverse.held, "USD")} {t.reverse.asset} sold on Stabyl Pro
-            {t.reverse.payable_ngn > 0 ? ` · ${ngn(t.reverse.paid_ngn)} of ${ngn(t.reverse.payable_ngn)} paid to the client` : ""}
-            {t.reverse.margin_ngn > 0 ? ` · margin ${ngn(t.reverse.remitted_ngn)} of ${ngn(t.reverse.margin_ngn)} remitted` : ""}
-          </>
+        {t.batched_into ? (
+          <>Converted in batch {t.batched_into.trade_id} · {ngn(t.converted)} of {ngn(base)} · payout and C4 are on the batch</>
         ) : (
           <>
-            {t.batched_into ? (
-              <>Converted in batch {t.batched_into.trade_id} · {ngn(t.converted)} of {ngn(base)} · payout and C4 are on the batch</>
-            ) : (
-              <>
-                {t.fills.length} fill{t.fills.length === 1 ? "" : "s"} · {ngn(t.converted)} of {ngn(base)} converted
-              </>
-            )}
-            {t.unfilled > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {ngn(t.unfilled)} unfilled</span> : null}
+            {t.fills.length} fill{t.fills.length === 1 ? "" : "s"} · {ngn(t.converted)} of {ngn(base)} converted
           </>
         )}
+        {t.unfilled > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {ngn(t.unfilled)} unfilled</span> : null}
       </p>
     </div>
   );
@@ -339,8 +328,8 @@ function Figures({ t }) {
       [`Fee (${o.pct}%)`, formatMoney(o.fee, "USD")],
       ["USDT due", usdt(o.due)],
       ["USDT received", t.deposited ? usdt(t.deposited) : "—"],
-      ["Short / over (open)", o.difference == null ? "—" : o.short_open > 0.005 ? `${formatMoney(o.short_open, "USD")} short` : o.excess_open > 0.005 ? `${usdt(o.excess_open)} over` : "None"],
-      ["Refunded", o.refunded > 0.005 ? usdt(o.refunded) : "—"],
+      ["Short / over (open)", o.difference == null ? "—" : o.short_open > 0.005 ? `${formatMoney(o.short_open, "USD")} short` : "None"],
+      ["Over (to the client's Pro balance)", o.to_pro > 0.005 ? usdt(o.to_pro) : "—"],
       ["Beneficiary", o.beneficiary || "—"],
       ["Gross P&L (USD)", t.gross_pnl != null ? <Margin m={t} label={t.trade_id} charges={t.fills.flatMap((f) => f.charges || [])} income={t.fills.flatMap((f) => f.income || [])} /> : "—"],
     ];
@@ -426,7 +415,6 @@ function PnlModal({ m, label, charges, income = [], onClose }) {
   ] : [
     ["Expected spread", m.expected_spread, "40110 at the lock day's market"],
     ["Execution variance", -m.execution_variance, "40190: executed vs quoted rate"],
-    ...(m.customer_fee_ngn ? [["Customer fee", m.customer_fee_ngn, "40120 (USD-NGN: taken from the naira paid out)"]] : []),
     ...(m.income_ngn != null ? [["Customer fee & other income", m.income_ngn, "Stabyl Payments' other 4xxxx lines: the customer fee (40120) on the C3 or kept on a refund (C2R), Stabyl Pro's trading fee (40210) on A2b"]] : []),
     ["FX forward gain / (loss)", m.fx_forward_ngn, "79050"],
     ...(m.arbitrage_gain_ngn ? [["Arbitrage gain / (loss)", m.arbitrage_gain_ngn, "40130 on the re-route C3 (C3R): naira left after the desk's coin was sold and the LP paid"]] : []),

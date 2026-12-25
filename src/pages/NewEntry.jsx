@@ -113,17 +113,6 @@ const destCurrency = (corridor) => {
   return to && to !== "NGN" ? to : null;
 };
 const principalFor = (dest, rate) => Math.ceil(Number(dest) * Number(rate) * 100 - 1e-6) / 100;
-// A reversed corridor (USD-NGN): the client pays its source currency in (C1 source_amount; C2 the
-// USD on-ramped at Bridge) and is paid naira: principal = source × client rate, rounded down
-// (server: rules.js srcCurrency / principalForSource)
-const srcCurrency = (corridor) => {
-  const from = String(corridor || "NGN-USD").split("-")[0];
-  return from && from !== "NGN" ? from : null;
-};
-const principalForSource = (src, rate) => Math.floor(Number(src) * Number(rate) * 100 + 1e-6) / 100;
-// C2's fields by corridor: naira into Settyl, or USD into the client's Bridge virtual account
-const C2_NGN_KEYS = ["amount_ngn", "received_into"];
-const C2_USD_DEFAULTS = { amount_usd: "", asset: "USDT", developer_fee: 0, payment_rail: "FEDNOW", va_reference: "" };
 const hasValue = (v) => v !== undefined && v !== null && v !== "";
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 // D6 Bridge on-ramp: the USD field that sets developer_fee and amount_credited
@@ -324,23 +313,10 @@ function NewEntryForm({ search }) {
       if (c) next.client_name = c.name;
     }
     for (const [k, v] of Object.entries(patch)) if (v === undefined) delete next[k];
-    // C1: the principal follows the destination amount; a naira payout (USD-NGN) has none
+    // C1: the principal follows the destination amount
     if (code === "otc.rate_agreed") {
       if (!destCurrency(next.corridor)) delete next.destination_amount;
       else if (hasValue(next.destination_amount) && Number(next.client_sell_rate) > 0) next.principal_ngn = principalFor(next.destination_amount, next.client_sell_rate);
-      // A reversed corridor (USD-NGN) is entered by the USD the client pays in
-      if (!srcCurrency(next.corridor)) delete next.source_amount;
-      else if (hasValue(next.source_amount) && Number(next.client_sell_rate) > 0) next.principal_ngn = principalForSource(next.source_amount, next.client_sell_rate);
-    }
-    // C2: USD-NGN is received as USD at Bridge, not naira in Settyl
-    if (code === "otc.client_deposit") {
-      if (srcCurrency(next.corridor)) {
-        for (const k of C2_NGN_KEYS) delete next[k];
-        for (const [k, v] of Object.entries(C2_USD_DEFAULTS)) if (!(k in next)) next[k] = v;
-      } else {
-        for (const k of Object.keys(C2_USD_DEFAULTS)) delete next[k];
-        if (!("amount_ngn" in next)) next.amount_ngn = "";
-      }
     }
     // D6 Bridge on-ramp: derived, not typed. The developer fee is the console's on-ramp
     // developer fee (bps) of the USD deposited; the coin credited is the rest.
@@ -545,7 +521,7 @@ function NewEntryForm({ search }) {
     if (!c) return setFields({ client_id: "", client_name: "" });
     const patch = { client_id: c.id, client_name: c.name };
     if (STARTS_TRADE.includes(code) && c.default_route && "route" in payload) patch.route = c.default_route;
-    if (STARTS_TRADE.includes(code) && c.default_corridor && "corridor" in payload) patch.corridor = c.default_corridor;
+    if (STARTS_TRADE.includes(code) && c.default_corridor && "corridor" in payload && (optionsFor(rule, "corridor") || [c.default_corridor]).includes(c.default_corridor)) patch.corridor = c.default_corridor;
     setFields(patch);
   }
 
@@ -576,24 +552,11 @@ function NewEntryForm({ search }) {
       for (const k of ["client_id", "client_name", "corridor", "route"]) if (t[k] && k in payload) patch[k] = t[k];
       // O2: the USDT due on the off-ramp (O1's destination + fee)
       if (code === "otc.offramp_received" && t.offramp) patch.amount_received = t.offramp.topup ? t.offramp.short_open : t.offramp.due;
-      // O3: the excess USDT owed back (21011)
-      if (code === "otc.offramp_refund" && t.offramp) patch.amount = t.offramp.excess_open;
       // C2: the client pays principal + fee agreed at the lock
       // C2: what's still due on the lock (principal + fee, less any earlier deposit)
-      // USD-NGN after the deposit: U1 sells the coin held for the client at the lock's rates; U2
-      // moves the naira owed to Settyl; U3 pays what Settyl holds (server: resolveReverse)
-      if (code === "otc.reverse_conversion" && t.reverse) {
-        Object.assign(patch, { asset: t.reverse.asset, amount_sold: t.reverse.unsold, proceeds_ngn: "" });
-        if (t.lock) Object.assign(patch, { client_sell_rate: t.lock.client_sell_rate ?? undefined, quoted_buy_rate: t.lock.quoted_buy_rate ?? undefined, fee_ngn: Number(t.lock.fee_ngn) || 0 });
-      }
-      if (code === "otc.reverse_naira_to_settyl" && t.reverse) patch.amount_ngn = t.reverse.to_move;
-      if (code === "otc.reverse_naira_payout" && t.reverse) patch.amount_ngn = t.reverse.to_pay;
-      if (code === "otc.reverse_margin_remitted" && t.reverse) patch.amount_ngn = t.reverse.to_remit;
-      // USD-NGN: the USD still due on the lock's source amount, deposited at Bridge
-      if (code === "otc.client_deposit" && srcCurrency(t.corridor) && t.lock) patch.amount_usd = t.remaining ?? (Number(t.lock.source_amount) || 0);
-      else if (code === "otc.client_deposit" && t.lock?.principal_ngn) patch.amount_ngn = t.remaining ?? (Number(t.lock.principal_ngn) || 0) + (Number(t.lock.fee_ngn) || 0);
+      if (code === "otc.client_deposit" && t.lock?.principal_ngn) patch.amount_ngn = t.remaining ?? (Number(t.lock.principal_ngn) || 0) + (Number(t.lock.fee_ngn) || 0);
       // A top-up of a deposit without a rate lock: nothing is due, so the amount is entered
-      else if (code === "otc.client_deposit" && t.deposits && t.due == null) patch[srcCurrency(t.corridor) ? "amount_usd" : "amount_ngn"] = "";
+      else if (code === "otc.client_deposit" && t.deposits && t.due == null) patch.amount_ngn = "";
       // Pre-funding: P1 applies the facility naira the lock needs (its USD owed at the quoted buy
       // rate); P2 pays out what P1 applied, at that rate
       const quote = Number(t.lock?.quoted_buy_rate) || 0;
@@ -670,7 +633,22 @@ function NewEntryForm({ search }) {
   // resolveFillDims, resolveVariant), shown, not typed
   const fillRow = tradeMode === "existing" && payload.trade_id ? trades?.rows.find((r) => r.fill && r.trade_id === payload.trade_id && r.fill === (Number(payload.fill_seq) || 1)) : null;
   // O2: the off-ramp's terms from its O1 (the trade picked)
-  const offTerms = (code === "otc.offramp_received" || code === "otc.offramp_refund") && payload.trade_id ? trades?.rows.find((r) => r.trade_id === payload.trade_id)?.offramp || null : null;
+  const offTerms = code === "otc.offramp_received" && payload.trade_id ? trades?.rows.find((r) => r.trade_id === payload.trade_id)?.offramp || null : null;
+  // O2 (not a top-up): fee_pct and destination_amount from the O1; less USDT than is due pays the
+  // beneficiary pro rata (destination × received / due), the fee the rest
+  const o2Terms = code === "otc.offramp_received" && offTerms && !offTerms.topup ? offTerms : null;
+  const o2Dest = (() => {
+    if (!o2Terms) return null;
+    const recv = Number(payload.amount_received);
+    return recv > 0 && recv < o2Terms.due - 0.005 ? r2((o2Terms.destination * recv) / o2Terms.due) : o2Terms.destination;
+  })();
+  useEffect(() => {
+    if (mode !== "event" || !o2Terms) return;
+    const patch = {};
+    if (String(payload.destination_amount ?? "") !== String(o2Dest)) patch.destination_amount = o2Dest;
+    if (String(payload.fee_pct ?? "") !== String(o2Terms.pct)) patch.fee_pct = o2Terms.pct;
+    if (Object.keys(patch).length) setFields(patch);
+  }, [mode, o2Terms?.due, o2Terms?.pct, o2Dest, payload.destination_amount, payload.fee_pct]);
   const FILL_DIMS = ["route", "variant", "corridor"];
   // A swap on a picked fill: the leg is the one the fill needs next (server: nextSwap), shown, not
   // picked; a correction (resubmit) can still change it
@@ -687,16 +665,10 @@ function NewEntryForm({ search }) {
   // C1: the destination currency of the lock's corridor, and whether the principal is derived
   const c1Dest = mode === "event" && code === "otc.rate_agreed" ? destCurrency(payload.corridor) : null;
   const c1Derived = !!c1Dest && hasValue(payload.destination_amount);
-  // C1 on a reversed corridor (USD-NGN): the source amount, and the principal derived from it
-  const c1Src = mode === "event" && code === "otc.rate_agreed" ? srcCurrency(payload.corridor) : null;
-  const c1SrcDerived = !!c1Src && hasValue(payload.source_amount);
-  // C2 on USD-NGN: the USD fields replace the naira ones
-  const c2Usd = mode === "event" && code === "otc.client_deposit" && !!srcCurrency(payload.corridor);
 
-  // OTC desk starts a trade with its rate lock (C1); every later step is entered from the trade
-  // tracker, which opens this page on that step with the trade picked. C3 is offered here too: a
-  // batch converts deposits from several trades, which no one trade's Convert button can pick
-  const productRules = (rules || []).filter((r) => r.product === product && (product !== "OTC" || r.code === "otc.rate_agreed" || r.code === "otc.conversion_executed" || r.code === code));
+  // Every OTC event is offered: a later step picks its trade from the trade picker (the tracker
+  // also opens this page on a step with its trade picked)
+  const productRules = (rules || []).filter((r) => r.product === product);
   const curl = `curl -X POST ${window.location.origin}/api/v1/events \\
   -H "Authorization: Bearer $STABYL_API_KEY" \\
   -H "Content-Type: application/json" \\
@@ -814,7 +786,7 @@ function NewEntryForm({ search }) {
                   </div>
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.rate_agreed" && key === "source_amount" && !c1Src) && !(code === "otc.client_deposit" && (c2Usd ? C2_NGN_KEYS.includes(key) : key in C2_USD_DEFAULTS)) && !(code === "otc.desk_purchase" && key === "rate")).map((key) =>
+                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.desk_purchase" && key === "rate")).map((key) =>
                       code === "pro.order_match" && (key === "buyer_id" || key === "seller_id") ? (
                         <Field key={key} label={`${key === "buyer_id" ? "buyer" : "seller"} (client, or the OTC desk) *`}>
                           <select
@@ -891,20 +863,20 @@ function NewEntryForm({ search }) {
                         <Field key={key} label={key === "developer_fee" ? `developer_fee (${devFeeBps} bps of ${DEV_FEE_USD[code]})` : `amount_credited (${DEV_FEE_USD[code]} − developer_fee)`}>
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload[key]) ? formatMoney(Number(payload[key]), payload.asset || "USD") : "—"}</p>
                         </Field>
-                      ) : key === "source_amount" && c1Src ? (
-                        <PayloadField key={key} name={key} label={`source_amount (${c1Src}) *`} value={payload[key]} sample={10000} onChange={(v) => setField(key, v)} />
-                      ) : key === "principal_ngn" && c1SrcDerived ? (
-                        <Field key={key} label={`principal_ngn (${c1Src} × client rate)`}>
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload.principal_ngn) ? formatMoney(Number(payload.principal_ngn), "NGN") : "—"}</p>
-                        </Field>
                       ) : key === "amount_received" && code === "otc.offramp_received" ? (
                         <PayloadField key={key} name={key} label={!offTerms ? "amount_received (USDT) *" : offTerms.topup ? `amount_received (USDT top-up; ${formatMoney(offTerms.short_open, "USD")} short) *` : `amount_received (USDT; due ${formatMoney(offTerms.due, "USD").replace("$", "")} = ${formatMoney(offTerms.destination, "USD")} + fee ${formatMoney(offTerms.fee, "USD")}) *`} value={payload[key]} sample={0} onChange={(v) => setField(key, v)} />
-                      ) : key === "amount" && code === "otc.offramp_refund" ? (
-                        <PayloadField key={key} name={key} label={offTerms ? `amount (USDT; ${formatMoney(offTerms.excess_open, "USD").replace("$", "")} owed back on 21011) *` : "amount (USDT) *"} value={payload[key]} sample={0} onChange={(v) => setField(key, v)} />
+                      ) : code === "otc.offramp_received" && (key === "destination_amount" || key === "fee_pct") && (o2Terms || offTerms?.topup) ? (
+                        offTerms?.topup ? null /* a top-up clears the shortfall: the terms don't apply */ : key === "fee_pct" ? (
+                          <Field key={key} label="fee_pct (from the O1)">
+                            <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{o2Terms.pct}%</p>
+                          </Field>
+                        ) : (
+                          <Field key={key} label={o2Dest < o2Terms.destination - 0.005 ? `destination_amount (USD, pro rata of ${formatMoney(o2Terms.destination, "USD")})` : "destination_amount (USD, from the O1)"}>
+                            <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{formatMoney(o2Dest, "USD")}</p>
+                          </Field>
+                        )
                       ) : key === "amount" && sweepAsset && sweepable ? (
                         <PayloadField key={key} name={key} label={`amount (left to sweep: ${sweepAsset} ${formatMoney(sweepLeft?.available ?? 0, sweepAsset)}${sweepLeft?.staged ? `, after ${formatMoney(sweepLeft.staged, sweepAsset)} staged` : ""}; empty sweeps it all)`} value={payload[key]} sample={0} onChange={(v) => setField(key, v)} />
-                      ) : key === "amount_usd" && c2Usd ? (
-                        <PayloadField key={key} name={key} label="amount_usd (into the Bridge virtual account) *" value={payload[key]} sample={10000} onChange={(v) => setField(key, v)} />
                       ) : key === "destination_amount" && c1Dest ? (
                         <PayloadField key={key} name={key} label={`destination_amount (${c1Dest}) *`} value={payload[key]} sample={rule?.sample?.[key]} onChange={(v) => setField(key, v)} />
                       ) : key === "principal_ngn" && c1Derived ? (
@@ -948,7 +920,7 @@ function NewEntryForm({ search }) {
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockQuote}</p>
                         </Field>
                       ) : (
-                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={fieldOptions(rule, key, payload)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest && !c1Src) || (code === "otc.client_deposit" && key === "amount_ngn")} onChange={(v) => setField(key, v)} />
+                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={fieldOptions(rule, key, payload)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest) || (code === "otc.client_deposit" && key === "amount_ngn")} onChange={(v) => setField(key, v)} />
                       ),
                     )}
                   </div>
@@ -1268,16 +1240,12 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
       : [
       t.trade_id,
       t.client_name || t.client_id,
-      t.lock && srcCurrency(t.corridor)
-        ? `${formatMoney(Number(t.lock.source_amount) || t.due || 0, "USD")} → ${formatMoney(Number(t.lock.principal_ngn), "NGN")} @ ${t.lock.client_sell_rate}`
-        : t.lock?.principal_ngn
+      t.lock?.principal_ngn
           ? `${formatMoney(Number(t.lock.principal_ngn) + (Number(t.lock.fee_ngn) || 0), "NGN")} @ ${t.lock.client_sell_rate}`
           : null,
       t.deposits ? (t.due == null ? `${formatMoney(t.paid, t.deposit_currency || "NGN")} deposited, no rate lock` : `short ${formatMoney(t.remaining, t.deposit_currency || "NGN")}`) : null,
       t.offramp
-        ? t.offramp.excess_open > 0.005 && t.offramp.topup && code === "otc.offramp_refund"
-          ? `USDT ${formatMoney(t.offramp.excess_open, "USD").replace("$", "")} owed back`
-          : t.offramp.topup
+        ? t.offramp.topup
             ? `${formatMoney(t.offramp.short_open, "USD")} short`
             : `${formatMoney(t.offramp.destination, "USD")} to ${t.offramp.beneficiary || "the beneficiary"} · USDT ${formatMoney(t.offramp.due, "USD").replace("$", "")} due (fee ${t.offramp.pct}%)`
         : null,
@@ -1386,11 +1354,8 @@ function FromC3({ link, derived }) {
 
 // What a C2 on a picked lock is: the first deposit, or a top-up of a short one
 function lockNote(t) {
-  const cur = t?.deposit_currency || (srcCurrency(t?.corridor) ? "USD" : "NGN");
-  if (!t?.deposits)
-    return cur === "NGN"
-      ? "Carries on the rate lock (C1): same trade ID and client. The amount is the lock's principal + fee."
-      : "Carries on the rate lock (C1): same trade ID and client. USD-NGN: the amount is the lock's source amount, paid into the client's Bridge virtual account and on-ramped to USDT for sale on Stabyl Pro.";
+  const cur = t?.deposit_currency || "NGN";
+  if (!t?.deposits) return "Carries on the rate lock (C1): same trade ID and client. The amount is the lock's principal + fee.";
   if (t.due == null) return `Top-up ${String.fromCharCode(65 + t.deposits)}: ${formatMoney(t.paid, cur)} is already deposited on this trade. It has no rate lock, so nothing is due: enter the amount received.`;
   const letter = String.fromCharCode(65 + t.deposits);
   return `Top-up ${letter}: ${formatMoney(t.paid, cur)} of ${formatMoney(t.due, cur)} is already deposited on this trade, so the amount is the ${formatMoney(t.remaining, cur)} still due.`;

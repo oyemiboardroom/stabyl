@@ -204,27 +204,9 @@ The **Clients** page lists OTC clients. Each client has an ID (`CL-nnnn`, assign
 
 C1 (memo only, recorded with no G/L entry; open locks at `GET /api/v1/controls/locked-quotes`), C2–C5, A1, A2, A2b (maker fee, PRODUCT = PRO), A3a–A5, B1, B2-direct, B2-via (receipt, payout), B2-Inc (receipt, payout), P1 (a portion of the KongaPay facility, already disbursed to Settyl, applied to one rate-locked trade: 10131 / 25010, sent with its `trade_id`), P2 (pays the P1 naira out: pre-funded A1/B1 from 10131; send `prefunded: true` on C3), P3 (client naira arrives, CLIENT), P4 (settled naira moves to own funds, 10131), P5 (facility repaid from 10131) and P6 (interest accrued daily), both sent with the trade's `trade_id`, and P7 (monthly cost-of-funds recharge). On a pre-funded trade C4 takes `prefunded: true` and pays the margin from 10131. **P6 posts itself** at the facility rate set under Accounts → Rates & BC → OTC charges (default 27% a year, actual/365; each accrual saves the `rate_pa` it used, so a rate change applies from the next day on): posting a trade's P2 enrols the trade and posts its first accrual at once; then one P6 per day (each on its own value date, numbered `-1P6`, `-1P602`, `-1P603`…) until the facility is repaid (P5, whose day isn't accrued). The schedule stages, approves (`system:interest-schedule`, no checker: each is a formula on the posted P2) and posts them: hourly on a local server, on the first API request of each hour on Vercel (the daily `/api/health` cron guarantees one a day). A day already accrued is refused. P5 (from the tracker) starts from the facility applied (P1) and the interest owed to its value date: the P6s accrued plus the days still to accrue, and warns when either differs. Pro and cNGN fees (Multigate pay-in and payout, cNGN deposit and withdrawal fees, the Vantage rate, the Polytope rebate) are set on the Pro and cNGN charges panel beside the OTC charges; each journal saves the rate it used. `POST /api/v1/jobs/facility-interest` runs it now; with `{ "trade_id" }` it enrols a pre-funded trade whose P2 was posted before the schedule existed and accrues it from its P2 day. C5 and P7 take optional `allocations: [{ route, corridor, amount }]`.
 
-### USD-NGN (the reversed corridor)
+### USD in (no OTC corridor)
 
-The client pays USD in and is paid naira.
-
-- **C1** is entered by `source_amount` (USD). `principal_ngn` = source × `client_sell_rate` (the naira the client gets per USD), rounded down to the kobo. `quoted_buy_rate` is the desk's quote for the coin on Stabyl Pro, and the memo shows the expected spread (source × quote − principal).
-- **C2** is the Bridge on-ramp. The client pays `amount_usd` into its Bridge virtual account, and Bridge converts it to USDT (`asset`, or USDC) in Stabyl's wallet. It posts in Stabyl Payments only:
-  - Dr 10321 / 10322 (CLIENT) / Cr **21011 Customer Funds Payable – USD**
-  - any `developer_fee`: Dr the wallet (OWN) / Cr 40260
-  - Bridge's virtual-account, rail (`payment_rail`, FedNow by default) and orchestration fees: Dr 50130 / Cr 20120
-- **Due and top-ups** are counted in USD against the lock's source amount.
-- **U1 `otc.reverse_conversion`**: the desk sells the client's coin on Stabyl Pro for `proceeds_ngn`. This is the revenue step, as C3 is on NGN-USD. Stabyl Payments:
-  - Dr 10310 / Cr the wallet (CLIENT)
-  - Dr 21011 / Cr **21021 Client Payout Payable – NGN** (principal − fee)
-  - Cr 40110 spread (amount_sold × quote − principal), Cr 40120 fee, and 40190 execution variance (proceeds − amount_sold × quote; a credit when favourable), all at the sale rate
-
-  The server takes the coin, rates and fee from C2 and the lock. The margin stays on the desk's naira.
-- **U2 `otc.reverse_naira_to_settyl`**: the naira owed moves from the desk to Settyl's 10130 (CLIENT). Intercompany through 13013 / 13012.
-- **U3 `otc.reverse_naira_payout`**: Settyl pays the client from 10130. Dr 21021 / Cr 13013, with KongaPay's payout fee recharged as on A1.
-- **U4 `otc.reverse_margin_remitted`**: the margin U1 left on the desk (proceeds − the naira owed to the client) moves to Stabyl's own naira, as C4 does on NGN-USD. Dr 10210 (OWN) / Cr 10310 at its carrying rate, the difference to 79010. An optional `kongapay_fee_ngn` posts Dr 50110 / Cr 10210. It can be entered any time after U1, beside U2–U3.
-- **One of each per trade.** U1 → U2 → U3 run in order. The amounts default to what the previous step left open.
-- **The tracker** shows Deposit → Sell on Stabyl Pro → Naira to Settyl → Pay the client, with Remit margin offered once the sale is in. The trade is complete once U3 and U4 are posted. Its Gross P&L is spread + fee + variance, less Bridge's on-ramp fee (at the sale rate) and the KongaPay recharge.
+The USD-NGN OTC corridor is retired: C1, C2 and C2R take the naira-in corridors only (NGN-USD, NGN-GBP, NGN-EUR), and its steps (U1–U4) are gone. A client's USD comes in as a Stabyl Pro on-ramp (D6, into its Pro balance), and the client trades it for naira there. USDT-USD is the off-ramp (O1, O2). Accounts 21011 and 21021 are no longer posted.
 
 ### Exceptions (guide §10)
 
