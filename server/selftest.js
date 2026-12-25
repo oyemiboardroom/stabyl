@@ -1024,30 +1024,70 @@ check("Stabyl Pro T1 trading fees: each external side on the asset it receives, 
   assert.equal(build("pro.order_match", { ...m, buyer_fee: 0, seller_fee: 0 }).documents[0].lines.some((l) => l.account_no === "40210"), false);
 });
 
-check("Stabyl Pro T7 at spot: the reserved asset is taken, what's owed funded, the default fee charged, the move to 79040", () => {
-  const p = { trade_ref: "PRO-TB-1", client_id: "CL-2290", asset: "NGN", amount: 7250000, reserved_asset: "USDT", sold_amount: 5000, credit_side: "buyer", owed_lcy: 5000 };
-  const ngnRate = DEFAULT_RATES.NGN;
-  const loss = build("pro.credit_trade_closeout", { ...p, spot_rate: 1400 });
-  assert.deepEqual(loss.errors, []);
-  const d = loss.documents[0];
+check("Stabyl Pro T5: a replacement trade at execution_rate, the client's fee reversed, its reserve netted on 21120, the difference to 79040", () => {
+  // Meridian sold USDT 5,000 at 1,450 on credit: it owes USDT, its reserve is NGN 7,250,000 less its NGN 3,625 fee
+  const p = { trade_ref: "PRO-TB-2", client_id: "CL-2291", asset: "USDT", amount: 5000, reserved_asset: "NGN", reserved_left: 7246375, reversed_fee: 3625, fee_counterparty: "EXTERNAL", credit_side: "seller", owed_lcy: 5000, counterparty_id: "CL-2201", counterparty_fee: 0 };
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const sumFcy = (d, acct, ccy) => r2(d.lines.filter((l) => l.account_no === acct && (!ccy || l.currency === ccy)).reduce((t, l) => t + (l.debit > 0 ? 1 : -1) * l.amount_fcy, 0));
+  const cust = (d, id, ccy) => r2(d.lines.filter((l) => l.account_no === "21110" && l.dims.CUSTOMER === id && l.currency === ccy).reduce((t, l) => t + (l.debit > 0 ? -1 : 1) * l.amount_fcy, 0));
+  const same = build("pro.credit_trade_closeout", { ...p, execution_rate: 1450 });
+  assert.deepEqual(same.errors, []);
+  const d = same.documents[0];
   assert.equal(d.totals.debit, d.totals.credit);
-  assert.equal(line(d, "11710").amount_fcy, 7250000);
+  assert.equal(line(d, "40210").debit > 0 && line(d, "40210").amount_fcy, 3625, "the client's fee on the match reversed");
+  assert.equal(line(d, "40210").dims.CUSTOMER, "CL-2291");
+  assert.equal(sumFcy(d, "21120"), 0, "21120 nets to nothing");
+  assert.equal(d.lines.find((l) => l.account_no === "21120" && l.credit > 0).amount_fcy, 7250000, "the whole reserve");
+  assert.equal(d.lines.some((l) => l.account_no === "79040"), false, "at the trade's own rate: no gain or loss");
+  assert.equal(line(d, "11710").amount_fcy, 5000);
   assert.equal(line(d, "11710").credit, 5000, "11710 clears at its carrying value");
-  assert.equal(d.lines.find((l) => l.account_no === "10410").debit > 0, true, "the owed naira is funded into client money");
-  assert.equal(line(d, "10210").credit > 0, true, "from own funds");
-  assert.equal(line(d, "40270").amount_fcy, 72500, "1% default fee");
-  assert.ok(d.lines.some((l) => l.account_no === "21110" && l.currency === "NGN" && l.debit === line(d, "40270").credit), "charged to the client's balance");
-  assert.ok(Math.abs(line(d, "79040").debit - 250000 / ngnRate) <= 0.011, "NGN 250,000 short at spot: a close-out loss");
-  assert.match(loss.warnings[0], /NGN 250,000 short/);
-  const gain = build("pro.credit_trade_closeout", { ...p, spot_rate: 1500 }).documents[0];
+  assert.equal(cust(d, "CL-2201", "USDT"), -5000, "the counterparty sells the USDT owed");
+  assert.equal(cust(d, "CL-2201", "NGN"), 7250000, "and gets the naira at 1,450");
+  assert.equal(line(d, "40270").amount_fcy, 72500, "1% of USDT 5,000 at 1,450, in naira");
+  assert.equal(cust(d, "CL-2291", "NGN"), r2(3625 - 7250000 - 72500), "the client: fee back, reserve out, default fee");
+  assert.equal(d.lines.some((l) => l.account_no === "10410"), false, "no money moves at the trade's rate");
+  // The naira weakened (1,400): the replacement costs NGN 7,000,000, NGN 250,000 is a gain, client money → own
+  const gain = build("pro.credit_trade_closeout", { ...p, execution_rate: 1400 }).documents[0];
   assert.equal(gain.totals.debit, gain.totals.credit);
-  assert.ok(line(gain, "79040").credit > 0, "USDT 5,000 at 1,500 is more than the naira owed: a gain");
-  assert.equal(build("pro.credit_trade_closeout", { ...p, default_fee_pct: 0, spot_rate: 1500 }).documents[0].lines.some((l) => l.account_no === "40270"), false);
-  // A legacy T7 still needs recovered
-  assert.match(build("pro.credit_trade_closeout", { trade_ref: "X", client_id: "CL-2291", asset: "USDC", amount: 100 }).errors[0], /recovered is required/);
+  assert.equal(sumFcy(gain, "21120"), 0);
+  assert.equal(line(gain, "79040").credit > 0 && line(gain, "79040").amount_fcy, 250000);
+  assert.equal(line(gain, "10210").debit > 0 && line(gain, "10410").credit > 0, true, "into own funds");
+  // It strengthened (1,500): NGN 7,500,000, NGN 250,000 is a loss, own funds → client money
+  const loss = build("pro.credit_trade_closeout", { ...p, execution_rate: 1500 }).documents[0];
+  assert.equal(loss.totals.debit, loss.totals.credit);
+  assert.equal(line(loss, "79040").debit > 0 && line(loss, "79040").amount_fcy, 250000);
+  assert.equal(line(loss, "10410").debit > 0 && line(loss, "10210").credit > 0, true, "funded from own funds");
+  // The counterparty's trading fee, on the naira it gets
+  const fee = build("pro.credit_trade_closeout", { ...p, execution_rate: 1450, counterparty_fee: 3625, counterparty_fee_bps: 5 }).documents[0];
+  assert.ok(fee.lines.some((l) => l.account_no === "40210" && l.credit > 0 && l.dims.CUSTOMER === "CL-2201" && l.amount_fcy === 3625));
+  // A buyer on credit, mirrored: Atrium owes NGN 7,250,000 with USDT 5,000 reserved; at 1,500 the
+  // counterparty pays the naira for USDT 4,833.33, and USDT 166.67 is a gain
+  const b = build("pro.credit_trade_closeout", { trade_ref: "PRO-TB-1", client_id: "CL-2290", asset: "NGN", amount: 7250000, reserved_asset: "USDT", reserved_left: 5000, credit_side: "buyer", owed_lcy: 5000, counterparty_id: "CL-2201", execution_rate: 1500 });
+  assert.deepEqual(b.errors, []);
+  const bd = b.documents[0];
+  assert.equal(bd.totals.debit, bd.totals.credit);
+  assert.equal(cust(bd, "CL-2201", "USDT"), 4833.33);
+  assert.equal(cust(bd, "CL-2201", "NGN"), -7250000);
+  assert.equal(line(bd, "79040").credit > 0 && line(bd, "79040").amount_fcy, 166.67);
+  assert.equal(line(bd, "40270").amount_fcy, 48.33, "1% of NGN 7,250,000 at 1,500, in USDT");
+  // Refused
+  assert.match(build("pro.credit_trade_closeout", p).errors[0], /execution_rate is required \(NGN per USDT\)/);
+  assert.match(build("pro.credit_trade_closeout", { ...p, execution_rate: 1450, counterparty_id: "" }).errors[0], /counterparty_id is required/);
+  assert.match(build("pro.credit_trade_closeout", { ...p, execution_rate: 1450, counterparty_id: "CL-2291" }).errors[0], /the defaulting client/);
+  assert.match(build("pro.credit_trade_closeout", { ...p, execution_rate: 1450, counterparty_id: "DESK" }).errors[0], /not the OTC desk/);
+  assert.match(build("pro.credit_trade_closeout", { ...p, execution_rate: 1450, sold_amount: 7000000 }).errors[0], /sold_amount is what USDT/);
+  assert.equal(build("pro.credit_trade_closeout", { ...p, default_fee_pct: 0, execution_rate: 1450 }).documents[0].lines.some((l) => l.account_no === "40270"), false);
 });
 
-check("T6: the credit client pays with new funds (client money in) or from its balance (21110)", () => {
+check("T4 / T5 post under the credit trade's own stamp (STB-…-1T4, -2T4, -1T5); without one, a number of their own", () => {
+  const t6 = { trade_ref: "PRO-TB-9", client_id: "CL-2290", asset: "NGN", amount: 1000, trade_stamp: "STB-1798130657" };
+  assert.equal(build("pro.credit_trade_funded", { ...t6, doc_fill: 2 }).documentNo, "STB-1798130657-2T4");
+  const t7 = { trade_ref: "PRO-TB-9", client_id: "CL-2291", asset: "USDT", amount: 100, reserved_asset: "NGN", reserved_left: 145000, credit_side: "seller", counterparty_id: "CL-2201", execution_rate: 1450, trade_stamp: "STB-1798130657", doc_fill: 1 };
+  assert.equal(build("pro.credit_trade_closeout", t7).documentNo, "STB-1798130657-1T5");
+  assert.notEqual(build("pro.credit_trade_funded", { ...t6, trade_stamp: undefined }).documentNo, "STB-1798130657-1T4");
+});
+
+check("T4: the credit client pays with new funds (client money in) or from its balance (21110)", () => {
   const p = { trade_ref: "PRO-CR-1", client_id: "CL-2290", asset: "NGN", amount: 1450000 };
   const ext = build("pro.credit_trade_funded", { ...p, funded_from: "EXTERNAL" }).documents[0];
   assert.ok(line(ext, "10410").debit > 0, "new naira into client money");
@@ -1328,36 +1368,15 @@ check("T3 sweeps GHS fees CLIENT → OWN inside 10440, and USD from Augustus 104
   assert.ok(build("pro.fee_sweep", { asset: "USD", amount: 10, client_account: "10410" }).errors.some((e) => e.includes("not a client-money account")));
 });
 
-check("T5 → T6: a credit trade funded later clears 11710 in NGN and USD; the rate move goes to 79010", () => {
+check("T1 credit → T4: a credit-backed order paid later clears 11710 in NGN and USD; the rate move goes to 79010", () => {
   const js = chain([
-    ["pro.credit_trade", { asset: "NGN", amount: 15000000, counterparty: "ATRIUM", client_id: "CL-2290" }, 1435],
-    ["pro.credit_trade_funded", { asset: "NGN", amount: 15000000, client_id: "CL-2290" }, 1450],
+    ["pro.order_match", { trade_ref: "PRO-CR-1", buyer_id: "CL-2290", seller_id: "CL-2201", base_asset: "USDT", base_amount: 10000, quote_asset: "NGN", quote_amount: 15000000, credit_side: "BUYER", counterparty: "ATRIUM" }, 1435],
+    ["pro.credit_trade_funded", { trade_ref: "PRO-CR-1", asset: "NGN", amount: 15000000, client_id: "CL-2290" }, 1450],
   ]);
   assert.deepEqual(netOf(js, "STABYL-PAY", "11710"), [0, 0]);
   assert.equal(line(js[0].documents[0], "11710").dims.COUNTERPARTY, "ATRIUM");
   assert.equal(line(js[1].documents[0], "10410").dims.HOLDER, "CLIENT");
   assert.equal(netOf(js, "STABYL-PAY", "79010")[1], 108.13); // 15M/1435 = 10,452.96 less 15M/1450 = 10,344.83: a loss
-});
-
-check("T7 close-out: recovered off 21110, written-off to 60110, the rest to 79040; client money topped up from own funds", () => {
-  const js = chain([
-    ["pro.credit_trade", { asset: "USDC", amount: 20000 }],
-    ["pro.credit_trade_closeout", { asset: "USDC", recovered: 19700, written_off: 100 }],
-  ]);
-  const d = js[1].documents[0];
-  assert.deepEqual(netOf(js, "STABYL-PAY", "11710"), [0, 0]);
-  assert.equal(line(d, "21110").debit, 19700);
-  assert.equal(line(d, "60110").debit, 100);
-  assert.equal(line(d, "79040").debit, 200);
-  const moves = d.lines.filter((l) => l.account_no === "10322").map((l) => [l.dims.HOLDER, l.debit - l.credit]);
-  assert.deepEqual(moves, [["CLIENT", 300], ["OWN", -300]]);
-  // 21110 still owes 300 USDC to the counterparty, and 10322 (CLIENT) now holds it
-  assert.equal(netOf(js, "STABYL-PAY", "21110")[0], -300);
-  const unfunded = chain([["pro.credit_trade", { asset: "USDC", amount: 20000 }], ["pro.credit_trade_closeout", { asset: "USDC", recovered: 19700, fund_shortfall: false }]]);
-  assert.equal(unfunded[1].documents[0].lines.filter((l) => l.account_no === "10322").length, 0);
-  const over = chain([["pro.credit_trade", { asset: "USDC", amount: 100 }], ["pro.credit_trade_closeout", { asset: "USDC", recovered: 101 }]]);
-  assert.ok(over[1].errors.some((e) => e.includes("exceed the receivable")));
-  assert.ok(build("pro.credit_trade_closeout", { asset: "USDC", recovered: 1 }).errors.some((e) => e.includes("no credit trade receivable")));
 });
 
 check("V2 weekly Vantage incentive on cNGN 100M = 172,602.74 (cNGN guide §6)", () => {

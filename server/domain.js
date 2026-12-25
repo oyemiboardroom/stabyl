@@ -103,6 +103,7 @@ export const ACCOUNTS = [
   A("21023", "Beneficiary Payout Payable – GBP", SP, "GBP", [], { purpose: "NGN-GBP: the GBP owed to the beneficiary from the conversion (C3) until the LP pays it (B2-direct)" }),
   A("21021", "Client Payout Payable – NGN", SP, "NGN", [], { purpose: "USD-NGN: the naira owed to the client once its coin is sold on Stabyl Pro (U1), until Settyl pays it out (U3)" }),
   A("21110", "Client Balances Payable", SP, null, ["ASSET"]),
+  A("21120", "Credit Close-out Clearing", SP, null, ["ASSET"], { purpose: "Stabyl Pro: a defaulted credit-backed order's reserve, netted against its replacement trade (T5); nets to nothing, the difference is the close-out gain or loss (79040)" }),
   A("21510", "LP Payable", SP, "USD", ["RAIL"]),
   A("25010", "Borrowings – KongaPay (related party)", ST, "NGN"),
   A("25020", "Accrued Interest – KongaPay", ST, "NGN"),
@@ -119,7 +120,7 @@ export const ACCOUNTS = [
   A("40240", "Withdrawal Charges Recovered", SP, null),
   A("40250", "Payout Fee Recovery", SP, null),
   A("40260", "On-ramp Developer Fee Revenue", SP, null, [], { purpose: "Developer fee kept from a client's USD paid into its Bridge virtual account (USD-NGN corridor, D6)" }),
-  A("40270", "Credit Default Fee Revenue", SP, null, [], { purpose: "Stabyl Pro: the default fee charged when an unpaid credit-backed order is closed out at spot after its terms (T7)" }),
+  A("40270", "Credit Default Fee Revenue", SP, null, [], { purpose: "Stabyl Pro: the default fee charged when an unpaid credit-backed order is closed out at spot after its terms (T5)" }),
   A("40310", "Treasury Revenue – Open Standard Fee", SP, null, ["ASSET"]),
   A("40320", "Treasury Revenue – Bridge USDB Rewards", SP, null, ["ASSET"]),
   A("40410", "cNGN Revenue – Vantage Incentive", SP, null),
@@ -189,7 +190,7 @@ export const STATEMENT_LINES = [
   { parent: ["Assets", "Current Assets"], name: "Intercompany Receivables", after: "Derivative Assets", cashFlow: "operating", accounts: ["13011", "13013", "13015"] },
   // Balance sheet: liabilities
   { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "21510", "25020"] },
-  { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21022", "21023", "21110"] },
+  { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21022", "21023", "21110", "21120"] },
   { parent: ["Liabilities"], name: "Intercompany Payables", after: "Client Funds Payable", cashFlow: "operating", accounts: ["13012", "13014", "13016"] },
   { parent: ["Liabilities"], name: "Related-Party Borrowings", after: "Intercompany Payables", cashFlow: "financing", accounts: ["25010"] },
   // Balance sheet: equity (Retained Earnings picks up the unclosed income statement by itself)
@@ -306,6 +307,6 @@ export const OTC_RECEIVING = {
 // Settyl's client naira in all its places (HOLDER = CLIENT): what the client-funds control adds up
 export const OTC_CLIENT_NAIRA_ACCOUNTS = Object.values(OTC_RECEIVING).map((r) => r.account);
 
-// Credit-backed trades (Pro guide T5–T7): days a credit trade may stay unfunded before the
+// Credit-backed orders (T1, then T4 / T5): days a credit trade may stay unfunded before the
 // control flags it. An assumption until the written credit policy is agreed (open decision P4).
 export const CREDIT_TERMS_DAYS = 1;

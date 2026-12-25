@@ -99,15 +99,15 @@ const EVENTS = [
   ["pro.usd_withdrawal", "WD-USD-40118", "2026-12-10", { withdrawal_ref: "WD-USD-40118", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, payment_rail: "WIRE" }, "post"],
   // USD-NGN corridor: USD into the client's Bridge virtual account, on-ramped to USDC with Stabyl's 0.15% developer fee (D6)
   ["pro.bridge_va_onramp", "BRIDGE-VA-ONR-120301", "2026-12-03", { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 20000, asset: "USDC", amount_credited: 19970, developer_fee: 30, payment_rail: "FEDNOW", va_reference: "VA-ONR-120301" }, "post"],
-  // Stabyl Pro – credit-backed trades: Atrium funds the next day (T5 → T6); another credit client defaults and is closed out (T5 → T7)
-  ["pro.credit_trade", "PRO-CR-88213", "2026-12-09", { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", counterparty_client_id: "CL-2201", asset: "NGN", amount: 15000000 }, "post"],
-  ["pro.credit_trade_funded", "KPAY-VA-551190", "2026-12-10", { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 }, "post"],
-  ["pro.credit_trade", "PRO-CR-88240", "2026-12-09", { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", counterparty: "EXTERNAL", counterparty_client_id: "CL-2207", asset: "USDC", amount: 20000 }, "post"],
+  // Stabyl Pro – credit-backed orders (T1): Atrium buys USDT on credit and pays the next day (T4); Meridian sells USDC on credit, defaults and is closed out with a replacement trade (T5)
+  ["pro.order_match", "TB-MATCH-88213", "2026-12-09", { trade_ref: "PRO-CR-88213", buyer_id: "CL-2290", buyer_name: "Atrium Markets", seller_id: "CL-2201", seller_name: "Okafor Ventures", base_asset: "USDT", base_amount: 10000, quote_asset: "NGN", quote_rate: 1500, credit_side: "BUYER", executed_at: "2026-12-09T10:00:00.000Z" }, "post"],
+  ["pro.credit_trade_funded", "KPAY-VA-551190", "2026-12-10", { trade_ref: "PRO-CR-88213", amount: 15000000, funded_from: "EXTERNAL" }, "post"],
+  ["pro.order_match", "TB-MATCH-88240", "2026-12-09", { trade_ref: "PRO-CR-88240", buyer_id: "CL-2207", buyer_name: "Lagoon Capital", seller_id: "CL-2291", seller_name: "Meridian Liquidity", base_asset: "USDC", base_amount: 20000, quote_asset: "NGN", quote_rate: 1450, credit_side: "SELLER", executed_at: "2026-12-09T11:00:00.000Z" }, "post"],
   // Stabyl Pro order book (T1): a match between two clients' balances; then Atrium buys USDT on credit
-  // (credit-backed, due 48 hours later), unpaid and past its terms: the tracker offers T6 or the T7 default
+  // (credit-backed, due 48 hours later), unpaid and past its terms: the tracker offers T4 or the T5 close-out
   ["pro.order_match", "TB-MATCH-551201", "2026-12-10", { trade_ref: "PRO-TB-551201", buyer_id: "CL-2201", buyer_name: "Okafor Ventures", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_amount: 7250000, counterparty: "EXTERNAL", executed_at: "2026-12-10T10:14:00.000Z" }, "post"],
   ["pro.order_match", "TB-MATCH-551388", "2026-12-21", { trade_ref: "PRO-CR-88301", buyer_id: "CL-2290", buyer_name: "Atrium Markets", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 10000, quote_asset: "NGN", quote_amount: 14500000, counterparty: "ATRIUM", credit_side: "BUYER", executed_at: "2026-12-21T09:30:00.000Z" }, "post"],
-  ["pro.credit_trade_closeout", "PRO-CR-88240-CO", "2026-12-11", { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 0 }, "post"],
+  ["pro.credit_trade_closeout", "PRO-CR-88240-CO", "2026-12-11", { trade_ref: "PRO-CR-88240", counterparty_id: "CL-2201", execution_rate: 1455 }, "post"],
   // Treasury – Bridge USDB rewards to the cut-off, then the switch to OUSD (BR1, BR3). Illustrative figures.
   ["treasury.bridge_rewards", "BRIDGE-RWD-2026-10", "2026-10-31", { period: "2026-10", usdb_amount: 18250.4, usdb_price: 1.0 }, "post"],
   ["treasury.bridge_usdb_to_ousd", "BRIDGE-USDB-OUSD-SW", "2026-10-31", { usdb_amount: 18250.4, ousd_amount: 18250.4, holder: "OWN" }, "post"],

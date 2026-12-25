@@ -76,8 +76,8 @@ export const OTC_CHARGE_DEFAULTS = {
   onrampDeveloperFeeBps: 15, // D6: Stabyl's developer fee kept on a Bridge on-ramp (40260) when the payload sends none
   bridgeFloatMinUsd: 0, // Warn when a payout from Bridge leaves Stabyl's own USD there (10330, HOLDER = OWN) below this
   mercuryPayoutFeeUsd: 0, // B2-Inc payout and an R2 re-send on B-Inc: Mercury's fee per payout, recharged to Stabyl Payments at cost
-  creditTermsHours: 48, // Stabyl Pro: a credit-backed order is due this long after it executes; then Stabyl closes it out at spot (T7)
-  creditDefaultFeePct: 1, // T7 at spot: the default fee, % of what's unpaid, charged to the defaulting client (40270)
+  creditTermsHours: 48, // Stabyl Pro: a credit-backed order is due this long after it executes; then Stabyl closes it out at spot (T5)
+  creditDefaultFeePct: 1, // T5 at spot: the default fee, % of what's unpaid, charged to the defaulting client (40270)
   proTradingFeeBps: 5, // T1: an external client's trading fee on a match, bps of the asset it receives, unless the client has its own rate (Clients)
 };
 const chargesOf = (ctx) => ({ ...OTC_CHARGE_DEFAULTS, ...(ctx?.charges || {}) });
@@ -540,59 +540,96 @@ export function orderMatchTerms(p) {
 }
 // Own funds for an asset: the operating banks for NGN and USD, else the same account, HOLDER = OWN
 const ownMoneyAccount = (asset) => ({ NGN: "10210", USD: "10220" })[asset] || clientMoneyAccount(asset);
-// T7 at spot. The server fills, from the trade: client_id, asset (owed), amount (open), reserved_asset,
+// T5 at spot. The server fills, from the trade: client_id, asset (owed), amount (open), reserved_asset,
 // sold_amount (what's still reserved), credit_side, owed_lcy (11710's carrying value of what's open).
+// A credit trade's later steps (T4, T5) post under the trade's own stamp (the server fills trade_stamp
+// from the journal that opened it, and doc_fill), so one BC filter on STB-1798130657-* shows the trade
+const stepDocNo = (p, step) => (p.trade_stamp ? `${p.trade_stamp}-${Number(p.doc_fill) || 1}${step}` : undefined);
 function closeoutAtSpot(p, ctx) {
+  // T5 (closed out) is a replacement trade: what the defaulting client owes is bought from (or sold to) another client on
+  // the book at execution_rate, paid for out of the client's reserve. The client's trading fee on the
+  // original match is reversed so its reserve is whole; the whole reserve goes to 21120, the
+  // replacement trade's cost comes out of it, and what's left there is Stabyl's close-out gain or loss
+  const has = (v) => v !== undefined && v !== null && v !== "";
   const owed = p.asset, res = p.reserved_asset;
+  const def = p.client_id, cpty = String(p.counterparty_id || "").trim();
   const open = r2(num(p.amount));
   if (!(open > 0)) throw new Error(`nothing is open on 11710 for ${p.trade_ref || "this trade"}`);
-  const sold = r2(num(p.sold_amount));
-  if (!(sold > 0)) throw new Error("sold_amount (the reserved asset taken) must be more than 0");
-  const lcyOf = (asset, amt) => r2(amt / ctx.rate(asset));
+  const seller = String(p.credit_side).toLowerCase() === "seller";
+  // The trade's pair: quote per base (the seller owes the base and its quote is reserved; the buyer the reverse)
+  const pair = seller ? `${res} per ${owed}` : `${owed} per ${res}`;
+  const rate = num(has(p.execution_rate) ? p.execution_rate : p.spot_rate);
+  if (!(rate > 0)) throw new Error(`execution_rate is required (${pair}): the rate the replacement trade is done at`);
+  if (!cpty) throw new Error(`counterparty_id is required: the client (Atrium included) that ${seller ? "sells" : "pays"} ${owed} ${fmtAmt(open)} in the replacement trade`);
+  if (cpty.toUpperCase() === "DESK") throw new Error("The replacement trade is with a client (Atrium included), not the OTC desk");
+  if (cpty === def) throw new Error(`The counterparty can't be ${def}, the defaulting client`);
+  if (!has(p.reserved_left)) throw new Error(`reserved_left (what's reserved on ${p.trade_ref || "the trade"}) is required; the server fills it from the trade`);
   const pct = num(p.default_fee_pct, num(chargesOf(ctx).creditDefaultFeePct));
   if (!(pct >= 0 && pct < 100)) throw new Error("default_fee_pct must be from 0 to under 100");
-  const fee = r2((open * pct) / 100);
-  const spot = num(p.spot_rate);
-  const proceeds = spot > 0 ? r2(String(p.credit_side).toLowerCase() === "seller" ? sold / spot : sold * spot) : null;
-  const carrying = p.owed_lcy !== undefined && p.owed_lcy !== null && p.owed_lcy !== "" ? r2(num(p.owed_lcy)) : carryingLcy(ctx, "11710", owed, open) ?? lcyOf(owed, open);
-  const today = lcyOf(owed, open); // what's owed, at today's rate
-  // The reserved asset taken: at what it sold for at spot (the proceeds, at today's rate for the owed
-  // asset), else at today's rate for itself
-  const taken = proceeds != null ? lcyOf(owed, proceeds) : lcyOf(res, sold);
-  const atSpot = proceeds != null ? { lcy: taken, rate_source: "spot" } : {};
-  const fx = r2(today - carrying); // > 0: the owed asset gained on Stabyl since execution
-  const result = r2(taken - today); // > 0: the reserved asset is worth more than what was owed
+  const conv = (amt) => r2(seller ? amt * rate : amt / rate); // owed asset → reserved asset at the rate
+  const revFee = r2(num(p.reversed_fee)); // the client's own fee on the original match, back to it
+  const gross = r2(num(p.reserved_left) + revFee); // its whole reserve
+  const cost = conv(open); // what the replacement trade costs, in the reserved asset
+  if (has(p.sold_amount) && Math.abs(num(p.sold_amount) - cost) > 0.01) throw new Error(`sold_amount is what ${owed} ${fmtAmt(open)} costs at ${rate} (${pair}): ${res} ${fmtAmt(cost)}, not ${fmtAmt(num(p.sold_amount))}`);
+  const cptyFee = r2(num(p.counterparty_fee)); // the counterparty's trading fee, on the reserve asset it receives
+  const residual = r2(gross - cost); // > 0: the reserve was worth more than the replacement cost
+  const feeOwed = r2((open * pct) / 100);
+  const fee = conv(feeOwed); // the default fee, in the reserved asset, off the client's balance
+  const lcyOf = (asset, amt) => r2(amt / ctx.rate(asset));
+  const carrying = has(p.owed_lcy) ? r2(num(p.owed_lcy)) : carryingLcy(ctx, "11710", owed, open) ?? lcyOf(owed, open);
+  const fx = r2(lcyOf(owed, open) - carrying); // > 0: the owed asset gained on Stabyl since execution
   const cmRes = clientMoneyAccount(res), ownRes = ownMoneyAccount(res);
-  const cmOwed = clientMoneyAccount(owed), ownOwed = ownMoneyAccount(owed);
   const ref = p.trade_ref || "";
-  const lines = [
-    L("21110", "D", res, sold, { ASSET: res }, `Reserved ${res} taken at spot ${ref}`.trim(), atSpot),
-    L(ownRes, "D", res, sold, moneyDims(ownRes, res, "OWN"), `${res} taken into own funds`, atSpot),
-    L(cmRes, "C", res, sold, moneyDims(cmRes, res, "CLIENT"), `${res} out of client money`, atSpot),
-    L("11710", "C", owed, open, { ASSET: owed }, `Credit trade closed out at spot ${ref}`.trim(), { lcy: carrying, rate_source: "book rate" }),
-    L(cmOwed, "D", owed, open, moneyDims(cmOwed, owed, "CLIENT"), "Owed amount funded into client money"),
-    L(ownOwed, "C", owed, open, moneyDims(ownOwed, owed, "OWN"), "Own funds to client money"),
-    L("21110", "D", owed, fee, { ASSET: owed }, `Default fee ${pct}%`),
-    L("40270", "C", owed, fee, {}, `Credit default fee ${ref}`.trim()),
-  ];
+  const cName = p.counterparty_name || cpty;
+  const bal = (side, who, asset, amt, label) => L("21110", side, asset, amt, { ASSET: asset, CUSTOMER: who }, label);
+  const lines = [];
+  const add = (cond, ...ls) => cond && lines.push(...ls);
+  add(revFee > 0.005,
+    L("40210", "D", res, revFee, { COUNTERPARTY: p.fee_counterparty || "EXTERNAL", CUSTOMER: def }, `Trading fee reversed ${ref}`.trim()),
+    bal("C", def, res, revFee, "Trading fee on the original match reversed"));
+  lines.push(
+    bal("D", def, res, gross, `Reserve taken to close out ${ref}`.trim()),
+    L("21120", "C", res, gross, { ASSET: res }, `Reserve of ${def} for ${ref}`.trim()),
+    // The replacement trade: the counterparty gives what's owed and gets the reserve asset at the rate
+    bal("D", cpty, owed, open, `${cName} ${seller ? "sells" : "pays"} ${owed} at ${rate} ${ref}`.trim()),
+    L("11710", "C", owed, open, { ASSET: owed }, `Credit trade closed out ${ref}`.trim(), { lcy: carrying, rate_source: "book rate" }),
+    L("21120", "D", res, cost, { ASSET: res }, `Paid to ${cName} at ${rate}`),
+    bal("C", cpty, res, cost, `${cName} ${seller ? "paid" : "buys"} ${res} at ${rate} ${ref}`.trim()),
+  );
+  add(cptyFee > 0.005,
+    bal("D", cpty, res, cptyFee, `Trading fee${p.counterparty_fee_bps ? ` ${p.counterparty_fee_bps} bps` : ""}`),
+    L("40210", "C", res, cptyFee, { COUNTERPARTY: p.counterparty_fee_counterparty || "EXTERNAL", CUSTOMER: cpty }, `Trading fee ${ref}`.trim()));
+  // 21120 nets to nothing: the residual is the close-out result, and the money moves to (or from) own funds
+  add(residual > 0.005,
+    L("21120", "D", res, residual, { ASSET: res }, "Close-out gain"),
+    L("79040", "C", res, residual, {}, `Close-out gain: the ${res} reserve was worth more than the replacement ${ref}`.trim()),
+    L(ownRes, "D", res, residual, moneyDims(ownRes, res, "OWN"), "Close-out gain into own funds"),
+    L(cmRes, "C", res, residual, moneyDims(cmRes, res, "CLIENT"), "Close-out gain out of client money"));
+  add(residual < -0.005,
+    L("79040", "D", res, -residual, {}, `Close-out loss: the replacement cost more than the ${res} reserve ${ref}`.trim()),
+    L("21120", "C", res, -residual, { ASSET: res }, "Close-out loss"),
+    L(cmRes, "D", res, -residual, moneyDims(cmRes, res, "CLIENT"), "Close-out loss funded into client money"),
+    L(ownRes, "C", res, -residual, moneyDims(ownRes, res, "OWN"), "Own funds to client money"));
+  add(fee > 0.005,
+    bal("D", def, res, fee, `Default fee ${pct}% (${owed} ${fmtAmt(feeOwed)} at ${rate})`),
+    L("40270", "C", res, fee, {}, `Credit default fee ${ref}`.trim()));
   if (fx) lines.push(L("79010", fx > 0 ? "C" : "D", "USD", Math.abs(fx), {}, `Realised FX on 11710: ${owed} ${fmtAmt(open)} today vs at execution (book)`));
-  if (result) lines.push(L("79040", result > 0 ? "C" : "D", "USD", Math.abs(result), {}, `Close-out ${result > 0 ? "gain" : "loss"}: ${res} ${fmtAmt(sold)} taken for ${owed} ${fmtAmt(open)} owed`));
-  const warnings = [];
-  if (proceeds != null && proceeds - open < -0.005) warnings.push(`At spot ${spot}, ${res} ${fmtAmt(sold)} buys ${owed} ${fmtAmt(proceeds)}: ${owed} ${fmtAmt(r2(open - proceeds))} short of the ${fmtAmt(open)} owed (a close-out loss for Stabyl)`);
   return {
-    common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
+    common: { PRODUCT: "PRO", CUSTOMER: def },
     documents: [{ company: "STABYL-PAY", lines }],
-    warnings,
-    headline: { amount: open, currency: owed, counterparty: p.client_name || p.client_id },
+    headline: { amount: open, currency: owed, counterparty: `${p.client_name || def} → ${cName}` },
     memo: {
-      title: "Close-out at spot",
+      title: "Close-out: replacement trade",
       rows: [
-        [`Owed (11710)`, open, owed],
-        [`Reserved ${res} taken`, sold, res],
-        ...(proceeds != null ? [[`Proceeds at spot ${spot}`, proceeds, owed], [`Over (+) / short (−) of what's owed`, r2(proceeds - open), owed]] : []),
-        [`Default fee (${pct}%, 40270)`, fee, owed],
+        [`${owed} owed (11710), ${seller ? "bought from" : "paid by"} ${cName}`, open, owed],
+        [`Execution rate (${pair})`, rate, ""],
+        ...(revFee > 0.005 ? [[`${p.client_name || def}'s trading fee reversed`, revFee, res]] : []),
+        [`Reserve taken to 21120`, gross, res],
+        [`Paid to ${cName} (sold_amount)`, cost, res],
+        ...(cptyFee > 0.005 ? [[`${cName}'s trading fee${p.counterparty_fee_bps ? ` (${p.counterparty_fee_bps} bps)` : ""}`, cptyFee, res]] : []),
+        [`Close-out gain (+) / loss (−), 79040`, residual, res],
+        [`Default fee (${pct}% of ${owed} ${fmtAmt(open)} unpaid = ${owed} ${fmtAmt(feeOwed)}, at the rate; 40270)`, fee, res],
         ["Realised FX on 11710 (79010)", fx, "USD"],
-        ["Close-out gain / loss (79040)", result, "USD"],
       ],
     },
   };
@@ -2549,7 +2586,7 @@ export const RULES = [
     product: "PRO",
     title: "Order matched on the order book (client to client, Atrium, the OTC desk)",
     description:
-      "Orders match and settle at once (trade_date is the day it matched; empty is today); the buyer gets base_amount of base_asset and pays base_amount × quote_rate (quote per base) of quote_asset (a platform may send quote_amount instead). Each match moves the two clients' balances on 21110 (CUSTOMER on each line). Each external side pays its trading fee on the asset it receives: Dr 21110 / Cr 40210 (COUNTERPARTY EXTERNAL, or LP), at the client's own rate (Clients) or the console's default (5 bps); the server fills buyer_fee / seller_fee unless sent. The OTC desk and Atrium (the market maker) pay none. COUNTERPARTY comes from the two sides (DESK, else ATRIUM, else LP, else EXTERNAL). buyer_id or seller_id DESK is the OTC desk (a maker and taker on the exchange): its own side is its OTC step's (A2, C3R, U1; otc_trade_id links it), so only the client opposite it posts, against client money. credit_side (buyer or seller) is a credit-backed order: the credit client needs the privilege (Clients) and headroom in its USD limit; what it owes is Dr 11710 instead of its balance, the asset it gets is reserved (no withdrawal) until it pays (T6) or, after the credit terms (48 hours), Stabyl closes it out at spot (T7).",
+      "Orders match and settle at once (trade_date is the day it matched; empty is today); the buyer gets base_amount of base_asset and pays base_amount × quote_rate (quote per base) of quote_asset (a platform may send quote_amount instead). Each match moves the two clients' balances on 21110 (CUSTOMER on each line). Each external side pays its trading fee on the asset it receives: Dr 21110 / Cr 40210 (COUNTERPARTY EXTERNAL, or LP), at the client's own rate (Clients) or the console's default (5 bps); the server fills buyer_fee / seller_fee unless sent. The OTC desk and Atrium (the market maker) pay none. COUNTERPARTY comes from the two sides (DESK, else ATRIUM, else LP, else EXTERNAL). buyer_id or seller_id DESK is the OTC desk (a maker and taker on the exchange): its own side is its OTC step's (A2, C3R, U1; otc_trade_id links it), so only the client opposite it posts, against client money. credit_side (buyer or seller) is a credit-backed order: the credit client needs the privilege (Clients) and headroom in its USD limit; what it owes is Dr 11710 instead of its balance, the asset it gets is reserved (no withdrawal) until it pays (T4) or, after the credit terms (48 hours), Stabyl closes it out at spot (T5).",
     entities: ["STABYL-PAY"],
     required: ["buyer_id", "seller_id", "base_asset", "base_amount", "quote_asset"], // and quote_rate (or quote_amount)
     sample: { trade_ref: "PRO-TB-551201", trade_date: "2026-12-10", buyer_id: "CL-2201", buyer_name: "Okafor Ventures", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 5000, quote_asset: "NGN", quote_rate: 1450, credit_side: "" },
@@ -2599,7 +2636,7 @@ export const RULES = [
               ? [
                   [`Owed by ${c.client} (11710)`, c.owed.amount, c.owed.asset],
                   [`Reserved for ${c.client} until it pays`, c.reserved.amount, c.reserved.asset],
-                  ...(p.due_at ? [["Due by (then closed out at spot, T7)", p.due_at, ""]] : []),
+                  ...(p.due_at ? [["Due by (then closed out at spot, T5)", p.due_at, ""]] : []),
                 ]
               : []),
           ],
@@ -2661,41 +2698,14 @@ export const RULES = [
     },
   },
   {
-    code: "pro.credit_trade",
-    step: "T5",
-    product: "PRO",
-    title: "Credit-backed order executes before funding",
-    description: "A credit client (e.g. the Atrium market maker) trades before funding. The counterparty is credited an asset that has not come in yet: Dr 11710 Credit Trade Receivable / Cr 21110, in that asset. Client money is short by this amount until the credit client pays (T6); the client-funds control shows it against the open credit trades. The order book now sends this as a credit-backed T1 (which also books what the credit client got, reserved until it pays); T5 stays for a credit leg keyed by hand. Either way the client needs the credit privilege.",
-    entities: ["STABYL-PAY"],
-    required: ["asset", "amount"],
-    sample: { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", asset: "NGN", amount: 15000000 },
-    build(p) {
-      const amt = num(p.amount);
-      return {
-        common: { PRODUCT: "PRO", CUSTOMER: p.client_id, COUNTERPARTY: p.counterparty },
-        documents: [
-          {
-            company: "STABYL-PAY",
-            lines: [
-              L("11710", "D", p.asset, amt, { ASSET: p.asset }, `Credit trade ${p.trade_ref || ""} – unfunded`.trim()),
-              // The counterparty's balance: its CUSTOMER when sent (counterparty_client_id), else the line has the credit client's
-              L("21110", "C", p.asset, amt, { ASSET: p.asset, ...(p.counterparty_client_id ? { CUSTOMER: p.counterparty_client_id } : {}) }, "Counterparty credited before funding"),
-            ],
-          },
-        ],
-        headline: { amount: amt, currency: p.asset, counterparty: p.client_name || p.client_id },
-      };
-    },
-  },
-  {
     code: "pro.credit_trade_funded",
-    step: "T6",
+    step: "T4",
     product: "PRO",
     title: "Credit client pays",
     description: "The credit client funds the trade. funded_from EXTERNAL (new funds come in): Dr the asset's client-money account (HOLDER = CLIENT) / Cr 11710; client_account picks another client-money account for the asset (10450 for USD into Augustus). funded_from BALANCE (from what it already holds on Stabyl Pro): Dr 21110 (the client, in the asset) / Cr 11710; no money moves, the client money it held now backs the counterparty's credit, and the console checks the balance first. 11710 is relieved at its carrying value; a rate move since the trade goes to 79010.",
     entities: ["STABYL-PAY"],
-    required: ["asset", "amount"],
-    sample: { trade_ref: "PRO-CR-88213", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000, funded_from: "EXTERNAL" },
+    required: ["trade_ref", "asset", "amount"],
+    sample: { trade_ref: "PRO-CR-88301", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 14500000, funded_from: "EXTERNAL" },
     build(p, ctx) {
       const amt = r2(num(p.amount));
       const fromBalance = String(p.funded_from || "EXTERNAL").toUpperCase() === "BALANCE";
@@ -2703,6 +2713,7 @@ export const RULES = [
       const open = openReceivable(ctx, "11710", p.asset);
       if (fromBalance && p.client_account) throw new Error("client_account is for new funds: funded_from BALANCE takes the client's balance on 21110");
       return {
+        documentNo: stepDocNo(p, "T4"),
         common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
         documents: [
           {
@@ -2722,55 +2733,15 @@ export const RULES = [
   },
   {
     code: "pro.credit_trade_closeout",
-    step: "T7",
+    step: "T5",
     product: "PRO",
     title: "Unpaid credit trade closed out (Stabyl steps in at spot)",
-    description: "A credit-backed T1 past its credit terms (48 hours): Stabyl steps in at spot. The trade's reserved asset (what the client got) comes off its balance and becomes Stabyl's (client money → own); Stabyl funds what's owed into client money (own → client money), so the counterparty's balance is backed; 11710 clears at its carrying value. The rate move since execution is realised on 11710 (79010) and the close-out gain or loss of the reserved asset against what was owed goes to 79040. The default fee (default_fee_pct of what's unpaid, from Rates & BC) is charged to the client's balance (Dr 21110 / Cr 40270). spot_rate (quote per base) values the sale in the memo. The server fills the rest from the trade. A legacy T5: its position is unwound at market. What that recovers comes off its balance: Dr 21110 (recovered) / Cr 11710 at carrying value (amount, default all that is open in the asset). written_off is the part that cannot be recovered from the client: Dr 60110. The rest of the difference (quantity and value) goes to 79040. Whatever is not recovered is still owed to the counterparty in 21110 with no client money behind it, so Stabyl funds it from its own money: NGN 10210 → 10410, USD 10220 → 10330, otherwise OWN → CLIENT in the asset's client-money account. Send fund_shortfall: false if it was funded separately.",
+    description: "A credit-backed T1 past its credit terms (48 hours): Stabyl closes it out with a replacement trade. What the client owes (asset and amount, from the trade) is traded at execution_rate (quote per base) with another client, Atrium included (counterparty_id), who pays its usual trading fee. The defaulting client's trading fee on the original match is reversed (Dr 40210 / Cr 21110), so its reserve is whole; the whole reserve goes from its balance to 21120 Credit Close-out Clearing, the replacement trade's cost (sold_amount) is paid to the counterparty out of 21120, and 11710 clears at its carrying value (its rate move to 79010). What's left on 21120 is the close-out gain or loss (79040), moved between client money and own funds. The default fee (default_fee_pct of what's unpaid, from Rates & BC), converted at execution_rate into the reserved asset, comes off the client's balance (Dr 21110 / Cr 40270). The server fills the rest from the trade.",
     entities: ["STABYL-PAY"],
-    required: ["asset"],
-    sample: { trade_ref: "PRO-CR-88240", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 0 },
+    required: ["trade_ref"],
+    sample: { trade_ref: "PRO-TB-5512017", counterparty_id: "CL-2201", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDT", amount: 5000, execution_rate: 1450, reserved_asset: "NGN", credit_side: "seller", reserved_left: 7246375, reversed_fee: 3625 },
     build(p, ctx) {
-      // A credit-backed T1 past its terms: Stabyl takes the reserved asset at spot (the server fills reserved_asset)
-      if (p.reserved_asset) return closeoutAtSpot(p, ctx);
-      if (p.recovered === undefined || p.recovered === null || p.recovered === "") throw new Error("recovered is required (what the unwind recovered, in the asset)");
-      const asset = p.asset;
-      const open = openReceivable(ctx, "11710", asset);
-      const amt = r2(num(p.amount, open));
-      if (!(amt > 0)) throw new Error(`no credit trade receivable is open in ${asset} (11710); send amount`);
-      const rec = r2(num(p.recovered));
-      const wo = r2(num(p.written_off));
-      if (rec + wo > amt + 0.005) throw new Error(`recovered + written_off (${r2(rec + wo)}) exceed the receivable closed out (${amt}); a surplus from the unwind stays on the client's balance`);
-      const bookLcy = carryingLcy(ctx, "11710", asset, amt) ?? r2(amt / ctx.rate(asset));
-      const recLcy = r2(rec / ctx.rate(asset));
-      const woLcy = r2((bookLcy * wo) / amt);
-      const diff = r2(bookLcy - recLcy - woLcy); // > 0: a loss
-      const short = r2(amt - rec);
-      const fund = !(p.fund_shortfall === false || String(p.fund_shortfall).toLowerCase() === "false");
-      const cm = clientMoneyAccount(asset);
-      const own = { NGN: "10210", USD: "10220" }[asset] || cm;
-      return {
-        common: { PRODUCT: "PRO", CUSTOMER: p.client_id },
-        documents: [
-          {
-            company: "STABYL-PAY",
-            lines: [
-              L("21110", "D", asset, rec, { ASSET: asset }, "Recovered: position unwound at market"),
-              L("60110", "D", asset, wo, {}, "Unrecoverable – credit loss", { lcy: woLcy, rate_source: "book rate" }),
-              L("79040", diff > 0 ? "D" : "C", "USD", Math.abs(diff), {}, `Close-out ${diff > 0 ? "loss" : "gain"} ${p.trade_ref || ""}`.trim()),
-              L("11710", "C", asset, amt, { ASSET: asset }, "Credit trade closed out", { lcy: bookLcy, rate_source: "book rate" }),
-              ...(fund
-                ? [
-                    L(cm, "D", asset, short, moneyDims(cm, asset, "CLIENT"), "Client money restored from own funds"),
-                    L(own, "C", asset, short, moneyDims(own, asset, "OWN"), "Own funds to client money"),
-                  ]
-                : []),
-            ],
-          },
-        ],
-        warnings: amt > open + 0.005 ? [`11710 has only ${open} ${asset} open before this close-out`] : [],
-        headline: { amount: amt, currency: asset, counterparty: p.client_name || p.client_id },
-        memo: { title: "Close-out", rows: [["Receivable closed (carrying value)", bookLcy, "USD"], ["Recovered at market", recLcy, "USD"], ["Written off (60110)", woLcy, "USD"], ["Close-out difference (79040)", diff, "USD"]] },
-      };
+      return { ...closeoutAtSpot(p, ctx), documentNo: stepDocNo(p, "T5") };
     },
   },
   {
@@ -3716,7 +3687,6 @@ const RULE_OPTIONS = {
   "pro.multigate_deposit": { asset: MULTIGATE },
   "pro.trading_fee": { asset: PRO_ASSETS, counterparty: ["EXTERNAL", "LP"] }, // Atrium and the desk pay no trading fee
   "pro.fee_sweep": { asset: PRO_ASSETS },
-  "pro.credit_trade": { asset: PRO_ASSETS, counterparty: ["ATRIUM", "EXTERNAL"] },
   "pro.credit_trade_funded": { asset: PRO_ASSETS, funded_from: ["EXTERNAL", "BALANCE"] },
   "pro.order_match": { base_asset: PRO_ASSETS, quote_asset: PRO_ASSETS, counterparty: ["EXTERNAL", "ATRIUM", "DESK", "LP"], credit_side: ["BUYER", "SELLER"] },
   "pro.credit_trade_closeout": { asset: PRO_ASSETS },

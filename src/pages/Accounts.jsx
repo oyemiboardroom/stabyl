@@ -501,8 +501,8 @@ function ProCharges({ initial, className }) {
           {field({ k: "polytopeRebateBps", label: "Polytope rebate (PR1)", suffix: "bps", hint: "On qualifying cNGN deposit and withdrawal volume (11630 / 40420)." })}
           {field({ k: "onrampDeveloperFeeBps", label: "On-ramp developer fee (D6)", suffix: "bps", hint: "Kept from the USD a client pays into its Bridge virtual account (40260). New entry fills developer_fee and amount_credited from it." })}
           {field({ k: "proTradingFeeBps", label: "Trading fee, default (T1)", suffix: "bps", hint: "Charged to an external client on each match, on the asset it receives (40210), unless the client has its own rate (Clients). The OTC desk and Atrium pay none." })}
-          {field({ k: "creditTermsHours", label: "Credit-backed order terms (T1)", suffix: "hours", hint: "How long a credit client has to fund a credit-backed order. Past it, the tracker marks it overdue and Stabyl closes it out at spot (T7)." })}
-          {field({ k: "creditDefaultFeePct", label: "Default fee (T7 at spot)", suffix: "%", hint: "Of what's unpaid, charged to the defaulting client's balance (40270) when its credit-backed order is closed out." })}
+          {field({ k: "creditTermsHours", label: "Credit-backed order terms (T1)", suffix: "hours", hint: "How long a credit client has to fund a credit-backed order. Past it, the tracker marks it overdue and Stabyl closes it out at spot (T5)." })}
+          {field({ k: "creditDefaultFeePct", label: "Default fee (T5 at spot)", suffix: "%", hint: "Of what's unpaid, charged to the defaulting client's balance (40270) when its credit-backed order is closed out." })}
         </div>
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">

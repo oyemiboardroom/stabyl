@@ -138,7 +138,7 @@ export default function Overview() {
                     okLabel={`Within ${c.terms_hours ?? c.terms_days * 24}h`}
                     badge="Overdue"
                     detail={`open ${formatMoney(c.open, c.asset)}`}
-                    explain={c.overdue ? `Unfunded past the ${c.terms_hours ?? c.terms_days * 24}-hour credit terms: the client pays (T6), or Stabyl closes it out at spot (T7)` : null}
+                    explain={c.overdue ? `Unfunded past the ${c.terms_hours ?? c.terms_days * 24}-hour credit terms: the client pays (T4), or Stabyl closes it out at spot (T5)` : null}
                   />
                 ))}
               </>

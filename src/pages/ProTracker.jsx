@@ -9,7 +9,7 @@ import { Panel, PageHeader, Tabs, Loading, ErrorNote } from "@/components/Panel"
 
 // Stabyl Pro tracker (server: proTracker). Client trades post nothing (T1): TigerBeetle holds each
 // client's balance. This follows what does post: client money in and out, credit-backed trades
-// (T5 → T6 / T7) and the fees taken from client money until the sweep (T3).
+// (credit-backed T1 → T4 / T5) and the fees taken from client money until the sweep (T3).
 
 const CLIENT_STATES = {
   active: { label: "Active", tone: "border-border bg-secondary/60 text-muted-foreground" },
@@ -21,7 +21,7 @@ const CREDIT_STATES = {
   part_funded: { label: "Part funded", tone: "tone-info" },
   funded: { label: "Funded", tone: "tone-ok" },
   closed_out: { label: "Closed out", tone: "border-border bg-secondary/60 text-muted-foreground" },
-  unmatched: { label: "No T5", tone: "tone-bad" },
+  unmatched: { label: "No T1", tone: "tone-bad" },
 };
 // A step chip's look by its journal's status (as on the OTC tracker)
 const CHIP = {
@@ -64,7 +64,7 @@ export default function ProTracker() {
       <PageHeader
         eyebrow="Stabyl Pro"
         title="Pro tracker"
-        description="Client money in and out of Stabyl Pro, credit-backed trades from execution to funding, and the fees waiting to leave client money. Each match on the order book posts (T1) between the two clients' balances, so a client's net here follows its trades; a match against the OTC desk books only the client's side (the desk's is its OTC step). Credit-backed orders run from the match to funding (T6) or, past the 48-hour terms, a close-out at spot (T7)."
+        description="Client money in and out of Stabyl Pro, credit-backed trades from execution to funding, and the fees waiting to leave client money. Each match on the order book posts (T1) between the two clients' balances, so a client's net here follows its trades; a match against the OTC desk books only the client's side (the desk's is its OTC step). Credit-backed orders run from the match to funding (T4) or, past the 48-hour terms, a close-out at spot (T5)."
         actions={
           <div className="flex items-center gap-2">
             <button type="button" className="btn btn-ghost" onClick={load}>
@@ -232,7 +232,7 @@ function BalanceGrid({ balances, portal }) {
             <th className="th text-right">Deposited</th>
             <th className="th text-right" title="Paid out, with the fees and charges debited with it">Withdrawn</th>
             <th className="th text-right" title="Order-book matches (T1): what the client bought (+) and paid or sold (−)">Traded</th>
-            <th className="th text-right" title="Credit-backed trades (T5), less what a close-out (T7) took from the balance (the reserved asset, the default fee)">Credit</th>
+            <th className="th text-right" title="Credit-backed orders (T1), less what a close-out (T5) took from the balance (the reserved asset, the default fee)">Credit</th>
             <th className="th text-right" title="Stabyl's fees on this client: its trading fees on each match (T1) and its deposit and withdrawal fees">Fees</th>
             <th className="th text-right" title="Net posted to 21110 Client Balances">Net on 21110</th>
           </tr>
@@ -366,16 +366,10 @@ function CreditCard({ t }) {
       </div>
       <div className="grid grid-cols-2 gap-px border-t border-border bg-border sm:grid-cols-3 xl:grid-cols-6">
         {[
-          [t.due_at ? "Owed (credit T1)" : "Credited (T5)", money(t.amount, t.asset)],
+          ["Owed (credit T1)", money(t.amount, t.asset)],
           ...(t.reserved_asset ? [[`Reserved ${t.reserved_asset} (no withdrawal)`, money(t.reserved_left, t.reserved_asset)]] : []),
-          ["Funded (T6)", money(t.funded, t.asset)],
-          ["Closed out (T7)", money(t.closed_out, t.asset)],
-          ...(t.reserved_asset
-            ? []
-            : [
-                ["Recovered at market", t.closed_out > 0.005 ? money(t.recovered, t.asset) : "—"],
-                ["Written off (60110)", t.closed_out > 0.005 ? money(t.written_off, t.asset) : "—"],
-              ]),
+          ["Funded (T4)", money(t.funded, t.asset)],
+          ["Closed out (T5)", money(t.closed_out, t.asset)],
           ["Open on 11710", money(t.open, t.asset)],
         ].map(([k, v]) => (
           <div key={k} className="bg-card px-5 py-3">

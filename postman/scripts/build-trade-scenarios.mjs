@@ -481,14 +481,29 @@ const pro = [
   {
     id: "P6",
     name: "P6 Credit trades",
-    description: "Atrium trades on credit and funds it the next day (T5 → T6). Another credit client defaults and is closed out: part recovered, part written off (T5 → T7). Credit-backed orders need the client's credit privilege (Clients), so both get it first.",
+    description: "Atrium buys on credit and pays the next day (credit-backed T1 → T4). Meridian sells on credit, defaults and is closed out with a replacement trade with Okafor at a moved rate (T1 → T5: a close-out loss). Credit-backed orders need the client's credit privilege (Clients), so both get it first.",
     steps: [
       call("Clients: Atrium has the credit privilege (USD 100,000)", "PATCH", "/clients/CL-2290", { body: { credit_enabled: true, credit_limit_usd: 100000, pro_role: "ATRIUM" }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));\npm.test("credit enabled", () => pm.expect(pm.response.json().credit_enabled).to.eql(true));` }),
       call("Clients: Meridian has the credit privilege (USD 50,000)", "PATCH", "/clients/CL-2291", { body: { credit_enabled: true, credit_limit_usd: 50000 }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
-      step("T5 Credit trade, ATRIUM, NGN", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", counterparty: "ATRIUM", counterparty_client_id: "CL-2201", asset: "NGN", amount: 15000000 }, { checks: [["Dr 11710", "dr('11710')", 15000000], ["the counterparty's balance credited", "lines('21110')[0].dims.CUSTOMER", "CL-2201"]] }),
-      step("T6 Atrium funds the trade", "pro.credit_trade_funded", "d1", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 15000000 }, { checks: [["Cr 11710", "cr('11710')", 15000000]] }),
-      step("T5 Credit trade, EXTERNAL, USDC", "pro.credit_trade", "d0", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", client_id: "CL-2291", client_name: "Meridian Liquidity", counterparty: "EXTERNAL", counterparty_client_id: "CL-2207", asset: "USDC", amount: 20000 }),
-      step("T7 Close-out: 19,700 recovered, 100 written off", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDC", amount: 20000, recovered: 19700, written_off: 100 }, { checks: [["write-off to 60110", "dr('60110')", 100]] }),
+      step("T1 Credit-backed: Atrium buys USDT 10,000 at 1,500", "pro.order_match", "d0", { trade_ref: "PM-SC-P6-CR1-{{runTag}}", buyer_id: "CL-2290", seller_id: "CL-2201", base_asset: "USDT", base_amount: 10000, quote_asset: "NGN", quote_rate: 1500, credit_side: "BUYER" }, {
+        save: { pmP6T1: "document_no" },
+        checks: [["Dr 11710 the naira owed", "dr('11710')", 15000000], ["owed by Atrium", "lines('11710')[0].dims.CUSTOMER", "CL-2290"], ["Okafor credited the naira", "lines('21110').find((l) => l.currency === 'NGN' && l.credit > 0).dims.CUSTOMER", "CL-2201"]],
+      }),
+      step("T4 Atrium pays the next day", "pro.credit_trade_funded", "d1", { trade_ref: "PM-SC-P6-CR1-{{runTag}}" }, {
+        checks: [["Cr 11710", "cr('11710')", 15000000], ["under the trade's document number", "r.document_no === String(pm.collectionVariables.get('pmP6T1')).replace(/-1T1$/, '-1T4')", true]],
+      }),
+      step("T1 Credit-backed: Meridian sells USDC 20,000 at 1,450", "pro.order_match", "d0", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", buyer_id: "CL-2207", seller_id: "CL-2291", base_asset: "USDC", base_amount: 20000, quote_asset: "NGN", quote_rate: 1450, credit_side: "SELLER" }, {
+        checks: [["Dr 11710 the USDC owed", "dr('11710')", 20000]],
+      }),
+      step("T5 Meridian defaults: replacement trade with Okafor at 1,455", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-SC-P6-CR2-{{runTag}}", counterparty_id: "CL-2201", execution_rate: 1455 }, {
+        checks: [
+          ["Cr 11710 the USDC owed", "cr('11710')", 20000],
+          ["Okafor sells the USDC", "lines('21110').find((l) => l.currency === 'USDC' && l.debit > 0).dims.CUSTOMER", "CL-2201"],
+          ["Meridian's whole reserve to 21120", "lines('21120').find((l) => l.credit > 0).amount_fcy", 29000000],
+          ["21120 nets to nothing", "Math.abs(dr('21120') - cr('21120')) < 0.01", true],
+          ["NGN 29,100,000 for a NGN 29,000,000 reserve: a close-out loss (79040)", "dr('79040')", 100000],
+        ],
+      }),
     ],
   },
   {
@@ -505,7 +520,7 @@ const pro = [
   {
     id: "P8",
     name: "P8 Order book (T1) and credit-backed orders",
-    description: "Each match on the order book posts between the two clients' balances on 21110, with each external side's trading fee on the asset it receives (its own rate, else 5 bps; Atrium and the OTC desk pay none). A match against the OTC desk books only the client's side (the desk's is its OTC step). A credit-backed order needs the client's credit privilege and headroom in its USD limit: what it owes is Dr 11710, what it got is reserved (no withdrawal) until it pays (T6) or, past the 48-hour terms, Stabyl closes it out at spot (T7): the reserved coin taken, the naira funded from own funds, the 1% default fee (40270) and the close-out gain or loss (79040).",
+    description: "Each match on the order book posts between the two clients' balances on 21110, with each external side's trading fee on the asset it receives (its own rate, else 5 bps; Atrium and the OTC desk pay none). A match against the OTC desk books only the client's side (the desk's is its OTC step). A credit-backed order needs the client's credit privilege and headroom in its USD limit: what it owes is Dr 11710, what it got is reserved (no withdrawal) until it pays (T4) or, past the 48-hour terms, Stabyl closes it out at spot (T5): the reserved coin taken, the naira funded from own funds, the 1% default fee (40270) and the close-out gain or loss (79040).",
     steps: [
       call("Clients: a client without the credit privilege", "POST", "/clients", { body: { name: "PM no-credit {{runTag}}" }, save: { pmNoCredit: "id" }, script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));` }),
       call("Clients: Atrium has the credit privilege (USD 100,000)", "PATCH", "/clients/CL-2290", { body: { credit_enabled: true, credit_limit_usd: 100000, pro_role: "ATRIUM" }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));\npm.test("credit enabled", () => pm.expect(pm.response.json().credit_enabled).to.eql(true));` }),
@@ -518,6 +533,18 @@ const pro = [
           ["the seller's fee in the naira it gets", "lines('40210').find((l) => l.currency === 'NGN').dims.CUSTOMER", "CL-2207"],
           ["fees at the client's rate", "r.payload.buyer_fee_bps >= 0 && r.payload.seller_fee_bps >= 0", true],
         ],
+      }),
+      step("T1 Match with its trade date", "pro.order_match", "d0", { trade_ref: "PM-TB-3-{{runTag}}", trade_date: "{{d0}}", buyer_id: "CL-2201", seller_id: "CL-2207", base_asset: "USDT", base_amount: 200, quote_asset: "NGN", quote_rate: 1450 }, {
+        checks: [
+          ["kept on the journal", "!!r.payload.trade_date", true],
+          ["executed on that day", "String(r.payload.executed_at).slice(0, 10) === r.payload.trade_date", true],
+          ["the quote amount from the rate", "r.payload.quote_amount", 290000],
+          ["in the memo", "!!memo('Trade date')", true],
+        ],
+      }),
+      step("T1 Trade date in the future (refused)", "pro.order_match", "d0", { trade_ref: "PM-TB-4-{{runTag}}", trade_date: "2099-01-01", buyer_id: "CL-2201", seller_id: "CL-2207", base_asset: "USDT", base_amount: 200, quote_asset: "NGN", quote_rate: 1450 }, {
+        expect: "failed",
+        checks: [["in the future", "(r.errors || []).some((e) => /is in the future/.test(e))", true]],
       }),
       step("T1 Match against the OTC desk (the desk buys USDT 100)", "pro.order_match", "d0", { trade_ref: "PM-TB-2-{{runTag}}", buyer_id: "DESK", seller_id: "CL-2207", seller_name: "Lagoon Capital", base_asset: "USDT", base_amount: 100, quote_asset: "NGN", quote_amount: 145000, counterparty: "DESK" }, {
         checks: [
@@ -537,6 +564,7 @@ const pro = [
         checks: [["over the limit", "(r.errors || []).some((e) => /over its USD [\\d,.]+ limit/.test(e))", true]],
       }),
       step("T1 Credit-backed: Atrium buys USDT 2,000 before funding", "pro.order_match", "d0", { trade_ref: "PM-CR-T1A-{{runTag}}", buyer_id: "CL-2290", seller_id: "CL-2207", base_asset: "USDT", base_amount: 2000, quote_asset: "NGN", quote_amount: 2900000, credit_side: "BUYER", counterparty: "ATRIUM" }, {
+        save: { pmT1A: "document_no" },
         checks: [
           ["Dr 11710 the naira owed", "dr('11710')", 2900000],
           ["owed by Atrium", "lines('11710')[0].dims.CUSTOMER", "CL-2290"],
@@ -549,16 +577,52 @@ const pro = [
         expect: "failed",
         checks: [["the USDT is reserved", "(r.errors || []).some((e) => /reserved against credit-backed/.test(e))", true]],
       }),
-      step("T6 Atrium pays (amount from the trade)", "pro.credit_trade_funded", "d1", { trade_ref: "PM-CR-T1A-{{runTag}}" }, { checks: [["Cr 11710 all that's open", "cr('11710')", 2900000], ["Atrium's", "r.payload.client_id", "CL-2290"]] }),
+      step("T4 Atrium pays (amount from the trade)", "pro.credit_trade_funded", "d1", { trade_ref: "PM-CR-T1A-{{runTag}}" }, { checks: [["Cr 11710 all that's open", "cr('11710')", 2900000], ["Atrium's", "r.payload.client_id", "CL-2290"], ["under the trade's document number (…-1T4)", "r.document_no === String(pm.collectionVariables.get('pmT1A')).replace(/-1T1$/, '-1T4')", true]] }),
+      step("D1 Atrium deposits naira", "pro.ngn_deposit", "d0", { client_id: "CL-2290", client_name: "Atrium Markets", amount_ngn: 1000000 }, { checks: [["Cr 21110 NGN 1,000,000", "cr('21110')", 1000000]] }),
+      step("T1 Credit-backed: Atrium buys USDT 500", "pro.order_match", "d0", { trade_ref: "PM-CR-T1C-{{runTag}}", trade_date: "{{d0}}", buyer_id: "CL-2290", seller_id: "CL-2207", base_asset: "USDT", base_amount: 500, quote_asset: "NGN", quote_rate: 1450, credit_side: "BUYER" }, { checks: [["Dr 11710 the naira owed", "dr('11710')", 725000]] }),
+      step("T4 Atrium pays from its balance", "pro.credit_trade_funded", "d1", { trade_ref: "PM-CR-T1C-{{runTag}}", funded_from: "BALANCE" }, {
+        checks: [
+          ["Cr 11710 all that's open", "cr('11710')", 725000],
+          ["off Atrium's naira balance", "lines('21110').find((l) => l.debit > 0).dims.CUSTOMER", "CL-2290"],
+          ["Dr 21110 NGN", "dr('21110')", 725000],
+          ["no money moves", "has('10410')", false],
+        ],
+      }),
       step("T1 Credit-backed: Atrium buys USDT 1,000, then doesn't pay", "pro.order_match", "d0", { trade_ref: "PM-CR-T1B-{{runTag}}", buyer_id: "CL-2290", seller_id: "CL-2207", base_asset: "USDT", base_amount: 1000, quote_asset: "NGN", quote_amount: 1450000, credit_side: "BUYER", counterparty: "ATRIUM" }),
-      step("T7 Closed out at spot 1,400 (the rate moved)", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-CR-T1B-{{runTag}}", spot_rate: 1400 }, {
+      step("T5 Without execution_rate (refused)", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-CR-T1B-{{runTag}}", counterparty_id: "CL-2201" }, {
+        expect: "failed",
+        checks: [["the rate is required", "(r.errors || []).some((e) => /execution_rate is required/.test(e))", true]],
+      }),
+      step("T5 Against the OTC desk (refused: a client takes the other side)", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-CR-T1B-{{runTag}}", counterparty_id: "DESK", execution_rate: 1400 }, {
+        expect: "failed",
+        checks: [["a client, not the desk", "(r.errors || []).some((e) => /not the OTC desk/.test(e))", true]],
+      }),
+      step("T5 Replacement trade with Okafor at 1,400 (the naira weakened)", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-CR-T1B-{{runTag}}", counterparty_id: "CL-2201", execution_rate: 1400 }, {
         checks: [
           ["Cr 11710 what's owed", "cr('11710')", 1450000],
-          ["the reserved USDT taken off Atrium's balance", "lines('21110').find((l) => l.currency === 'USDT').amount_fcy", 1000],
-          ["funded into client money from own funds", "dr('10410')", 1450000],
-          ["1% default fee (40270)", "cr('40270')", 14500],
-          ["close-out loss (79040)", "dr('79040') > 0", true],
-          ["warned of the shortfall at spot", "(r.warnings || []).some((w) => /NGN 50,000 short/.test(w))", true],
+          ["Okafor pays the naira owed", "lines('21110').find((l) => l.currency === 'NGN' && l.debit > 0).dims.CUSTOMER", "CL-2201"],
+          ["Atrium's whole reserve to 21120", "lines('21120').find((l) => l.credit > 0).amount_fcy", 1000],
+          ["Okafor gets USDT 1,450,000 ÷ 1,400", "lines('21110').find((l) => l.currency === 'USDT' && l.credit > 0 && l.dims.CUSTOMER === 'CL-2201').amount_fcy", 1035.71],
+          ["Okafor's trading fee (40210)", "lines('40210').some((l) => l.credit > 0 && l.dims.CUSTOMER === 'CL-2201')", true],
+          ["21120 nets to nothing", "Math.abs(dr('21120') - cr('21120')) < 0.01", true],
+          ["the difference is a close-out loss (79040)", "dr('79040')", 35.71],
+          ["1% default fee in USDT, at the rate (40270)", "cr('40270')", 10.36],
+        ],
+      }),
+      // A seller on credit: its own trading fee on the match is reversed, so its reserve is whole
+      step("T1 Credit-backed: Meridian sells USDT 500 before funding", "pro.order_match", "d0", { trade_ref: "PM-CR-T1D-{{runTag}}", trade_date: "{{d0}}", buyer_id: "CL-2207", seller_id: "CL-2291", base_asset: "USDT", base_amount: 500, quote_asset: "NGN", quote_rate: 1450, credit_side: "SELLER" }, {
+        save: { pmT1D: "document_no" },
+        checks: [["Dr 11710 the USDT owed", "dr('11710')", 500], ["Meridian's fee on the naira", "lines('40210').some((l) => l.dims.CUSTOMER === 'CL-2291')", true]],
+      }),
+      step("T5 Replacement trade with Atrium at the trade's rate", "pro.credit_trade_closeout", "d2", { trade_ref: "PM-CR-T1D-{{runTag}}", counterparty_id: "CL-2290", execution_rate: 1450 }, {
+        checks: [
+          ["Meridian's trading fee reversed", "lines('40210').some((l) => l.debit > 0 && l.dims.CUSTOMER === 'CL-2291')", true],
+          ["its whole reserve to 21120", "lines('21120').find((l) => l.credit > 0).amount_fcy", 725000],
+          ["Atrium sells the USDT", "lines('21110').find((l) => l.currency === 'USDT' && l.debit > 0).dims.CUSTOMER", "CL-2290"],
+          ["Atrium pays no trading fee", "lines('40210').every((l) => l.dims.CUSTOMER !== 'CL-2290')", true],
+          ["at the trade's rate: no gain or loss", "has('79040')", false],
+          ["1% default fee in naira (40270)", "cr('40270')", 7250],
+          ["under the trade's document number (…-1T5)", "r.document_no === String(pm.collectionVariables.get('pmT1D')).replace(/-1T1$/, '-1T5')", true],
         ],
       }),
     ],

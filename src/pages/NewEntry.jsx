@@ -42,9 +42,21 @@ const ENUMS = {
   account: ["BRIDGE", "AUGUSTUS"],
   to_account: ["10323", "10325"],
   holder: ["CLIENT", "OWN"],
-  // T6: where the client's payment comes from
+  // T4: where the client's payment comes from
   funded_from: ["EXTERNAL", "BALANCE"],
   credit_side: ["BUYER", "SELLER"],
+};
+// T4 / T5 settle a credit trade: the order is picked (from the Pro tracker's open credit trades), and
+// the client, asset and amount come from it
+const CREDIT_STEPS = ["pro.credit_trade_funded", "pro.credit_trade_closeout"];
+// What picking an order sets (any of the tracker's T4 / T5 prefills), cleared before the next pick
+const ORDER_KEYS = ["trade_ref", "client_id", "client_name", "asset", "amount", "counterparty_id", "counterparty_name", "execution_rate", "sold_amount", "reserved_asset", "credit_side", "reserved_left", "funded_from"];
+// The form's rows for an order: picker and counterparty, then what's owed, the rate and what it costs
+const orderLayout = (code, p) => {
+  const first = code === "pro.credit_trade_closeout" ? ["trade_ref", "counterparty_id", "amount", "execution_rate", "sold_amount"] : ["trade_ref", "amount", "funded_from"];
+  const out = Object.fromEntries(first.filter((k) => k in p).map((k) => [k, p[k]]));
+  for (const k of Object.keys(p)) if (!(k in out)) out[k] = p[k];
+  return out;
 };
 // Rules where the client starts a trade: picking one fills its default route and corridor
 const STARTS_TRADE = ["otc.rate_agreed", "otc.client_deposit"];
@@ -113,6 +125,7 @@ const principalForSource = (src, rate) => Math.floor(Number(src) * Number(rate) 
 const C2_NGN_KEYS = ["amount_ngn", "received_into"];
 const C2_USD_DEFAULTS = { amount_usd: "", asset: "USDT", developer_fee: 0, payment_rail: "FEDNOW", va_reference: "" };
 const hasValue = (v) => v !== undefined && v !== null && v !== "";
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 // D6 Bridge on-ramp: the USD field that sets developer_fee and amount_credited
 const DEV_FEE_USD = { "pro.bridge_va_onramp": "usd_deposited" };
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -218,7 +231,7 @@ function NewEntryForm({ search }) {
     if (editing) return;
     // Never start from the sample's trade ID: a new trade gets one assigned, a linked step
     // inherits its link's, and other per-trade steps pick an existing trade
-    const sample = { ...rule.sample };
+    let sample = { ...rule.sample };
     for (const k of LINKED[rule.code]?.fromC3 || []) delete sample[k];
     // Dates start at today, never the sample's fixed date (e.g. C1's expected_settlement_date)
     if ("expected_settlement_date" in sample) sample.expected_settlement_date = today();
@@ -230,6 +243,11 @@ function NewEntryForm({ search }) {
     if (rule.code === "otc.offramp_received") for (const k of ["destination_amount", "fee_pct"]) delete sample[k];
     // The client is picked from the client list (or comes from the lock or link): never the sample's demo client
     for (const k of ["client_id", "client_name", "buyer_id", "buyer_name", "seller_id", "seller_name"]) if (k in sample) sample[k] = "";
+    // T4 / T5: the order is picked; the sample's demo trade and its amounts don't carry over
+    if (CREDIT_STEPS.includes(rule.code)) {
+      for (const k of ["trade_ref", "asset", "amount", "counterparty_id", "execution_rate"]) if (k in sample) sample[k] = "";
+      for (const k of ["reserved_asset", "credit_side", "reserved_left", "reversed_fee"]) delete sample[k]; // the order's, once picked
+    }
     // Opened from the Pro tracker: the client, asset, trade ref and amount it knows, over the sample
     if (search.prefill && rule.code === search.rule) {
       let pre = search.prefill;
@@ -248,6 +266,7 @@ function NewEntryForm({ search }) {
     }
     // A match is entered on the day it happened: start on today
     if (rule?.code === "pro.order_match" && sample.trade_date === rule.sample?.trade_date) sample.trade_date = today();
+    if (CREDIT_STEPS.includes(rule?.code)) sample = orderLayout(rule.code, sample);
     setPayload(sample);
     setJsonText(JSON.stringify(sample, null, 2));
   }, [rule?.code]);
@@ -444,6 +463,8 @@ function NewEntryForm({ search }) {
   const clientMode =
     mode !== "event" || !hasClientFields
       ? null
+      : CREDIT_STEPS.includes(code)
+        ? "order"
       : ["otc.rate_agreed", "otc.client_deposit"].includes(code)
         ? tradeMode === "lock" && payload.trade_id
           ? "locked"
@@ -463,6 +484,36 @@ function NewEntryForm({ search }) {
   const knownClient = !clientMode && payload.client_id ? clients?.find((c) => c.id === String(payload.client_id).trim()) : null;
   // Keep the payload on what's shown: the list's client name, and D6's derived fee and credit
   // (a sample, a template or the console's fee rate arriving later can leave them behind)
+  // T4 / T5: the open credit trades to pick from (the Pro tracker's)
+  const [orders, setOrders] = useState(null);
+  useEffect(() => {
+    setOrders(null);
+    if (mode !== "event" || !CREDIT_STEPS.includes(code)) return;
+    api("/pro-tracker").then((d) => setOrders((d?.credit || []).filter((t) => t.trade_ref && t.open > 0.005 && t.actions?.some((a) => a.event_type === code)))).catch(() => setOrders([]));
+  }, [mode, code]);
+  function pickOrder(ref) {
+    const o = orders?.find((t) => t.trade_ref === ref);
+    const next = { ...payload };
+    for (const k of ORDER_KEYS) if (k in next) next[k] = "";
+    delete next.counterparty_name;
+    for (const k of ["reserved_asset", "credit_side", "reserved_left"]) delete next[k];
+    if (o) Object.assign(next, o.actions.find((a) => a.event_type === code).prefill);
+    else next.trade_ref = ref;
+    const laid = orderLayout(code, next);
+    setPayload(laid);
+    setJsonText(JSON.stringify(laid, null, 2));
+  }
+  const orderLabel = (t) => `${t.trade_ref} · ${t.client_name || t.client_id} · owes ${formatMoney(t.open, t.asset)}${t.due_at ? ` · due ${t.due_at.slice(0, 16).replace("T", " ")} UTC` : ""}${t.overdue ? " (overdue)" : ""}`;
+  // T5 of a credit-backed order: a replacement trade of what's owed with another client at
+  // execution_rate; sold_amount is what it costs in the reserved asset, paid to that client
+  const t7Spot = code === "pro.credit_trade_closeout";
+  const t7Seller = String(payload.credit_side || "").toLowerCase() === "seller";
+  const t7Pair = t7Spot && payload.reserved_asset ? (t7Seller ? `${payload.reserved_asset} per ${payload.asset}` : `${payload.asset} per ${payload.reserved_asset}`) : "";
+  const t7Sold = (() => {
+    const amt = Number(payload.amount), rate = Number(payload.execution_rate);
+    if (!t7Spot || !(amt > 0) || !(rate > 0)) return "";
+    return r2(t7Seller ? amt * rate : amt / rate);
+  })();
   const d6Split = DEV_FEE_USD[code] ? devFeeSplit(payload[DEV_FEE_USD[code]], devFeeBps) : null;
   const d6Stale = d6Split && (String(d6Split.developer_fee) !== String(payload.developer_fee ?? "") || String(d6Split.amount_credited) !== String(payload.amount_credited ?? ""));
   useEffect(() => {
@@ -470,8 +521,9 @@ function NewEntryForm({ search }) {
     const patch = {};
     if (knownClient && payload.client_name !== knownClient.name) patch.client_name = knownClient.name;
     if (d6Stale) Object.assign(patch, d6Split);
+    if (t7Spot && String(payload.sold_amount ?? "") !== String(t7Sold)) patch.sold_amount = t7Sold;
     if (Object.keys(patch).length) setFields(patch);
-  }, [mode, knownClient?.name, payload.client_name, d6Stale]);
+  }, [mode, knownClient?.name, payload.client_name, d6Stale, t7Spot, t7Sold]);
   // T3: the amount starts at what's left to sweep in the asset (the client-funds surplus less the
   // sweeps already staged), refilled when the asset changes; it can be lowered, not raised past it
   const [sweepable, setSweepable] = useState(null);
@@ -746,7 +798,6 @@ function NewEntryForm({ search }) {
                     </Field>
                   </>
                 )}
-                {rule && <p className="text-[12px] leading-relaxed text-muted-foreground">{rule.description}</p>}
                 {link && <FundingPicker link={link} sources={onlySources} picked={picked} onPick={pickSources} payload={payload} />}
                 {mode === "event" && rule?.trade_step && !jsonMode && (
                   <TradePicker mode={tradeMode} trades={trades} value={payload.trade_id} fillSeq={payload.fill_seq} onPick={pickTrade} preview={preview} editing={!!editing} picked={picked.length > 0} fixed={only && !editing ? { trade: search.trade, fill: code === "otc.conversion_executed" ? null : Number(search.fill) || null, missed, hint: code === "otc.client_deposit" ? lockNote(trades?.rows.find((t) => t.trade_id === search.trade)) : null } : null} />
@@ -786,6 +837,49 @@ function NewEntryForm({ search }) {
                               </option>
                             ))}
                           </select>
+                        </Field>
+                      ) : CREDIT_STEPS.includes(code) && key === "trade_ref" ? (
+                        <Field key={key} label="credit-backed order *">
+                          {!orders ? (
+                            <p className="field flex w-full items-center text-muted-foreground">Loading orders…</p>
+                          ) : (
+                            <select value={payload.trade_ref || ""} onChange={(e) => pickOrder(e.target.value)} className="field w-full">
+                              <option value="">{orders.length ? "— pick the order —" : "— no open credit-backed orders —"}</option>
+                              {payload.trade_ref && !orders.some((t) => t.trade_ref === payload.trade_ref) && <option value={payload.trade_ref}>{payload.trade_ref} (not open)</option>}
+                              {orders.map((t) => (
+                                <option key={t.trade_ref} value={t.trade_ref}>
+                                  {orderLabel(t)}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </Field>
+                      ) : CREDIT_STEPS.includes(code) && key === "asset" ? null /* from the order: the amount shows it */ : CREDIT_STEPS.includes(code) && !t7Spot && key === "amount" ? (
+                        <PayloadField key={key} name={key} label={`amount${payload.asset ? ` (${payload.asset})` : ""} *`} value={payload[key]} sample={1} onChange={(v) => setField(key, v)} />
+                      ) : t7Spot && ["spot_rate", "reserved_asset", "credit_side", "reserved_left", "reversed_fee", "fee_counterparty", "counterparty_name", "counterparty_fee", "counterparty_fee_bps", "counterparty_fee_counterparty", "owed_lcy"].includes(key) ? null /* from the trade and the counterparty (server) */ : t7Spot && key === "counterparty_id" ? (
+                        <Field key={key} label={`counterparty (client that ${t7Seller ? "sells" : "pays"} the ${payload.asset || "asset"} owed) *`}>
+                          <select value={payload[key] || ""} onChange={(e) => setFields({ [key]: e.target.value, counterparty_name: activeClients?.find((x) => x.id === e.target.value)?.name || "" })} className="field w-full">
+                            <option value="">— pick —</option>
+                            {payload[key] && !activeClients?.some((c) => c.id === payload[key]) && <option value={payload[key]}>{payload[key]}</option>}
+                            {(activeClients || [])
+                              .filter((c) => c.id !== payload.client_id)
+                              .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} · {c.id}
+                                  {c.pro_role === "ATRIUM" ? " · Atrium (no trading fee)" : ""}
+                                </option>
+                              ))}
+                          </select>
+                        </Field>
+                      ) : t7Spot && key === "amount" ? (
+                        <Field key={key} label="amount (owed, from the T1)">
+                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload.amount) ? formatMoney(Number(payload.amount), payload.asset) : "—"}</p>
+                        </Field>
+                      ) : t7Spot && key === "execution_rate" ? (
+                        <PayloadField key={key} name={key} label={`execution_rate${t7Pair ? ` (${t7Pair})` : ""} *`} value={payload[key]} sample={1} onChange={(v) => setField(key, v)} />
+                      ) : t7Spot && key === "sold_amount" ? (
+                        <Field key={key} label={`sold_amount (${payload.reserved_asset} paid to the counterparty)`}>
+                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(t7Sold) ? formatMoney(Number(t7Sold), payload.reserved_asset) : "—"}</p>
                         </Field>
                       ) : code === "pro.order_match" && (key === "buyer_name" || key === "seller_name") ? null /* the picker shows the name and sets it */ : code === "pro.order_match" && key === "counterparty" ? null /* from the two sides (server) */ : code === "pro.order_match" && key === "quote_amount" ? null /* derived: base_amount × quote_rate, in the preview */ : code === "pro.order_match" && key === "quote_rate" ? (
                         <PayloadField key={key} name={key} label={`quote_rate (per ${payload.base_asset || "base"}) *`} value={payload[key]} sample={rule?.sample?.[key]} onChange={(v) => setField(key, v)} />
@@ -1235,6 +1329,7 @@ function ClientPicker({ mode, clients, payload, onPick, required, fillsDefaults 
     );
   if (mode === "locked") return readOnly("From the rate lock (C1): a deposit on a locked trade is for the lock's client.");
   if (mode === "linked") return readOnly(payload.client_id ? "From the step it's funded by." : "Filled in from the funding link.");
+  if (mode === "order") return readOnly(payload.client_id ? "The order's client." : "Pick the order below: its client fills in.");
   if (!clients) return <Loading label="Loading clients" />;
   const current = payload.client_id && !clients.some((c) => c.id === payload.client_id) ? payload.client_id : null;
   return box(
