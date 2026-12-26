@@ -226,6 +226,7 @@ function Dims({ meta }) {
       eyebrow="Set as Code Mandatory in BC; beyond the 8 shortcut slots via dimension set entries"
       title="Dimensions"
     >
+      <div className="overflow-x-auto">
       <table className="w-full border-collapse text-[12.5px]">
         <thead>
           <tr className="border-b border-border bg-secondary/40 text-left">
@@ -265,6 +266,7 @@ function Dims({ meta }) {
           ))}
         </tbody>
       </table>
+      </div>
     </Panel>
   );
 }
@@ -470,6 +472,7 @@ function ProCharges({ initial, className }) {
       <div className="grid gap-6 p-5 md:grid-cols-2">
         <div>
           <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Multigate fees (Stabyl Pro)</p>
+          <div className="overflow-x-auto">
           <table className="w-full text-[12.5px]">
             <thead>
               <tr className="text-left text-[11px] text-muted-foreground">
@@ -488,6 +491,7 @@ function ProCharges({ initial, className }) {
               ))}
             </tbody>
           </table>
+          </div>
           <p className="mt-2 text-[11.5px] text-muted-foreground">
             Stabyl's cost on Multigate collections (50170) and payouts (50110), paid
             from its own money in the virtual account. The payout fee is in the
@@ -678,6 +682,7 @@ function OtcCharges({ initial, className }) {
           <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
             KongaPay NGN payout fee
           </p>
+          <div className="overflow-x-auto">
           <table className="w-full text-[12.5px]">
             <thead>
               <tr className="text-left text-[11px] text-muted-foreground">
@@ -718,6 +723,7 @@ function OtcCharges({ initial, className }) {
               ))}
             </tbody>
           </table>
+          </div>
           <button
             type="button"
             onClick={() => setC({ ...c, kongapayFeeSchedule: [...schedule, { from: "", amount_ngn: 0 }] })}

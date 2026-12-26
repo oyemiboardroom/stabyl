@@ -34,7 +34,7 @@ export default function AppShell({ children }) {
         </div>
       )}
 
-      <main className="lg:pl-[250px]">
+      <main className="overflow-x-clip lg:pl-[250px]">
         <div className="mx-auto w-full max-w-[1200px] px-5 pb-20 pt-8 sm:px-8 lg:pb-24 lg:pt-14">{children}</div>
       </main>
       <Toaster />

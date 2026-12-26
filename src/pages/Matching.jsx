@@ -245,13 +245,13 @@ function Importer({ acct, asOf, imports, onDone }) {
       <div className="grid gap-4 px-5 py-4 text-[12px] lg:grid-cols-2">
         <div className="space-y-2">
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} className="field w-full font-mono text-[11px]" placeholder={"Paste the CSV export, header row first\nDate,Reference,Narration,Amount\n09/12/2026,KPAY-STL-882417,Client deposit,20010000"} />
-          <div className="grid grid-cols-3 gap-2">
-            {wallet && <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="Wallet name / address" className="field col-span-3" />}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {wallet && <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="Wallet name / address" className="field col-span-full" />}
             <AmountInput value={opening} onChange={setOpening} signed placeholder="Opening balance" className="field" />
             <AmountInput value={closing} onChange={setClosing} signed placeholder="Closing balance" className="field" />
             <span className="self-center">{proof == null ? <span className="text-muted-foreground">No proof without both</span> : <StatusBadge status={proof ? "pass" : "fail"} label={proof ? "Adds up" : "Doesn't add up"} />}</span>
             {reversed && (
-              <p className="col-span-3 text-[11px] text-destructive">
+              <p className="col-span-full text-[11px] text-destructive">
                 Signs look reversed: opening − lines = closing, so this file shows money out as +.{" "}
                 <button type="button" onClick={() => setFlip((f) => !f)} className="underline">
                   {flip ? "Untick" : "Tick"} Flip signs
@@ -263,7 +263,7 @@ function Importer({ acct, asOf, imports, onDone }) {
         <div className="space-y-2">
           {parsed ? (
             <>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {Object.keys(cols).map((k) => (
                   <label key={k} className="block">
                     <span className="mb-0.5 block font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">{k}</span>

@@ -263,7 +263,7 @@ function KeyInvoice({ onDone }) {
   return (
     <Panel eyebrow="As printed" title="Key an invoice">
       <form onSubmit={save} className="space-y-3 px-5 py-4 text-[12px]">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
             {label("Invoice no.")}
             <input value={f.invoice_no} onChange={set("invoice_no")} className="field w-full" placeholder="INV25757" />

@@ -236,7 +236,8 @@ function RowView({ x, asOf, onChange }) {
         </button>
       )}
       {show && (
-        <table className="mt-2 w-full font-mono text-[10.5px] tabular">
+        <div className="mt-2 overflow-x-auto">
+        <table className="w-full font-mono text-[10.5px] tabular">
           <tbody>
             {items.map((it, i) => (
               <tr key={i} className="border-t border-border/60">
@@ -254,6 +255,7 @@ function RowView({ x, asOf, onChange }) {
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </div>
   );
@@ -299,7 +301,8 @@ function Workpaper({ x, asOf, onChange }) {
         </table>
       )}
       {rc.items.length > 0 && (
-        <table className="mt-2 w-full font-mono text-[10px] tabular">
+        <div className="mt-2 overflow-x-auto">
+        <table className="w-full font-mono text-[10px] tabular">
           <tbody>
             {rc.items.map((it) => (
               <tr key={it.id} className="border-t border-border/60 align-top">
@@ -322,6 +325,7 @@ function Workpaper({ x, asOf, onChange }) {
             ))}
           </tbody>
         </table>
+        </div>
       )}
       {(x.suggested_items || []).map((sg, i) => (
         <p key={i} className="mt-1 flex items-center justify-between gap-2 text-[10.5px]">
@@ -357,7 +361,7 @@ function ItemForm({ rec, ccy, asOf, initial, onDone, onCancel }) {
     }
   }
   return (
-    <form onSubmit={save} className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+    <form onSubmit={save} className="mt-2 grid gap-2 text-[11px] sm:grid-cols-2">
       <select value={f.category} onChange={set("category")} className="field">
         {Object.entries(CATS).map(([k, [, l]]) => (
           <option key={k} value={k}>{l}</option>
@@ -369,11 +373,11 @@ function ItemForm({ rec, ccy, asOf, initial, onDone, onCancel }) {
       </select>
       <AmountInput value={f.amount} onChange={(v) => setF((x) => ({ ...x, amount: v }))} signed placeholder={`Amount (${ccy}), signed`} className="field" />
       <input value={f.reference} onChange={set("reference")} placeholder="Reference (trade / journal / statement)" className="field" />
-      <input value={f.reason} onChange={set("reason")} placeholder="Reason and who is dealing with it" className="field col-span-2" />
-      <label className="col-span-2 flex items-center gap-2 text-muted-foreground">
+      <input value={f.reason} onChange={set("reason")} placeholder="Reason and who is dealing with it" className="field sm:col-span-2" />
+      <label className="flex flex-wrap items-center gap-2 sm:col-span-2 text-muted-foreground">
         Expected to clear by <input type="date" value={f.expected_clear} onChange={set("expected_clear")} className="field" />
       </label>
-      <div className="col-span-2 flex gap-2">
+      <div className="flex gap-2 sm:col-span-2">
         <button type="submit" className="btn btn-primary">Raise for {asOf}</button>
         <button type="button" onClick={onCancel} className="btn btn-ghost">Cancel</button>
       </div>

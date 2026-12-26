@@ -134,7 +134,7 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
   const base = t.prefunded || t.batch_of?.length ? t.converted : t.deposited;
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
-      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] items-center gap-4 px-5 py-4 text-left hover:bg-secondary/40">
+      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 text-left hover:bg-secondary/40 sm:grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
         {expanded ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
         <div className="min-w-0">
           <p className="font-mono text-[13px] tracking-tight">{t.trade_id}</p>
@@ -145,7 +145,9 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
             {(t.received_into || []).filter((k) => k !== "KONGAPAY").map((k) => ` · paid to ${k === "KONGAPAY_DIRECT" ? "KongaPay direct" : k === "WEMA" ? "Wema" : "Providus"}`).join("")} · {formatDate(t.value_date)}
           </p>
         </div>
-        <FillBar t={t} base={base} />
+        <div className="col-span-2 col-start-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-auto sm:row-start-auto">
+          <FillBar t={t} base={base} />
+        </div>
         <div className="flex items-center gap-2">
           {t.issues.length > 0 && (
             <span className="tone-bad inline-flex items-center gap-1 border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]">
@@ -473,7 +475,8 @@ function PnlModal({ m, label, charges, income = [], onClose }) {
 // The journal lines behind a P&L figure: step, account, amount in its currency and in NGN
 function LineTable({ rows, ccy = "NGN" }) {
   return (
-    <table className="w-full text-[12px]">
+    <div className="overflow-x-auto">
+    <table className="w-full min-w-[420px] text-[12px]">
       <thead className="border-b border-border text-muted-foreground">
         <tr>
           <th className="py-1.5 pr-2 text-left font-normal">Step</th>
@@ -501,6 +504,7 @@ function LineTable({ rows, ccy = "NGN" }) {
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 
@@ -594,15 +598,15 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
             <X className="h-4 w-4" strokeWidth={1.6} />
           </button>
         </div>
-        <div className="grid grid-cols-2 gap-3 px-5 py-4">
-          <label className="col-span-2 flex items-start gap-2 text-[12px]">
+        <div className="grid gap-3 px-5 py-4 sm:grid-cols-2">
+          <label className="flex items-start gap-2 text-[12px] sm:col-span-2">
             <input type="checkbox" checked={form.lpOnly} onChange={(e) => setForm((x) => ({ ...x, lpOnly: e.target.checked }))} className="mt-0.5" />
             <span>
               Sell only what the LP needs, and keep the gain in {asset}. The {asset} to sell is the LP's naira ÷ the order-book price, rounded up. Once the Pro fill is done, untick this and enter the actual {asset} sold and naira received if they differ.
             </span>
           </label>
           {form.lpOnly ? (
-            <div className="col-span-2">{field(`Order-book price (NGN per ${asset})`, "sale_rate", { inputMode: "decimal" })}</div>
+            <div className="sm:col-span-2">{field(`Order-book price (NGN per ${asset})`, "sale_rate", { inputMode: "decimal" })}</div>
           ) : (
             <>
               {field(`${asset} sold`, "amount_sold", { inputMode: "decimal" })}

@@ -149,7 +149,7 @@ function ClientCard({ c, credit, expanded, onToggle }) {
   const trades = credit.filter((t) => c.credit_trades.includes(t.key));
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
-      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] items-center gap-4 px-5 py-4 text-left hover:bg-secondary/40">
+      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 text-left hover:bg-secondary/40 sm:grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
         {expanded ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
         <div className="min-w-0">
           <p className="truncate text-[13px]">{c.client_name || c.client_id}</p>
@@ -157,7 +157,7 @@ function ClientCard({ c, credit, expanded, onToggle }) {
             {c.client_id} · {c.movements.length} movement{c.movements.length === 1 ? "" : "s"} · last {formatDate(c.last_activity)}
           </p>
         </div>
-        <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 font-mono text-[11.5px]">
+        <div className="col-span-2 col-start-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-auto sm:row-start-auto flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11.5px]">
           {(c.portal || []).map((p) => (
             <span key={p.currency} title={`Pro portal ${p.currency} balance: ${p.assets.join(" + ")} on 21110 for ${c.client_id}, at face value`}>
               <span className="text-muted-foreground">{p.currency} </span>
@@ -324,7 +324,7 @@ function CreditCard({ t }) {
   const pct = (n) => `${t.amount > 0 ? Math.max(0, Math.min(100, (n / t.amount) * 100)) : 0}%`;
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
-      <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] items-center gap-4 px-5 py-4">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
         <div className="min-w-0">
           <p className="font-mono text-[13px] tracking-tight">{t.trade_ref || "No trade ref"}</p>
           <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
@@ -332,7 +332,7 @@ function CreditCard({ t }) {
             {t.counterparty ? ` · counterparty ${t.counterparty}` : ""} · {formatDate(t.value_date)}
           </p>
         </div>
-        <div className="min-w-0">
+        <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:row-start-auto">
           <div className="flex h-2 overflow-hidden rounded-full bg-secondary">
             <div className="bg-[hsl(158_45%_32%)]" style={{ width: pct(t.funded) }} title={`Funded ${money(t.funded, t.asset)}`} />
             <div className="bg-[hsl(205_25%_60%)]" style={{ width: pct(t.closed_out) }} title={`Closed out ${money(t.closed_out, t.asset)}`} />

@@ -134,3 +134,10 @@
     @apply px-4 py-2.5 font-mono text-[10px] font-normal uppercase tracking-[0.16em] text-muted-foreground;
   }
 }
+
+/* Phones: iOS Safari zooms into any form control under 16px on focus. */
+@media (max-width: 639px) {
+  :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]) {
+    font-size: 16px;
+  }
+}

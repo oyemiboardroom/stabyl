@@ -122,6 +122,7 @@ export default function ApiReference() {
           </Panel>
 
           <Panel eyebrow={`${ENDPOINTS.length} routes`} title="Endpoints">
+            <div className="overflow-x-auto">
             <table className="w-full border-collapse text-[12px]">
               <tbody>
                 {ENDPOINTS.map(([m, p, d]) => (
@@ -139,6 +140,7 @@ export default function ApiReference() {
                 ))}
               </tbody>
             </table>
+            </div>
           </Panel>
         </div>
 
