@@ -107,7 +107,7 @@ function Rules({ rules }) {
                 Try <ArrowRight className="h-3 w-3" />
               </Link>
             </div>
-            <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
+            <p className="mt-2 whitespace-pre-line text-[12px] leading-relaxed text-muted-foreground">
               {r.description}
             </p>
             <div className="mt-3 space-y-1.5">

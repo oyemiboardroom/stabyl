@@ -1428,7 +1428,7 @@ function VariantField({ payload, setFields, allowed, routes }) {
         {payload.route === "A" &&
           [...new Set([...others, ...(value ? [value] : [])])].map((v) => (
             <option key={v} value={v}>
-              {v}
+              {v === "BANK" ? "AUGUSTUS" : v /* BANK is the Augustus FBO variant; the value stays BANK */}
             </option>
           ))}
       </select>
