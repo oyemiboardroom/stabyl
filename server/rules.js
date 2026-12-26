@@ -2251,9 +2251,9 @@ export const RULES = [
     code: "pro.bridge_va_onramp",
     step: "D6",
     product: "PRO",
-    title: "USD-NGN: Client USD On-ramped (Bridge Virtual Account)",
+    title: "Client USD on-ramped (Bridge virtual account)",
     description:
-      "The in-leg of the USD-NGN corridor: the client pays USD into its Bridge virtual account and Bridge converts it to USDC / USDT / OUSD (asset), keeping Stabyl's developer fee; the client then sells the coin for naira on Stabyl Pro (T2) and withdraws it (W1). The coin credited is client money: Dr 10322 / 10321 / 10323 (CLIENT) / Cr 21110. The developer fee is Stabyl's revenue: Dr the wallet (OWN) / Cr 40260. Bridge's fee is accrued: its total Dr 50130 in one line, Cr 20120 split by Bridge invoice line: the virtual-account fee (Virtual Account Volume Fee, 0.10% of the deposit), the rail fee (payment_rail, FedNow $0.50 by default) and orchestration (Orchestration Volume Fee %: USDC / USDT 0.05% from 13 Oct 2026; OUSD 0.5% capped at $0.01); or bridge_fee_usd in one line. Every line carries CORRIDOR = USD-NGN.",
+      "How a Stabyl Pro client's USD comes in (the OTC desk has no USD-NGN corridor): the client pays USD into its Bridge virtual account and Bridge converts it to USDC / USDT / OUSD (asset), keeping Stabyl's developer fee; the client then sells the coin for naira on the order book (T1) and withdraws the naira (W1). The coin credited is client money: Dr 10322 / 10321 / 10323 (CLIENT) / Cr 21110. The developer fee is Stabyl's revenue: Dr the wallet (OWN) / Cr 40260. Bridge's fee is accrued: its total Dr 50130 in one line, Cr 20120 split by Bridge invoice line: the virtual-account fee (Virtual Account Volume Fee, 0.10% of the deposit), the rail fee (payment_rail, FedNow $0.50 by default) and orchestration (Orchestration Volume Fee %: USDC / USDT 0.05% from 13 Oct 2026; OUSD 0.5% capped at $0.01); or bridge_fee_usd in one line. Every line carries CORRIDOR = USD-NGN.",
     entities: ["STABYL-PAY"],
     required: ["usd_deposited"],
     sample: { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 23526, asset: "USDC", amount_credited: 23490.71, developer_fee: 35.29, payment_rail: "FEDNOW", va_reference: "VA-ONR-1C9D0DC5" },
@@ -2285,7 +2285,7 @@ export const RULES = [
         ],
         headline: { amount: usd, currency: "USD", counterparty: p.client_name || p.client_id },
         memo: {
-          title: "USD-NGN on-ramp economics",
+          title: "USD on-ramp economics",
           rows: [["USD deposited", usd, "USD"], [`${asset} credited to the client`, credited, asset], ["Developer fee (40260)", devFee, asset], ...feeMemo(fee), ["Bridge fee accrued (50130)", fee.total, "USD"], ["Net on the on-ramp", r2(devFee - fee.total), "USD"]],
         },
       };
