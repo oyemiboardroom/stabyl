@@ -81,7 +81,8 @@ function c3Rails(p) {
   return { "B-DIRECT": lps, "B-VIA": ["IFX"], "B-INC": ["MERCURY"] }[p.route] || [];
 }
 // The list for a field, given what's filled in so far
-const fieldOptions = (rule, key, payload) => (key === "rail" && rule?.code === "otc.conversion_executed" ? c3Rails(payload) : optionsFor(rule, key));
+// O2: the rail is the LP's code, asked only on variant LP
+const fieldOptions = (rule, key, payload) => (key === "rail" && rule?.code === "otc.conversion_executed" ? c3Rails(payload) : key === "rail" && rule?.code === "otc.offramp_received" ? ENUMS.lp_code : optionsFor(rule, key));
 // Settyl's account for each received_into, where a C2S finds the naira still to sweep
 const RECEIVING_ACCOUNT = { KONGAPAY: "10130", WEMA: "10140", PROVIDUS: "10141", KONGAPAY_DIRECT: "11110" };
 // Today's date in the user's time zone (toISOString would give UTC's date)
@@ -341,6 +342,8 @@ function NewEntryForm({ search }) {
   // A C3 on one rate-locked trade converts at the lock's client sell rate and quoted buy rate:
   // shown, not typed (the server refuses others)
   const pickedRows = picked.map((id) => sources?.find((s) => s.id === id)).filter(Boolean);
+  // A C3 on pre-funding (P2): route, rail and actual_buy_rate are P2's; shown, not typed
+  const p2Fixed = code === "otc.conversion_executed" && pickedRows.length && pickedRows.every((r) => r.step === "P2") ? pickedRows[0].p2_terms || null : null;
   const oneLock = code === "otc.conversion_executed" && pickedRows.length && pickedRows.every((r) => r.trade_id && r.trade_id === pickedRows[0].trade_id) ? pickedRows[0].lock : null;
   const lockRate = oneLock?.client_sell_rate ?? null;
   // A batch over several locked trades: each client at its own lock's rates (shown, not typed)
@@ -363,6 +366,9 @@ function NewEntryForm({ search }) {
     if (one("route") && "route" in payload) patch.route = one("route");
     if (code === "otc.conversion_executed" && rows.length) {
       patch.prefunded = rows[0].step === "P2";
+      // Pre-funded: the C3 converts what P2 paid out, so P2's route, LP (rail) and rate are its own
+      // (server: p2Terms); a route B fill carries no route A variant
+      if (patch.prefunded && rows[0].p2_terms) Object.assign(patch, rows[0].p2_terms, isB(rows[0].p2_terms.route) && "variant" in payload ? { variant: "" } : {});
       // One trade (a deposit and its top-ups): take the lock's terms
       const lock = rows.length && rows.every((r) => r.trade_id && r.trade_id === rows[0].trade_id) ? rows[0].lock : null;
       // A batch over several trades, each with a lock: the sums of the locks (the server splits it by client)
@@ -552,6 +558,8 @@ function NewEntryForm({ search }) {
       for (const k of ["client_id", "client_name", "corridor", "route"]) if (t[k] && k in payload) patch[k] = t[k];
       // O2: the USDT due on the off-ramp (O1's destination + fee)
       if (code === "otc.offramp_received" && t.offramp) patch.amount_received = t.offramp.topup ? t.offramp.short_open : t.offramp.due;
+      // A top-up keeps the first receipt's variant and LP (server: resolveOfframp)
+      if (code === "otc.offramp_received" && t.offramp?.topup) Object.assign(patch, { variant: t.offramp.variant || "", rail: t.offramp.rail || "" });
       // C2: the client pays principal + fee agreed at the lock
       // C2: what's still due on the lock (principal + fee, less any earlier deposit)
       if (code === "otc.client_deposit" && t.lock?.principal_ngn) patch.amount_ngn = t.remaining ?? (Number(t.lock.principal_ngn) || 0) + (Number(t.lock.fee_ngn) || 0);
@@ -637,6 +645,9 @@ function NewEntryForm({ search }) {
   // O2 (not a top-up): fee_pct and destination_amount from the O1; less USDT than is due pays the
   // beneficiary pro rata (destination × received / due), the fee the rest
   const o2Terms = code === "otc.offramp_received" && offTerms && !offTerms.topup ? offTerms : null;
+  // O2: the variant the USDT goes out by (BRIDGE, BANK = Augustus, LP); a top-up keeps the first receipt's
+  const isO2 = code === "otc.offramp_received";
+  const o2Fixed = isO2 && offTerms?.topup ? { variant: offTerms.variant || "BRIDGE", rail: offTerms.rail || "" } : null;
   const o2Dest = (() => {
     if (!o2Terms) return null;
     const recv = Number(payload.amount_received);
@@ -786,7 +797,7 @@ function NewEntryForm({ search }) {
                   </div>
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.desk_purchase" && key === "rate")).map((key) =>
+                    {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.desk_purchase" && key === "rate") && !(isO2 && key === "rail" && String(payload.variant || "").toUpperCase() !== "LP")).map((key) =>
                       code === "pro.order_match" && (key === "buyer_id" || key === "seller_id") ? (
                         <Field key={key} label={`${key === "buyer_id" ? "buyer" : "seller"} (client, or the OTC desk) *`}>
                           <select
@@ -891,8 +902,18 @@ function NewEntryForm({ search }) {
                         <Field key={key} label={key === "from_asset" ? `from_asset (the fill holds ${fillRow.next_swap.from})` : `to_asset (the next leg, ${fillRow.next_swap.from} → ${fillRow.next_swap.to})`}>
                           <p className="field flex w-full items-center bg-secondary/40 font-mono">{key === "from_asset" ? fillRow.next_swap.from : fillRow.next_swap.to}</p>
                         </Field>
+                      ) : p2Fixed && (["route", "rail", "actual_buy_rate"].includes(key) || (key === "variant" && isB(p2Fixed.route))) && (key === "variant" || p2Fixed[key] != null) ? (
+                        <Field key={key} label={key === "variant" ? "variant (route B, from the pre-funding, P2)" : `${key} (from the pre-funding, P2)`}>
+                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{key === "route" ? (isB(p2Fixed.route) ? "B" : p2Fixed.route) : key === "variant" ? p2Fixed.route.slice(2) : String(p2Fixed[key])}</p>
+                        </Field>
                       ) : otcRoute && key === "route" ? (
                         <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} allowed={optionsFor(rule, "route")} />
+                      ) : o2Fixed && (key === "variant" || key === "rail") ? (
+                        <Field key={key} label={`${key === "rail" ? "LP (rail)" : "variant"} (from the first receipt)`}>
+                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{key === "variant" ? (o2Fixed.variant === "BANK" ? "AUGUSTUS" : o2Fixed.variant) : o2Fixed.rail}</p>
+                        </Field>
+                      ) : isO2 && key === "variant" ? (
+                        <VariantField key={key} payload={{ ...payload, route: "A" }} setFields={(f) => setFields({ ...f, ...(String(f.variant || "").toUpperCase() !== "LP" ? { rail: "" } : {}) })} allowed={optionsFor(rule, "variant")} routes={["A"]} />
                       ) : otcRoute && key === "variant" ? (
                         <VariantField key={key} payload={payload} setFields={setFields} allowed={optionsFor(rule, "variant")} routes={optionsFor(rule, "route")} />
                       ) : key === "corridor" && tradeCorr ? (
@@ -920,7 +941,7 @@ function NewEntryForm({ search }) {
                           <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockQuote}</p>
                         </Field>
                       ) : (
-                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={fieldOptions(rule, key, payload)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest) || (code === "otc.client_deposit" && key === "amount_ngn")} onChange={(v) => setField(key, v)} />
+                        <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={fieldOptions(rule, key, payload)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest) || (code === "otc.client_deposit" && key === "amount_ngn") || (isO2 && key === "rail")} onChange={(v) => setField(key, v)} />
                       ),
                     )}
                   </div>

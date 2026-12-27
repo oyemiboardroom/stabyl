@@ -6,7 +6,7 @@ import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.j
 import { buildBcRequest, livePost, renameCustomer, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
 import { bcConfig, isLive } from "./bcConfig.js";
-import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, quotedBuy, variantOf, isOfframp, offrampTerms, OFFRAMP_CORRIDOR, orderMatchTerms, PRO_DESK } from "./rules.js";
+import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, quotedBuy, variantOf, checkVariant, isOfframp, offrampTerms, OFFRAMP_CORRIDOR, orderMatchTerms, PRO_DESK } from "./rules.js";
 import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
@@ -100,8 +100,17 @@ function offrampState(js) {
     to_pro: Math.max(0, net("21110", -1)),
   };
 }
-// What an off-ramp fill goes through after O2: the Bridge leg of route A (no desk buy, no naira margin)
-const OFFRAMP_FILL_STEPS = new Set(["otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout", "otc.payout_returned", "otc.payout_resent"]);
+// What an off-ramp fill goes through after O2, by the route A variant O2 chose (no desk buy, no
+// naira margin): Bridge (swaps, A3c, A4–A5), Augustus (USDT → USDC, A3d, A4b) or an external LP
+// (A3l, B2-direct). A failed payout (R1) and its re-send (R2) follow any of them.
+const OFFRAMP_RETURNS = ["otc.payout_returned", "otc.payout_resent"];
+const OFFRAMP_FILL_STEPS = {
+  BRIDGE: new Set(["otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout", ...OFFRAMP_RETURNS]),
+  BANK: new Set(["otc.stablecoin_conversion", "otc.bank_offramp", "otc.bank_payout", ...OFFRAMP_RETURNS]),
+  LP: new Set(["otc.lp_stablecoin_sent", "otc.lp_confirmed", ...OFFRAMP_RETURNS]),
+};
+// The tracker's path for each (A3A: USDT → USDC; Bridge then A3B: USDC → OUSD)
+const OFFRAMP_PATH = { BRIDGE: ["A3A", "A3B", "A3C", "A4A5"], BANK: ["A3A", "A3D", "A4B"], LP: ["A3L", "B2D"] };
 const C3R = "otc.conversion_rerouted";
 const ngn = (v) => Number(v) || 0;
 export const LINKS = {
@@ -460,8 +469,8 @@ const ROUTE_B_STEPS = new Set(["otc.lp_funded", "otc.lp_confirmed", "otc.ifx_rec
 const VARIANT_STEP = { "otc.bridge_offramp": "BRIDGE", "otc.bridge_payout": "BRIDGE", "otc.bank_offramp": "BANK", "otc.bank_payout": "BANK", "otc.lp_stablecoin_sent": "LP" };
 // Whether a step can belong to a fill (its C3's payload): route A steps to route A fills of their
 // variant, route B steps to route B fills; the LP's confirmation (B2-direct) also ends a route A LP fill
-const fitsFill = (type, cp) => {
-  if (isOfframp(cp?.corridor)) return OFFRAMP_FILL_STEPS.has(type);
+export const fitsFill = (type, cp) => {
+  if (isOfframp(cp?.corridor)) return !!OFFRAMP_FILL_STEPS[variantOf(cp) || "BRIDGE"]?.has(type);
   const r = String(cp?.route || "");
   if (type === "otc.lp_confirmed") return r.startsWith("B") || variantOf(cp) === "LP";
   if (type === C3R) return r === "A"; // a route A fill is re-routed once; after it, the fill is route B
@@ -799,11 +808,27 @@ function resolveAccrual(event, excludeId) {
 }
 
 // P2 pre-funds the beneficiary's USD before the client pays: it should be what the lock owes
+// What a C3 takes from the P2(s) it converts: route, rail (route B: P2's lp_code) and the rate P2
+// paid at. Several P2s must agree.
+export function p2Terms(p2s) {
+  const one = (k) => [...new Set(p2s.map((j) => String(j.payload?.[k] ?? "")))];
+  const ids = p2s.map((j) => j.id).join(", ");
+  const routes = one("route"), lps = one("lp_code"), rates = one("rate").map(Number);
+  if (routes.length > 1 || rates.length > 1 || (routes[0] !== "A" && lps.length > 1))
+    return { error: `The pre-funding (P2 ${ids}) differs in route, LP or rate: a C3 converts one route, LP and rate` };
+  const terms = { route: routes[0] };
+  if (routes[0] && routes[0] !== "A" && lps[0]) terms.rail = lps[0];
+  if (rates[0]) terms.actual_buy_rate = rates[0];
+  return { ids, terms };
+}
+
 function resolvePrefunding(event) {
   const p = { ...event.payload };
   const errors = [], warnings = [];
+  // It pays out a rate-locked trade: the lock fixes the corridor, P1 the facility naira
+  if (!hasValue(p.trade_id)) errors.push("trade_id is required: P2 pays out a rate-locked trade (C1). Stage the lock, then P1, first");
+  else if (!tradeDeposits(p.trade_id)) errors.push(`${p.trade_id} has no rate lock (C1): P2 pre-funds a locked trade only`);
   tradeCorridor(p, errors);
-  // It pays out the facility naira P1 applied to this trade
   if (p.trade_id) {
     const applied = facilityApplied(p.trade_id);
     if (applied == null) warnings.push(`No facility applied to ${p.trade_id} yet: stage P1 (the KongaPay facility applied to this trade) first`);
@@ -832,12 +857,12 @@ function syncClient(built, event, actor, source) {
 // ── Trade IDs ────────────────────────────────────────────────────────────────────────────────
 // STB-<10-digit Unix timestamp>, e.g. STB-1797462229: the trade's stamp, so its steps post as
 // STB-1797462229-1C1, -1C2, -1C3… (docno.js) and one BC filter shows the trade. A step that starts a
-// trade (C1 rate lock, C2 deposit, P2 pre-funding) sent with no trade_id, or "new", gets the next
+// trade (C1 rate lock, C2 deposit, O1 off-ramp) sent with no trade_id, or "new", gets the next
 // free stamp; the platform's own IDs are kept as sent. Linked steps inherit theirs from the link.
 // Trades begun before keep their TRD-YYMMDD-NNNN IDs (and, unless their first step has an STB-
 // number, their TRD- document numbers).
 const TRADE_ID = /^TRD-(?:20)?(\d{6})-(\d{4,})$/; // the older TRD-YYMMDD-NNNN / TRD-YYYYMMDD-NNNN
-export const STARTS_TRADE = new Set(["otc.rate_agreed", EV.C2, EV.P2, OFF.O1]);
+export const STARTS_TRADE = new Set(["otc.rate_agreed", EV.C2, OFF.O1]); // P2 pays out a rate lock, so it never starts one
 const isNewTradeId = (v) => v === undefined || v === null || ["", "new"].includes(String(v).trim().toLowerCase());
 // The ID the next new trade gets. It doesn't take the stamp: staging does (noteTradeId), and a
 // preview or a journal refused at validation leaves it free.
@@ -990,7 +1015,7 @@ export function trades(eventType, valueDate) {
       const o1 = t.js.find((j) => j.event_type === OFF.O1);
       const st = offrampState(t.js.filter((j) => LEDGER_STATUSES.includes(j.status)));
       try {
-        t.offramp = { ...offrampTerms(o1?.payload || {}), beneficiary: o1?.payload?.beneficiary || null, received: st.received, topup: !!st.anchor, short_open: st.short_open, to_pro: st.to_pro };
+        t.offramp = { ...offrampTerms(o1?.payload || {}), beneficiary: o1?.payload?.beneficiary || null, received: st.received, topup: !!st.anchor, short_open: st.short_open, to_pro: st.to_pro, ...(st.anchor ? { variant: variantOf({ route: "A", ...st.anchor.payload }) || "BRIDGE", rail: st.anchor.payload?.rail || null } : {}) };
       } catch {
         t.offramp = null;
       }
@@ -1136,7 +1161,9 @@ function offrampRow(tradeId, all, ok, brief) {
   } catch {}
   const received = st.received;
   const steps = all.filter((j) => STEP_EVENT[j.event_type] && fillOf(j) === 1).map((j) => ({ ...brief(j), code: stepCode(j) }));
-  const need = ["A3A", "A3B", "A3C", "A4A5"];
+  // O2's variant sets the path (an O2 from before variants is Bridge)
+  const variant = variantOf({ route: "A", ...(o2?.payload || {}) }) || "BRIDGE";
+  const need = OFFRAMP_PATH[variant] || OFFRAMP_PATH.BRIDGE;
   const path = need.map((code) => {
     const s = steps.filter((x) => x.code === code);
     const best = s.find((x) => x.status === "posted") || s.find((x) => ENTERED.has(x.status)) || s[0] || null;
@@ -1156,8 +1183,8 @@ function offrampRow(tradeId, all, ok, brief) {
         route: "A",
         rerouted_from: null,
         reroute: null,
-        variant: "BRIDGE",
-        rail: "DFNS",
+        variant,
+        rail: variant === "LP" ? o2.payload.rail || null : variant === "BANK" ? "AUGUSTUS" : "DFNS",
         ngn: null,
         usd_owed: terms?.destination ?? null,
         client_sell_rate: null,
@@ -1697,6 +1724,19 @@ function resolveFunding(event, excludeId) {
     }
   }
 
+  // A pre-funded C3 converts what P2 already paid out: P2's route, its LP (route B: rail = lp_code)
+  // and its rate (actual_buy_rate) are the C3's. Left out, they are taken; a different value is refused
+  if (event.event_type === EV.C3 && !errors.length && prefundedLot) {
+    const fixed = p2Terms(targets.filter((t) => t.event_type === EV.P2));
+    if (fixed.error) errors.push(fixed.error);
+    else
+      for (const [k, v] of Object.entries(fixed.terms)) {
+        const same = k === "actual_buy_rate" ? Math.abs(Number(p[k]) - Number(v)) < 1e-9 : String(p[k]) === String(v);
+        if (!hasValue(p[k])) p[k] = v;
+        else if (!same) errors.push(`${k} ${p[k]} doesn't match the pre-funding (P2 ${fixed.ids}): ${v}. Leave it out to take it`);
+      }
+  }
+
   // A C3's corridor is its deposits' (C2 / P2), so it relieves 21010 / 11010 on the same CORRIDOR
   // it was booked on: left out, it is taken from the link; a different one is refused
   if (event.event_type === EV.C3) {
@@ -2090,6 +2130,8 @@ export function fundingSources(eventType) {
       open,
       lock: lock ? { principal_ngn: lock.principal_ngn, fee_ngn: lock.fee_ngn, client_sell_rate: Number(clientSell(lock)) || null, quoted_buy_rate: Number(quotedBuy(lock)) || null } : null,
       linked,
+      // A P2: the route, rail and rate its C3 takes (p2Terms)
+      ...(t.event_type === EV.P2 ? { p2_terms: p2Terms([t]).terms } : {}),
       // A deposit or pre-funding: what its fills (C3s) have converted so far, so the next fill can
       // start from what's left of the lock
       ...([EV.C2, EV.P2].includes(t.event_type)
@@ -2247,7 +2289,9 @@ function resolveOfframp(event, excludeId) {
   const t = event.event_type;
   const errors = [], warnings = [];
   if (t !== OFF.O1 && t !== OFF.O2) return { errors, warnings };
-  const p = { ...event.payload, corridor: OFFRAMP_CORRIDOR, route: "A", variant: "BRIDGE" };
+  // Route A always; O2 picks the variant (O1 agrees only the terms with the client)
+  const p = { ...event.payload, corridor: OFFRAMP_CORRIDOR, route: "A" };
+  if (t === OFF.O1) delete p.variant;
   delete p.deposit_seq;
   delete p.shortfall_open;
   const step = "O2";
@@ -2260,8 +2304,16 @@ function resolveOfframp(event, excludeId) {
   const js = p.trade_id ? liveJournals(excludeId).filter((j) => j.payload?.trade_id === p.trade_id) : [];
   const st = offrampState(js);
   const earlier = (list) => (excludeId ? list.filter((j) => jrnNo(j.id) < jrnNo(excludeId)) : list);
-  // A further O2: a top-up, as a C2's (O2B, O2C…), against the shortfall open on 11011
+  // A further O2: a top-up, as a C2's (O2B, O2C…), against the shortfall open on 11011. It keeps
+  // the first O2's variant and LP
   if (t === OFF.O2 && st.anchor) {
+    const ap = st.anchor.payload || {};
+    const fixed = { variant: variantOf({ route: "A", ...ap }) || "BRIDGE", rail: ap.rail || "" };
+    for (const [k, v] of Object.entries(fixed)) {
+      if (hasValue(p[k]) && String(p[k]).toUpperCase() !== String(v).toUpperCase()) errors.push(`${k} ${p[k]} differs from the first receipt's (${st.anchor.id}: ${v || "none"}): a top-up keeps it. Leave it out to take it`);
+      if (v) p[k] = v;
+      else delete p[k];
+    }
     p.deposit_seq = earlier(st.receipts).length + 1;
     if (p.deposit_seq > 26) errors.push(`${p.trade_id} has 26 receipts already`);
     if (st.short_open <= 0.005) errors.push(`${p.trade_id} already has its USDT (${st.anchor.id}) and nothing is short: there is nothing to top up`);
@@ -2274,6 +2326,17 @@ function resolveOfframp(event, excludeId) {
     return { errors, warnings };
   }
   if (t === OFF.O2) {
+    // The variant the USDT goes out by: BRIDGE (default), BANK (Augustus) or LP (rail = the LP's
+    // code, LP01…), checked as a C3's is; the fill's later steps must belong to it
+    if (hasValue(p.lp_code) && !hasValue(p.rail)) p.rail = p.lp_code;
+    delete p.lp_code;
+    if (!hasValue(p.rail)) delete p.rail;
+    try {
+      p.variant = checkVariant(p);
+    } catch (e) {
+      errors.push(e.message);
+    }
+    if (p.variant === "BANK") p.rail = "AUGUSTUS";
     if (o1) {
       const op = o1.payload || {};
       // Less USDT than is due: the beneficiary is paid pro rata (the O1's destination × received /

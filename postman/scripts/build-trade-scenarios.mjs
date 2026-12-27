@@ -113,6 +113,24 @@ pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row
     ],
   },
   {
+    id: "04e",
+    name: "04e USDT off-ramp via Augustus or an external LP",
+    description: "O2 picks the route A variant the client's USDT goes out by. BANK (Augustus): A3a USDT → USDC, A3d USDC to the Augustus FBO account (10450), A4b Augustus pays the beneficiary (fee to 50110). A Bridge step on that trade is refused. LP: A3l sends the USDT to LP01 (Dr 11510), B2-direct confirms LP01 paid the beneficiary (Dr 21020 / Cr 11510). An LP O2 without the LP's code is refused.",
+    steps: [
+      step("O1 Off-ramp agreed (USD 5,000, fee 0.24%), via Augustus", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 5000, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04e: "payload.trade_id" } }),
+      step("O2 USDT received, variant BANK (Augustus)", "otc.offramp_received", "d0", { trade_id: "{{t04e}}", amount_received: 5012, variant: "BANK" }, { checks: [["variant BANK", "r.payload.variant", "BANK"], ["Cr 21020 USD 5,000 owed", "cr('21020')", 5000]] }),
+      step("A3c Bridge off-ramp: refused on an Augustus off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t04e}}", ousd_sent: 5000, usd_received: 5000 }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /doesn't belong to it/.test(e))", true]] }),
+      step("A3a USDT → USDC (Codex)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04e}}", from_asset: "USDT", to_asset: "USDC", amount_sent: 5000, amount_received: 5000, rail: "CODEX" }),
+      step("A3d USDC to Augustus, off-ramped", "otc.bank_offramp", "d0", { trade_id: "{{t04e}}", usdc_sent: 5000, usd_received: 5000, gas_usd: 0.4 }, { checks: [["Dr 10450 Augustus", "dr('10450')", 5000], ["corridor from O2", "r.payload.corridor", "USDT-USD"]] }),
+      step("A4b Augustus pays the beneficiary", "otc.bank_payout", "d0", { trade_id: "{{t04e}}", usd_amount: 5000, fee_usd: 15, beneficiary: "LOTUSMONT LIMITED" }, { checks: [["Dr 21020 the USD owed", "dr('21020')", 5000], ["fee to 50110", "dr('50110')", 15]] }),
+      step("O1 Off-ramp agreed (USD 5,000, fee 0.24%), via LP01", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 5000, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04f: "payload.trade_id" } }),
+      step("O2 variant LP without the LP's code: refused", "otc.offramp_received", "d0", { trade_id: "{{t04f}}", amount_received: 5012, variant: "LP" }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /variant LP needs rail/.test(e))", true]] }),
+      step("O2 USDT received, variant LP (LP01)", "otc.offramp_received", "d0", { trade_id: "{{t04f}}", amount_received: 5012, variant: "LP", rail: "LP01" }, { checks: [["variant LP", "r.payload.variant", "LP"], ["rail LP01", "r.payload.rail", "LP01"]] }),
+      step("A3l USDT sent to LP01", "otc.lp_stablecoin_sent", "d0", { trade_id: "{{t04f}}", usdt_sent: 5000, usd_credited: 5000, gas_usd: 1.1 }, { checks: [["Dr 11510 LP01 owes the USD", "dr('11510')", 5000], ["lp_code from O2", "r.payload.lp_code", "LP01"]] }),
+      step("B2-direct LP01 paid the beneficiary", "otc.lp_confirmed", "d0", { trade_id: "{{t04f}}", usd_amount: 5000, lp_fee_usd: 2 }, { checks: [["Dr 21020 the USD owed", "dr('21020')", 5000], ["Cr 11510 cleared", "cr('11510')", 5000]] }),
+    ],
+  },
+  {
     id: "05",
     name: "05 Route A via Augustus (BANK)",
     description: "Variant BANK: the desk buys USDC, sends it to Augustus FBO (10450), which off-ramps and pays the beneficiary.",
@@ -337,7 +355,7 @@ pm.test("Gross P&L = fee − charges (no fill)", () => pm.expect(row.gross_pnl).
     steps: [
       step("C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d1}}" }, { save: { t15: "payload.trade_id" } }),
       step("P1 Facility drawdown for the trade", "otc.facility_drawdown", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, { checks: [["Dr 10131 (Settyl)", "dr('10131','SETTYL')", 9896549.25]] }),
-      step("P2 LP01 pre-funded from the facility", "otc.prefunded_funding", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", prefunding_days: 1 }, { checks: [["interest enrolled (P6)", "!!r.interest_schedule && !(r.interest_schedule.problems || []).length", true]] }),
+      step("P2 LP01 pre-funded from the facility", "otc.prefunded_funding", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01" }, { checks: [["interest enrolled (P6)", "!!r.interest_schedule && !(r.interest_schedule.problems || []).length", true]] }),
       step("C3 Conversion, pre-funded (11010)", "otc.conversion_executed", "d0", { trade_id: "{{t15}}", ...TEN_M, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", prefunded: true }, { checks: [["Dr 11010 receivable", "dr('11010')", 10005000]] }),
       step("B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t15}}", usd_amount: USD_TEN_M, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT" }),
       step("P3 Client pays part 1", "otc.prefunded_client_paid", "d1", { trade_id: "{{t15}}", amount_ngn: 6000000, corridor: "NGN-USD" }),

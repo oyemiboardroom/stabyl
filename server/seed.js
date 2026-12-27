@@ -67,7 +67,7 @@ const EVENTS = [
   // the client pays on 9 Dec, the facility is repaid and the month's interest recharged (staged)
   ["otc.rate_agreed", "BLT-LOCK-20261208-0060", "2026-12-08", { trade_id: "TRD-20261208-0060", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "2026-12-09", route: "B-DIRECT", corridor: "NGN-USD" }, "record"],
   ["otc.facility_drawdown", "KPAY-FAC-0019", "2026-12-08", { amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, "post"],
-  ["otc.prefunded_funding", "KPAY-MAN-881990", "2026-12-08", { amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", usd_due: 6896.55, corridor: "NGN-USD", trade_id: "TRD-20261208-0060", prefunding_days: 1 }, "post"],
+  ["otc.prefunded_funding", "KPAY-MAN-881990", "2026-12-08", { amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", usd_due: 6896.55, corridor: "NGN-USD", trade_id: "TRD-20261208-0060" }, "post"],
   ["otc.conversion_executed", "TRD-20261208-0060", "2026-12-08", { trade_id: "TRD-20261208-0060", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", prefunded: true }, "post"],
   ["otc.lp_confirmed", "LP01-CONF-20261208-0060", "2026-12-08", { trade_id: "TRD-20261208-0060", usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, "post"],
   ["otc.facility_interest", "KPAY-FAC-INT-20261208", "2026-12-08", { principal_ngn: 9896549.25, rate_pa: 0.27, days: 1, corridor: "NGN-USD" }, "post"],

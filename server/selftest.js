@@ -8,7 +8,7 @@ import { buildBcRequest, sameDocument } from "./bc.js";
 import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
-import { reconcileFxAccounts } from "./service.js";
+import { fitsFill, p2Terms, reconcileFxAccounts } from "./service.js";
 import { bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
@@ -2212,6 +2212,26 @@ check("a run with an unexplained difference can't be signed off without a note",
   const run = ctl.saveRun(s, "otc-daily", { asOf: "2026-12-09", actor: "ada" });
   assert.ok(run.results.find((r) => r.id === "otc.client_funds").rows.some((x) => x.recon && x.pass === false));
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: " " }), /exception/);
+});
+
+check("an off-ramp takes its O2 variant's steps only: Bridge, Augustus (BANK) or an external LP", () => {
+  const o2 = (variant) => ({ corridor: "USDT-USD", route: "A", variant });
+  const ok = { BRIDGE: ["otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout"], BANK: ["otc.stablecoin_conversion", "otc.bank_offramp", "otc.bank_payout"], LP: ["otc.lp_stablecoin_sent", "otc.lp_confirmed"] };
+  const all = [...new Set(Object.values(ok).flat())];
+  for (const [v, steps] of Object.entries(ok)) {
+    for (const s of all) assert.equal(fitsFill(s, o2(v)), steps.includes(s), `${v}: ${s}`);
+    for (const s of ["otc.payout_returned", "otc.payout_resent"]) assert.ok(fitsFill(s, o2(v)), `${v}: ${s}`);
+    assert.ok(!fitsFill("otc.desk_purchase", o2(v)), `${v}: no desk buy on an off-ramp`);
+  }
+  assert.ok(fitsFill("otc.bridge_offramp", { corridor: "USDT-USD", route: "A" }), "an O2 with no variant is Bridge");
+});
+
+check("a pre-funded C3 takes P2's route, LP (rail) and rate; P2s that disagree are refused", () => {
+  const j = (id, payload) => ({ id, payload });
+  assert.deepEqual(p2Terms([j("P2a", { route: "B-DIRECT", lp_code: "LP01", rate: 1435 })]).terms, { route: "B-DIRECT", rail: "LP01", actual_buy_rate: 1435 });
+  assert.deepEqual(p2Terms([j("P2a", { route: "A", rate: 1435 })]).terms, { route: "A", actual_buy_rate: 1435 }, "route A: the C3 keeps its own rail");
+  assert.match(p2Terms([j("P2a", { route: "B-DIRECT", lp_code: "LP01", rate: 1435 }), j("P2b", { route: "B-DIRECT", lp_code: "LP02", rate: 1435 })]).error, /differs in route, LP or rate/);
+  assert.match(p2Terms([j("P2a", { route: "A", rate: 1435 }), j("P2b", { route: "A", rate: 1440 })]).error, /differs/);
 });
 
 check("management accounts: statements tie out per company and for the group, intercompany eliminated", () => {

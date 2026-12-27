@@ -808,14 +808,14 @@ export const RULES = [
     entities: ["SETTYL"],
     // from and amount_ngn: the server fills both from the linked deposits when left out
     required: ["from", "amount_ngn"],
-    sample: { trade_id: "", from: "WEMA", amount_ngn: 10005000, reference: "", corridor: "NGN-USD" },
+    sample: { trade_id: "", from: "WEMA", amount_ngn: 10005000, corridor: "NGN-USD" },
     build(p) {
       const amt = num(p.amount_ngn);
       if (!(amt > 0)) throw new Error("amount_ngn must be more than 0");
       const from = receivedInto({ received_into: p.from });
       if (from.key === "KONGAPAY") throw new Error("from must be WEMA, PROVIDUS or KONGAPAY_DIRECT: naira already in the KongaPay settlement account (10130) needs no sweep");
       const what = from.key === "KONGAPAY_DIRECT" ? "KongaPay credits client naira paid to its account" : `Client naira swept from ${from.key === "WEMA" ? "Wema" : "Providus"}`;
-      const desc = `${what}${p.trade_id ? ` – ${p.trade_id}` : ""}${p.reference ? ` (${p.reference})` : ""}`;
+      const desc = `${what}${p.trade_id ? ` – ${p.trade_id}` : ""}`;
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, CUSTOMER: p.client_id },
         documents: [
@@ -835,7 +835,7 @@ export const RULES = [
     step: "C3",
     product: "OTC",
     title: "Conversion executed (revenue)",
-    description: "The trade executes at the LP or maker fill, and this is where its revenue is booked. Revenue splits three ways: the expected spread (client rate against quoted rate), the customer fee, and the execution variance (actual rate against quoted). Revenue posts at the deal rate. 21010 is relieved at the rate C2 booked it at (its carrying rate), with the difference to 79010, and the cent of rounding goes to 79030.\n\nIf the trade's rate lock (C1) settles later than T+2, it's an FX forward. The market move between the lock day's closing rate and the C3 day's (principal / rate today − principal / rate then, in USD) comes out of the expected spread (40110) and goes to 79050 FX Forward Gain or Loss. Month-end revaluation marks the locks still open (11910 / 79050) and reverses on the 1st.\n\nOn a pre-funded trade (P2, prefunded = true) the client hasn't paid yet, so the C3 debits 11010 Client Trade Receivable at the deal rate instead of 21010.\n\nTo complete a partial fill later, send another C3 on the same trade. It converts the naira still open on 21010 under the same trade ID as fill 2, 3 and so on (fill_seq, set by the server). Every step of a trade posts under the stamp of its first step, and the fill number leads the step code in its Document No. and in those of its later steps (C4, A1–A4A5, B1–B2IP, R1, R2): STB-1765843200-1C3, then STB-1765843200-2C3.\n\nLeave client_sell_rate and quoted_buy_rate out and they come from the rate lock (a later fill keeps fill 1's quote). Only a trade with no lock has to send them. Leave fee_ngn out on a locked trade and it takes the lock's fee pro rata to the principal converted; the fill that completes the lock takes whatever is left.\n\nA batch C3 over several trades (funding_journal_ids) posts one set of lines per client (CUSTOMER). Each client converts at its own lock's client rate and quote, and the batch's rates, if you leave them out, are the blend. On NGN-EUR and NGN-GBP (route B-DIRECT only) the payout is owed on 21022 EUR or 21023 GBP, and the deal rate (NGN per EUR or GBP) is translated to NGN per USD through the day's rate.",
+    description: "The trade executes at the LP or maker fill, and this is where its revenue is booked. Revenue splits three ways: the expected spread (client rate against quoted rate), the customer fee, and the execution variance (actual rate against quoted). Revenue posts at the deal rate. 21010 is relieved at the rate C2 booked it at (its carrying rate), with the difference to 79010, and the cent of rounding goes to 79030.\n\nIf the trade's rate lock (C1) settles later than T+2, it's an FX forward. The market move between the lock day's closing rate and the C3 day's (principal / rate today − principal / rate then, in USD) comes out of the expected spread (40110) and goes to 79050 FX Forward Gain or Loss. Month-end revaluation marks the locks still open (11910 / 79050) and reverses on the 1st.\n\nOn a pre-funded trade (P2, prefunded = true) the client hasn't paid yet, so the C3 debits 11010 Client Trade Receivable at the deal rate instead of 21010. It converts what P2 already paid out, so its route, rail (on route B, P2's lp_code) and actual_buy_rate (P2's rate) are P2's. Leave them out and they're taken; a different value is refused.\n\nTo complete a partial fill later, send another C3 on the same trade. It converts the naira still open on 21010 under the same trade ID as fill 2, 3 and so on (fill_seq, set by the server). Every step of a trade posts under the stamp of its first step, and the fill number leads the step code in its Document No. and in those of its later steps (C4, A1–A4A5, B1–B2IP, R1, R2): STB-1765843200-1C3, then STB-1765843200-2C3.\n\nLeave client_sell_rate and quoted_buy_rate out and they come from the rate lock (a later fill keeps fill 1's quote). Only a trade with no lock has to send them. Leave fee_ngn out on a locked trade and it takes the lock's fee pro rata to the principal converted; the fill that completes the lock takes whatever is left.\n\nA batch C3 over several trades (funding_journal_ids) posts one set of lines per client (CUSTOMER). Each client converts at its own lock's client rate and quote, and the batch's rates, if you leave them out, are the blend. On NGN-EUR and NGN-GBP (route B-DIRECT only) the payout is owed on 21022 EUR or 21023 GBP, and the deal rate (NGN per EUR or GBP) is translated to NGN per USD through the day's rate.",
     entities: ["STABYL-PAY"],
     // client_sell_rate and quoted_buy_rate: on a rate-locked trade both are the lock's (C1), and a later
     // fill keeps fill 1's quote; left out, they are taken, and a different value is refused (service.js)
@@ -1222,7 +1222,7 @@ export const RULES = [
     memoOnly: true,
     title: "USDT off-ramp agreed (Blotter OFFRAMP, memo only)",
     description:
-      "Agrees a USDT off-ramp (corridor USDT-USD): the client sends USDT and its beneficiary is paid USD through Bridge. destination_amount is the USD the beneficiary gets. fee_pct (for example 0.24) is charged on top, so the client sends destination + fee in USDT. Nothing posts. O1 starts the trade (its trade_id) and fixes the terms O2 takes. After it come O2 (USDT received), A3a USDT → USDC, A3b USDC → OUSD, A3c the Bridge off-ramp and A4–A5 the payout.",
+      "Agrees a USDT off-ramp (corridor USDT-USD): the client sends USDT and its beneficiary is paid USD through Bridge, Augustus or an external LP (the route A variant, chosen at O2). destination_amount is the USD the beneficiary gets. fee_pct (for example 0.24) is charged on top, so the client sends destination + fee in USDT. Nothing posts. O1 starts the trade (its trade_id) and fixes the terms O2 takes. After it comes O2 (USDT received), then the variant's steps: Bridge A3a USDT → USDC, A3b USDC → OUSD, A3c the Bridge off-ramp and A4–A5 the payout; Augustus A3a USDT → USDC, A3d and A4b; an LP A3l and B2-direct.",
     entities: [],
     required: ["destination_amount", "fee_pct"],
     sample: { trade_id: "", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", destination_amount: 49855, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "2026-12-11" },
@@ -1257,11 +1257,11 @@ export const RULES = [
     product: "OTC",
     title: "USDT off-ramp: client's USDT received",
     description:
-      "The client's USDT lands in the DFNS hot wallet and is Stabyl's straight away: Dr 10321 (OWN) / Cr 21020 the USD owed to the beneficiary (the O1's destination) / Cr 40120 the fee. The client, destination and fee come from the O1 if you leave them out. amount_received defaults to what's due (destination + fee).\n\nIf the client sends more than is due, the extra is its money. It's credited to the client's Stabyl Pro balance (Dr 10321 CLIENT / Cr 21110, ASSET USDT, PRODUCT PRO), where the client can trade it, withdraw it or off-ramp it later.\n\nIf it sends less, the beneficiary is paid pro rata (destination × received / due) and the fee is the rest. That happens when destination_amount is left out or sent at the pro-rata figure. Send the O1's full destination instead and the beneficiary is paid in full, with the shortfall booked as a receivable (Dr 11011).\n\nA further O2 on the same trade is a top-up (O2B, O2C and so on), like a C2 top-up. It clears the shortfall open on 11011 (amount_received defaults to it), and anything over goes to the client's Stabyl Pro balance (21110). Gas goes to 50140. Next comes A3a, USDT → USDC.",
+      "The client's USDT lands in the DFNS hot wallet and is Stabyl's straight away: Dr 10321 (OWN) / Cr 21020 the USD owed to the beneficiary (the O1's destination) / Cr 40120 the fee. The client, destination and fee come from the O1 if you leave them out. amount_received defaults to what's due (destination + fee).\n\nIf the client sends more than is due, the extra is its money. It's credited to the client's Stabyl Pro balance (Dr 10321 CLIENT / Cr 21110, ASSET USDT, PRODUCT PRO), where the client can trade it, withdraw it or off-ramp it later.\n\nIf it sends less, the beneficiary is paid pro rata (destination × received / due) and the fee is the rest. That happens when destination_amount is left out or sent at the pro-rata figure. Send the O1's full destination instead and the beneficiary is paid in full, with the shortfall booked as a receivable (Dr 11011).\n\nA further O2 on the same trade is a top-up (O2B, O2C and so on), like a C2 top-up. It clears the shortfall open on 11011 (amount_received defaults to it), and anything over goes to the client's Stabyl Pro balance (21110). Gas goes to 50140.\n\nvariant says how the USDT goes out: BRIDGE (the default: A3a, A3b, A3c, A4–A5), BANK (Augustus: A3a USDT → USDC, A3d, A4b) or LP (rail = the LP's code, LP01…: A3l sends it the USDT and B2-direct confirms the payout). Steps from another variant are refused on the trade, and a top-up keeps the first receipt's variant and LP.",
     entities: ["STABYL-PAY"],
     required: ["amount_received"],
     // destination_amount and fee_pct come from the O1 (service.js resolveOfframp); the sample carries the Blotter example's
-    sample: { trade_id: "", amount_received: 49974.65, tx_hash: "", gas_usd: 0, destination_amount: 49855, fee_pct: 0.24 },
+    sample: { trade_id: "", amount_received: 49974.65, tx_hash: "", gas_usd: 0, destination_amount: 49855, fee_pct: 0.24, variant: "", rail: "" },
     build(p, ctx) {
       const recv = num(p.amount_received);
       if (!(recv > 0)) throw new Error("amount_received must be more than 0");
@@ -1687,16 +1687,16 @@ export const RULES = [
     step: "P2",
     product: "OTC",
     title: "Pre-funded: Settyl funds A1 or B1 before the client pays",
-    description: "The rate is locked, and Settyl pays the naira leg from the facility drawdown (10131, HOLDER = OWN) instead of from client funds. Stabyl Payments posts it like an A1 (route A: the desk's NGN wallet) or a B1 (route B: the LP receivable, usd_due = amount_ngn ÷ rate), at the deal rate. A P2 starts the trade, so nothing is relieved at another trade's rate. The C3 that links to this P2 debits 11010 Client Trade Receivable instead of 21010 (prefunded follows the link). Settyl pays KongaPay's payout fee from 10131 and recharges it at cost, as on A1. After this come P3 (the client pays, linked to this P2), P4 (to own funds), P5 (the facility repaid) and C4.",
+    description: "Pays out a rate-locked trade (C1) before the client pays, so trade_id is required and the corridor is the lock's. Settyl pays the naira leg from the facility naira P1 applied to the trade (10131, HOLDER = OWN) instead of from client funds; amount_ngn is what P1 applied and rate starts at the lock's quoted buy rate. Stabyl Payments posts it like an A1 (route A: the desk's NGN wallet) or a B1 (route B: the LP receivable, usd_due = amount_ngn ÷ rate), at the deal rate. No client naira has come in yet, so nothing is relieved at another trade's rate. The C3 that links to this P2 debits 11010 Client Trade Receivable instead of 21010 (prefunded follows the link). Settyl pays KongaPay's payout fee from 10131 and recharges it at cost, as on A1. After this come P3 (the client pays, linked to this P2), P4 (to own funds), P5 (the facility repaid) and C4.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: ["amount_ngn", "rate", "route"],
-    sample: { amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", corridor: "NGN-USD", trade_id: "", prefunding_days: 1 },
+    sample: { trade_id: "", amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", corridor: "NGN-USD" },
     build(p, ctx) {
       const amt = num(p.amount_ngn);
       const desk = p.route === "A";
       if (!desk && !p.lp_code) throw new Error("Route B pre-funding needs lp_code (as B1)");
       const kp = kongapayRecharge(p, ctx);
-      const rows = [...(p.prefunding_days ? [["Pre-funding days (Blotter, D12)", num(p.prefunding_days), ""]] : []), ...(desk ? [] : [usdDueMemo(p)]), ...kp.memo];
+      const rows = [...(desk ? [] : [usdDueMemo(p)]), ...kp.memo];
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, ...(desk ? {} : { RAIL: p.lp_code }) },
         documents: [
@@ -3368,12 +3368,12 @@ const RULE_OPTIONS = {
   "otc.bridge_offramp": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"] },
   "otc.bridge_payout": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], payment_rail: BRIDGE_RAILS, source_asset: COINS },
   "otc.offramp_agreed": { corridor: OFFRAMP, route: ["A"] },
-  "otc.offramp_received": { corridor: OFFRAMP, route: ["A"] },
-  "otc.bank_offramp": { corridor: FORWARD, route: ["A"], variant: ["BANK"] },
-  "otc.bank_payout": { corridor: FORWARD, route: ["A"], variant: ["BANK"] },
-  "otc.lp_stablecoin_sent": { corridor: FORWARD, route: ["A"], variant: ["LP"] },
+  "otc.offramp_received": { corridor: OFFRAMP, route: ["A"], variant: ROUTE_A_VARIANTS },
+  "otc.bank_offramp": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], variant: ["BANK"] },
+  "otc.bank_payout": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], variant: ["BANK"] },
+  "otc.lp_stablecoin_sent": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], variant: ["LP"] },
   "otc.lp_funded": { corridor: FORWARD, route: B_ROUTES },
-  "otc.lp_confirmed": { corridor: FORWARD, route: ["A", "B-DIRECT"] },
+  "otc.lp_confirmed": { corridor: [...FORWARD, ...OFFRAMP], route: ["A", "B-DIRECT"] },
   "otc.ifx_received": { corridor: FORWARD, route: ["B-VIA"] },
   "otc.ifx_payout": { corridor: FORWARD, route: ["B-VIA"] },
   "otc.mercury_received": { corridor: FORWARD, route: ["B-INC"] },

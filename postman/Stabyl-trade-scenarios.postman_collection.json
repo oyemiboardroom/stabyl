@@ -2380,6 +2380,561 @@
       ]
     },
     {
+      "name": "04e USDT off-ramp via Augustus or an external LP",
+      "description": "O2 picks the route A variant the client's USDT goes out by. BANK (Augustus): A3a USDT → USDC, A3d USDC to the Augustus FBO account (10450), A4b Augustus pays the beneficiary (fee to 50110). A Bridge step on that trade is refused. LP: A3l sends the USDT to LP01 (Dr 11510), B2-direct confirms LP01 paid the beneficiary (Dr 21020 / Cr 11510). An LP O2 without the LP's code is refused.",
+      "item": [
+        {
+          "name": "O1 Off-ramp agreed (USD 5,000, fee 0.24%), via Augustus",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04e\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "recorded"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_agreed\",\n  \"external_id\": \"PM-SC-04e-O1-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"destination_amount\": 5000,\n    \"fee_pct\": 0.24,\n    \"beneficiary\": \"LOTUSMONT LIMITED\",\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_agreed — posts to Business Central."
+          }
+        },
+        {
+          "name": "O2 USDT received, variant BANK (Augustus)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"variant BANK\", () => pm.expect(r.payload.variant).to.eql(\"BANK\"));",
+                  "pm.test(\"Cr 21020 USD 5,000 owed\", () => pm.expect(cr('21020')).to.eql(5000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04e-O2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04e}}\",\n    \"amount_received\": 5012,\n    \"variant\": \"BANK\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_received — posts to Business Central."
+          }
+        },
+        {
+          "name": "A3c Bridge off-ramp: refused on an Augustus off-ramp",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"refused\", () => pm.expect((r.errors || []).some((e) => /doesn't belong to it/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_offramp\",\n  \"external_id\": \"PM-SC-04e-A3c-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04e}}\",\n    \"ousd_sent\": 5000,\n    \"usd_received\": 5000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.bridge_offramp — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "A3a USDT → USDC (Codex)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.stablecoin_conversion\",\n  \"external_id\": \"PM-SC-04e-A3a-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04e}}\",\n    \"from_asset\": \"USDT\",\n    \"to_asset\": \"USDC\",\n    \"amount_sent\": 5000,\n    \"amount_received\": 5000,\n    \"rail\": \"CODEX\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.stablecoin_conversion — posts to Business Central."
+          }
+        },
+        {
+          "name": "A3d USDC to Augustus, off-ramped",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Dr 10450 Augustus\", () => pm.expect(dr('10450')).to.eql(5000));",
+                  "pm.test(\"corridor from O2\", () => pm.expect(r.payload.corridor).to.eql(\"USDT-USD\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bank_offramp\",\n  \"external_id\": \"PM-SC-04e-A3d-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04e}}\",\n    \"usdc_sent\": 5000,\n    \"usd_received\": 5000,\n    \"gas_usd\": 0.4\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.bank_offramp — posts to Business Central."
+          }
+        },
+        {
+          "name": "A4b Augustus pays the beneficiary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Dr 21020 the USD owed\", () => pm.expect(dr('21020')).to.eql(5000));",
+                  "pm.test(\"fee to 50110\", () => pm.expect(dr('50110')).to.eql(15));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bank_payout\",\n  \"external_id\": \"PM-SC-04e-A4b-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04e}}\",\n    \"usd_amount\": 5000,\n    \"fee_usd\": 15,\n    \"beneficiary\": \"LOTUSMONT LIMITED\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.bank_payout — posts to Business Central."
+          }
+        },
+        {
+          "name": "O1 Off-ramp agreed (USD 5,000, fee 0.24%), via LP01",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t04f\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "recorded"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_agreed\",\n  \"external_id\": \"PM-SC-04e-O1-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1077\",\n    \"client_name\": \"Kanem Agro Exports\",\n    \"destination_amount\": 5000,\n    \"fee_pct\": 0.24,\n    \"beneficiary\": \"LOTUSMONT LIMITED\",\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_agreed — posts to Business Central."
+          }
+        },
+        {
+          "name": "O2 variant LP without the LP's code: refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"refused\", () => pm.expect((r.errors || []).some((e) => /variant LP needs rail/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04e-O2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04f}}\",\n    \"amount_received\": 5012,\n    \"variant\": \"LP\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_received — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "O2 USDT received, variant LP (LP01)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"variant LP\", () => pm.expect(r.payload.variant).to.eql(\"LP\"));",
+                  "pm.test(\"rail LP01\", () => pm.expect(r.payload.rail).to.eql(\"LP01\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.offramp_received\",\n  \"external_id\": \"PM-SC-04e-O2-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04f}}\",\n    \"amount_received\": 5012,\n    \"variant\": \"LP\",\n    \"rail\": \"LP01\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.offramp_received — posts to Business Central."
+          }
+        },
+        {
+          "name": "A3l USDT sent to LP01",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Dr 11510 LP01 owes the USD\", () => pm.expect(dr('11510')).to.eql(5000));",
+                  "pm.test(\"lp_code from O2\", () => pm.expect(r.payload.lp_code).to.eql(\"LP01\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.lp_stablecoin_sent\",\n  \"external_id\": \"PM-SC-04e-A3l-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04f}}\",\n    \"usdt_sent\": 5000,\n    \"usd_credited\": 5000,\n    \"gas_usd\": 1.1\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.lp_stablecoin_sent — posts to Business Central."
+          }
+        },
+        {
+          "name": "B2-direct LP01 paid the beneficiary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Dr 21020 the USD owed\", () => pm.expect(dr('21020')).to.eql(5000));",
+                  "pm.test(\"Cr 11510 cleared\", () => pm.expect(cr('11510')).to.eql(5000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.lp_confirmed\",\n  \"external_id\": \"PM-SC-04e-B2direct-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04f}}\",\n    \"usd_amount\": 5000,\n    \"lp_fee_usd\": 2\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.lp_confirmed — posts to Business Central."
+          }
+        }
+      ]
+    },
+    {
       "name": "05 Route A via Augustus (BANK)",
       "description": "Variant BANK: the desk buys USDC, sends it to Augustus FBO (10450), which off-ramps and pays the beneficiary.",
       "item": [
@@ -6947,7 +7502,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.prefunded_funding\",\n  \"external_id\": \"PM-SC-15-P2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t15}}\",\n    \"amount_ngn\": 9896549.25,\n    \"rate\": 1435,\n    \"route\": \"B-DIRECT\",\n    \"lp_code\": \"LP01\",\n    \"prefunding_days\": 1\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.prefunded_funding\",\n  \"external_id\": \"PM-SC-15-P2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t15}}\",\n    \"amount_ngn\": 9896549.25,\n    \"rate\": 1435,\n    \"route\": \"B-DIRECT\",\n    \"lp_code\": \"LP01\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
