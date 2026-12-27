@@ -173,6 +173,15 @@ The platform's own ID for the event (KongaPay, Bridge, Codex reference…) stays
 The **Clients** page lists OTC clients. Each client has an ID (`CL-nnnn`, assigned when added), name, status, default route and corridor, email and phone, plus trade counts and last activity taken from journals. The list was first seeded from the clients on existing journals.
 
 - **API routes:** `GET /api/v1/clients?status=active|inactive|all`, `GET /api/v1/clients/:id`, `POST /api/v1/clients` and `PATCH /api/v1/clients/:id`. Names must be unique, and the ID never changes.
+
+### OTC agent commission
+
+Agents introduce OTC clients. Each agent (AG-nnn, on the Clients page → Agents) has its own terms: `PERCENT` of the C3's spread + fee (40110 + 40120; execution variance isn't commissionable), or `PER_USD`, naira per USD of the payout (0.5 = 50 kobo per USD; on NGN-EUR / NGN-GBP the payout's USD value). A client's `agent_id` attaches it.
+
+- **Accrued at C3.** A conversion for a client with an active agent books Dr **50180 Agent Commission** (ROUTE, CORRIDOR) / Cr **20130 Agent Commissions Payable** (AGENT = the agent), at the deal rate. The server stamps the agent's terms on the C3 (`agent`; a batch C3's legs each carry their client's), so a later rate change doesn't move booked commission. A loss-making trade earns a PERCENT agent nothing. The C3 memo shows the commission. The client comes from the C3, else from the trade's deposit, pre-funding or lock.
+- **Paid per trade: AC `otc.agent_commission_paid`.** Dr 20130 the gross (relieved at the rate it was accrued at; the difference to 79010) / Cr 10210 the net (HOLDER = OWN) / Cr **20140 Withholding Tax Payable** the WHT, for remittance to FIRS. `wht_pct` defaults to the console's agent WHT rate (OTC charges, 5%). `amount_ngn` defaults to what the trade owes the agent, and more is refused; a part payment leaves the rest for ACB. `agent_id` defaults to the trade's only agent. The tracker shows a **Pay <agent> (AC)** button while commission is open. AC posts under the trade's Document No. (`STB-…-1AC`, `-1ACB`).
+- **API routes:** `GET /api/v1/agents?status=active|inactive|all`, `GET /api/v1/agents/:id`, `POST /api/v1/agents` (`name`, `basis`, `rate`, optional `email`, `phone`, `bank_details`) and `PATCH /api/v1/agents/:id`.
+- **BC:** 50180, 20130 and 20140 and the AGENT dimension need `npm run bc:setup`; each agent's AGENT value is created (with its name) when its first line posts, as CUSTOMER values are.
 - **Console C1 and C2** pick the client from the active list. `client_name` comes from the list, and picking a client fills its default route and corridor. An unknown or inactive client is refused.
 - **A C2 that carries on a rate lock** takes the lock's client, read-only. Any C2 (API included) whose `client_id` differs from its trade's lock is refused.
 - **Deposit vs lock:** the lock fixes what's due (principal + fee).
@@ -406,6 +415,8 @@ In Stabyl Payments, 13013 clears at its book rate and the naira moves at the BC 
 - OTC Route B-direct trade using the guide's per-transaction figures, fully settled (C2 → C3 → B1 → B2 → C4)
 - A Route A trade re-routed through LP01 after an arbitrage sale (A2X → C3R → B2D, C4 staged; 40130 gain USD 94.47), and a Route A fill at A2 where the tracker offers A3 or Arbitrage
 - OTC Route A trade using the guide's batch figures, part-way through settlement. The client-funds control flags NGN 542,239.40 of margin not yet remitted (C4 is staged)
+- OTC agents: Ade Introductions (AG-001, 10% of spread + fee) introduced Adeyemi Imports, whose B-direct C3 accrued NGN 14,293.35, paid at AC net of 5% WHT (NGN 13,578.68 paid, 714.67 to 20140); Kano Brokers (AG-002, NGN 0.50 per USD) introduced Ogun Textiles, whose B-via C3 accrued NGN 2,413.79, still open (the tracker offers Pay Kano Brokers)
+- A USDT off-ramp through Augustus (route A variant BANK) for Delta Cocoa: O1 → O2 → A3a USDT to USDC → A3d Augustus off-ramp, with the USD 49,855 payout (A4b) staged
 - A Blotter trade with no `route`, which fails validation ("ROUTE is mandatory": gap D12)
 - A late September accrual that BC rejects (outside the allowed posting dates, 1 Oct – 31 Dec 2026)
 - A pre-funded Route B-direct trade end to end (C1, P1, P2, C3 to 11010, B2-direct, P6, P3, P4, C4 from own funds, P5), with the December cost-of-funds recharge (P7) staged

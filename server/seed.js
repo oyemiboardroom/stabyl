@@ -14,6 +14,8 @@ const EVENTS = [
   ["otc.lp_funded", "KPAY-STL-881214", "2026-12-07", { trade_id: "TRD-20261207-0042", amount_ngn: 9896549.25, usd_due: 6896.55, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, "post"],
   ["otc.lp_confirmed", "LP01-CONF-20261207-0042", "2026-12-07", { trade_id: "TRD-20261207-0042", usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, "post"],
   ["otc.margin_remitted", "KPAY-STL-881230", "2026-12-07", { amount_ngn: 108450.75, corridor: "NGN-USD", trade_id: "TRD-20261207-0042" }, "post"],
+  // Adeyemi came through an agent (AG-001, 10% of spread + fee): the C3 accrued NGN 14,293.35 to 20130; paid net of 5% WHT (AC: NGN 13,578.68 paid, 714.67 to 20140)
+  ["otc.agent_commission_paid", "KPAY-PO-AGT-881240", "2026-12-08", { trade_id: "TRD-20261207-0042", agent_id: "AG-001" }, "post"],
   // OTC – Route A, the guide's daily batch figures (part-way through settlement)
   ["otc.client_deposit", "KPAY-STL-882004", "2026-12-08", { trade_id: "TRD-20261208-0051", client_id: "CL-1077", client_name: "Kanem Agro Exports", amount_ngn: 50025000, corridor: "NGN-USD" }, "post"],
   ["otc.conversion_executed", "TRD-20261208-0051", "2026-12-08", { trade_id: "TRD-20261208-0051", client_id: "CL-1077", client_name: "Kanem Agro Exports", principal_ngn: 50000000, fee_ngn: 25000, usd_owed: 34482.76, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "A", rail: "STABYLPRO", corridor: "NGN-USD" }, "post"],
@@ -44,7 +46,8 @@ const EVENTS = [
   ["otc.desk_purchase", "PRO-DESK-FILL-55310", "2026-12-10", { trade_id: "TRD-20261210-0072", amount_ngn: 19793098.5, asset: "USDT", amount_received: 13793.1, corridor: "NGN-USD", route: "A" }, "post"],
   // OTC – today's new inflow, open until its own ticket settles
   ["otc.client_deposit", "KPAY-STL-882417", "2026-12-09", { trade_id: "TRD-20261209-0007", client_id: "CL-1090", client_name: "Benue Pharma Ltd", amount_ngn: 20010000, corridor: "NGN-USD" }, "post"],
-  // OTC – Route B-via: the LP pays IFX, Stabyl Payments pays out from IFX (payout staged)
+  // OTC – Route B-via: the LP pays IFX, Stabyl Payments pays out from IFX (payout staged). Ogun came through
+  // AG-002 (NGN 0.50 per USD): the C3 accrues NGN 2,413.79, not yet paid, so the tracker offers Pay Kano Brokers (AC)
   ["otc.rate_agreed", "BLT-LOCK-20261209-0031", "2026-12-09", { trade_id: "TRD-20261209-0031", client_id: "CL-1112", client_name: "Ogun Textiles Ltd", principal_ngn: 7000000, fee_ngn: 3500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "2026-12-09", route: "B-VIA", corridor: "NGN-USD" }, "record"],
   ["otc.client_deposit", "KPAY-STL-882420", "2026-12-09", { trade_id: "TRD-20261209-0031", client_id: "CL-1112", client_name: "Ogun Textiles Ltd", amount_ngn: 7003500, corridor: "NGN-USD" }, "post"],
   ["otc.conversion_executed", "TRD-20261209-0031", "2026-12-09", { trade_id: "TRD-20261209-0031", client_id: "CL-1112", client_name: "Ogun Textiles Ltd", principal_ngn: 7000000, fee_ngn: 3500, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-VIA", rail: "LP02", corridor: "NGN-USD" }, "post"],
@@ -76,6 +79,13 @@ const EVENTS = [
   ["otc.margin_remitted", "KPAY-MAN-882408", "2026-12-09", { amount_ngn: 108450.75, corridor: "NGN-USD", trade_id: "TRD-20261208-0060", prefunded: true }, "post"],
   ["otc.facility_repaid", "KPAY-FAC-RPY-0019", "2026-12-09", { amount_ngn: 9896549.25, interest_ngn: 7320.74, facility_ref: "KPAY/ICL/2026/001" }, "post"],
   ["otc.cost_of_funds_recharge", "SETTYL-COF-2026-12", "2026-12-09", { period: "2026-12", interest_ngn: 7320.74, markup_pct: 5, route: "B-DIRECT", corridor: "NGN-USD" }, "stage"],
+  // OTC – USDT off-ramp through Augustus (route A variant BANK): Delta Cocoa sends USDT, it's converted to USDC,
+  // off-ramped at Augustus and paid to the beneficiary in USD (payout staged)
+  ["otc.offramp_agreed", "BLT-OFR-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", destination_amount: 49855, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "2026-12-11" }, "record"],
+  ["otc.offramp_received", "DFNS-OFR-0x4be1c2a9", "2026-12-11", { trade_id: "TRD-20261211-0081", amount_received: 49974.65, tx_hash: "0x4be1…c2a9", variant: "BANK" }, "post"],
+  ["otc.stablecoin_conversion", "CODEX-OFR-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", from_asset: "USDT", to_asset: "USDC", amount_sent: 49974.65, amount_received: 49974.65, gas_usd: 1.2, rail: "CODEX", route: "A", corridor: "USDT-USD" }, "post"],
+  ["otc.bank_offramp", "AUG-OFR-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", usdc_sent: 49974.65, usd_received: 49974.65, gas_usd: 0.4, route: "A", variant: "BANK", corridor: "USDT-USD" }, "post"],
+  ["otc.bank_payout", "AUG-PO-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", usd_amount: 49855, fee_usd: 15, beneficiary: "LOTUSMONT LIMITED", route: "A", variant: "BANK", corridor: "USDT-USD" }, "stage"],
   // OTC – Settyl's November settlement service fee (D10), split by route
   ["otc.settlement_service_fee", "SETTYL-SVC-2026-11", "2026-11-30", { period: "2026-11", amount_ngn: 1250000, allocations: [{ route: "A", corridor: "NGN-USD", amount_ngn: 750000 }, { route: "B-DIRECT", corridor: "NGN-USD", amount_ngn: 500000 }] }, "post"],
   // Stabyl Pro
@@ -144,6 +154,15 @@ const CREDIT_CLIENTS = [
   { id: "CL-2290", name: "Atrium Markets", credit_enabled: true, credit_limit_usd: 50000, pro_role: "ATRIUM" }, // Stabyl's market maker: no trading fee
   { id: "CL-2291", name: "Meridian Liquidity", credit_enabled: true, credit_limit_usd: 25000 },
 ];
+// OTC agents (commission accrues at C3, paid per trade at AC net of WHT) and the clients they introduced
+const AGENTS = [
+  { id: "AG-001", name: "Ade Introductions", basis: "PERCENT", rate: 10, email: "ade@adeintro.example", phone: "+234 803 555 0101", bank_details: "GTBank 0123456789" },
+  { id: "AG-002", name: "Kano Brokers", basis: "PER_USD", rate: 0.5, email: null, phone: "+234 806 555 0144", bank_details: "Access 0987654321" },
+];
+const AGENT_CLIENTS = [
+  { id: "CL-1042", name: "Adeyemi Imports Ltd", agent_id: "AG-001" },
+  { id: "CL-1112", name: "Ogun Textiles Ltd", agent_id: "AG-002" },
+];
 export function seed() {
   // Rates are market data, not demo data: a reset keeps the fetched history so the seeded
   // journals translate at their value dates' rates.
@@ -155,7 +174,10 @@ export function seed() {
   for (const [company, rows] of Object.entries(OPENINGS)) for (const [acct, amt] of Object.entries(rows)) state.openings[company][acct] = amt;
   // Stabyl Pro clients with the credit privilege (credit-backed orders need it, up to the limit)
   for (const c of CREDIT_CLIENTS) state.clients.push({ status: "active", default_route: null, default_corridor: null, email: null, phone: null, trading_fee_bps: null, pro_role: "EXTERNAL", ...c, created_at: "2026-12-01T08:00:00.000Z", created_by: "seed", history: [{ at: "2026-12-01T08:00:00.000Z", action: "created", by: "seed", note: "Credit client (seed)" }] });
-  state.seq.client = Math.max(state.seq.client || 0, ...CREDIT_CLIENTS.map((c) => Number(c.id.slice(3))));
+  state.agents = AGENTS.map((a) => ({ status: "active", ...a, created_at: "2026-12-01T08:00:00.000Z", created_by: "seed", history: [{ at: "2026-12-01T08:00:00.000Z", action: "created", by: "seed", note: "Agent (seed)" }] }));
+  state.seq.agent = AGENTS.length;
+  for (const c of AGENT_CLIENTS) state.clients.push({ status: "active", default_route: null, default_corridor: null, email: null, phone: null, trading_fee_bps: null, pro_role: "EXTERNAL", ...c, created_at: "2026-12-01T08:00:00.000Z", created_by: "seed", history: [{ at: "2026-12-01T08:00:00.000Z", action: "created", by: "seed", note: `Introduced by ${c.agent_id} (seed)` }] });
+  state.seq.client = Math.max(state.seq.client || 0, ...[...CREDIT_CLIENTS, ...AGENT_CLIENTS].map((c) => Number(c.id.slice(3))));
 
   let minute = 0;
   const stamp = (date) => {

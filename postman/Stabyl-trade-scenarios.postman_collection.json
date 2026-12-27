@@ -1240,6 +1240,580 @@
       ]
     },
     {
+      "name": "03b OTC agent commission",
+      "description": "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade, less 5% WHT (20140), from 10210; a part payment leaves the rest for ACB, and paying again with nothing open is refused.",
+      "item": [
+        {
+          "name": "Agents: 10% of spread + fee",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"AG- ID\", () => pm.expect(pm.response.json().id).to.match(/^AG-\\d{3,}$/));",
+                  "const r = pm.response.json();",
+                  "if (r && r.id) pm.collectionVariables.set(\"pmAgentPct\", r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"PM agent pct {{runTag}}\",\n  \"basis\": \"PERCENT\",\n  \"rate\": 10\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "agents"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Agents: NGN 0.50 per USD",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "if (r && r.id) pm.collectionVariables.set(\"pmAgentUsd\", r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"PM agent per USD {{runTag}}\",\n  \"basis\": \"PER_USD\",\n  \"rate\": 0.5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "agents"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Clients: introduced by the 10% agent",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"agent attached\", () => pm.expect(pm.response.json().agent_id).to.eql(pm.collectionVariables.get(\"pmAgentPct\")));",
+                  "const r = pm.response.json();",
+                  "if (r && r.id) pm.collectionVariables.set(\"pmAgentClientPct\", r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"PM agent client pct {{runTag}}\",\n  \"agent_id\": \"{{pmAgentPct}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clients"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Clients: introduced by the per-USD agent",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "if (r && r.id) pm.collectionVariables.set(\"pmAgentClientUsd\", r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"PM agent client usd {{runTag}}\",\n  \"agent_id\": \"{{pmAgentUsd}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clients"
+              ]
+            }
+          }
+        },
+        {
+          "name": "C2 Deposit (10% agent's client)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t03b\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-03b-C2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"{{pmAgentClientPct}}\",\n    \"corridor\": \"NGN-USD\",\n    \"amount_ngn\": 10005000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.client_deposit — posts to Business Central."
+          }
+        },
+        {
+          "name": "C3 Conversion: 10% of spread + fee accrued",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Dr 50180 NGN 14,293.35 (10% of 142,933.50)\", () => pm.expect(dr('50180')).to.eql(14293.35));",
+                  "pm.test(\"Cr 20130 owed to the agent\", () => pm.expect(cr('20130')).to.eql(14293.35));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.conversion_executed\",\n  \"external_id\": \"PM-SC-03b-C3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t03b}}\",\n    \"principal_ngn\": 10000000,\n    \"fee_ngn\": 5000,\n    \"client_sell_rate\": 1450,\n    \"quoted_buy_rate\": 1430,\n    \"actual_buy_rate\": 1435,\n    \"route\": \"B-DIRECT\",\n    \"rail\": \"LP01\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.conversion_executed — posts to Business Central."
+          }
+        },
+        {
+          "name": "AC Agent paid, 5% WHT withheld",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Dr 20130 the gross\", () => pm.expect(dr('20130')).to.eql(14293.35));",
+                  "pm.test(\"Cr 20140 WHT 714.67\", () => pm.expect(cr('20140')).to.eql(714.67));",
+                  "pm.test(\"Cr 10210 net 13,578.68\", () => pm.expect(cr('10210')).to.eql(13578.68));",
+                  "pm.test(\"document AC\", () => pm.expect(/-1AC$/.test(r.document_no)).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.agent_commission_paid\",\n  \"external_id\": \"PM-SC-03b-AC-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t03b}}\",\n    \"wht_pct\": 5\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.agent_commission_paid — posts to Business Central."
+          }
+        },
+        {
+          "name": "AC again: refused (nothing open)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"refused\", () => pm.expect((r.errors || []).some((e) => /no agent commission open/.test(e))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "failed"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.agent_commission_paid\",\n  \"external_id\": \"PM-SC-03b-AC-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t03b}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.agent_commission_paid — refused at validation: nothing posts."
+          }
+        },
+        {
+          "name": "C2 Deposit (per-USD agent's client)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t03c\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-03b-C2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"{{pmAgentClientUsd}}\",\n    \"corridor\": \"NGN-USD\",\n    \"amount_ngn\": 10005000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.client_deposit — posts to Business Central."
+          }
+        },
+        {
+          "name": "C3 Conversion: NGN 0.50 × USD 6,896.55 accrued",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Cr 20130 NGN 3,448.28\", () => pm.expect(cr('20130')).to.eql(3448.28));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.conversion_executed\",\n  \"external_id\": \"PM-SC-03b-C3-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t03c}}\",\n    \"principal_ngn\": 10000000,\n    \"fee_ngn\": 5000,\n    \"client_sell_rate\": 1450,\n    \"quoted_buy_rate\": 1430,\n    \"actual_buy_rate\": 1435,\n    \"route\": \"B-DIRECT\",\n    \"rail\": \"LP01\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.conversion_executed — posts to Business Central."
+          }
+        },
+        {
+          "name": "AC Part payment (NGN 1,000)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Cr 20140 WHT 50\", () => pm.expect(cr('20140')).to.eql(50));",
+                  "pm.test(\"warned: rest stays open\", () => pm.expect((r.warnings || []).some((w) => /stays open on 20130/.test(w))).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.agent_commission_paid\",\n  \"external_id\": \"PM-SC-03b-AC-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t03c}}\",\n    \"amount_ngn\": 1000,\n    \"wht_pct\": 5\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.agent_commission_paid — posts to Business Central."
+          }
+        },
+        {
+          "name": "ACB The rest",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"document ACB\", () => pm.expect(/-1ACB$/.test(r.document_no)).to.eql(true));",
+                  "pm.test(\"Dr 20130 the rest, 2,448.28\", () => pm.expect(dr('20130')).to.eql(2448.28));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.agent_commission_paid\",\n  \"external_id\": \"PM-SC-03b-ACB-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t03c}}\",\n    \"wht_pct\": 5\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.agent_commission_paid — posts to Business Central."
+          }
+        }
+      ]
+    },
+    {
       "name": "04 Route A via Bridge",
       "description": "The desk buys USDT on Stabyl Pro (A1, A2); a third-party maker filled the order, so its exchange fee in naira is Stabyl Pro revenue (A2b, counterparty EXTERNAL). USDT → USDC (Codex) → OUSD (OpenFX) → Bridge off-ramp → wire payout from OUSD.",
       "item": [

@@ -130,8 +130,8 @@ export function addStatement(state, body, actor) {
   const fixed = spec.sources.length === 1 && /^[A-Z0-9_-]+$/.test(spec.sources[0]) ? spec.sources[0] : b.type === "WALLET" ? String(b.account) : b.type === "BANK" ? otc.BANK_ACCOUNTS[String(b.account)] : "";
   const source = String(b.source || fixed).trim().toUpperCase();
   if (!source) throw fail(400, `source is required (${spec.sources.join(", ")})`);
-  if (b.type === "PENDING_PAYOUTS" && !/^(BRIDGE|IFX|MERCURY|LP\d{2})$/.test(source)) throw fail(400, "source must be BRIDGE, IFX, MERCURY or an LP code (LP01…LP99)");
-  if (b.type === "LP_STATEMENT" && !/^LP\d{2}$/.test(source)) throw fail(400, "source must be an LP code (LP01…LP99)");
+  if (b.type === "PENDING_PAYOUTS" && !/^(BRIDGE|AUGUSTUS|IFX|MERCURY|LP\d{2}(:(EUR|GBP))?)$/.test(source)) throw fail(400, "source must be BRIDGE, AUGUSTUS, IFX, MERCURY or an LP code (LP01…LP99, or LP01:EUR / LP01:GBP for an LP's EUR / GBP list)");
+  if (b.type === "LP_STATEMENT" && !/^LP\d{2}(:(EUR|GBP))?$/.test(source)) throw fail(400, "source must be an LP code (LP01…LP99, or LP01:EUR / LP01:GBP)");
   const items = Array.isArray(b.items) ? b.items.map((i) => ({ ref: String(i.ref ?? "").trim(), amount: r2(num(i.amount)) })).filter((i) => i.ref) : [];
   if (b.items && !spec.items) throw fail(400, `${b.type} doesn't take items`);
   if (items.some((i) => !Number.isFinite(i.amount))) throw fail(400, "every item needs a numeric amount");

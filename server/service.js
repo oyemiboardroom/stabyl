@@ -244,6 +244,12 @@ function cleanClient(body, current) {
       out.trading_fee_bps = v;
     }
   }
+  // OTC: the agent the client was introduced by, paid commission on its conversions (C3)
+  if (body.agent_id !== undefined) {
+    const a = String(body.agent_id || "").trim();
+    if (a && !agentById(a)) throw new ApiError(400, `agent_id ${a} isn't on the agent list`);
+    out.agent_id = a || null;
+  }
   if (body.pro_role !== undefined) {
     const r = String(body.pro_role || "EXTERNAL").toUpperCase();
     if (!PRO_ROLES.includes(r)) throw new ApiError(400, `pro_role is one of ${PRO_ROLES.join(", ")}`);
@@ -297,6 +303,85 @@ export function updateClient(id, body, actor) {
   if (fields.name && changed.includes("name") && isLive())
     renameCustomer(c.id, c.name).catch((e) => console.warn(`BC: couldn't rename CUSTOMER ${c.id}: ${e.message}`));
   return c;
+}
+
+// ── Agents ───────────────────────────────────────────────────────────────────────────────────
+// OTC introducers. A client attached to an agent (client.agent_id) earns it commission on each
+// conversion (C3): PERCENT of the C3's spread + fee (40110 + 40120), or PER_USD, NGN per USD of the
+// payout (e.g. 0.5 = 50 kobo). Accrued Dr 50180 / Cr 20130 (AGENT) at the C3, paid per trade (AC)
+// net of withholding tax (20140).
+export const AGENT_BASES = ["PERCENT", "PER_USD"];
+const AGENT_ID = /^AG-(\d+)$/;
+const ensureAgents = () => (Array.isArray(S().agents) ? S().agents : (S().agents = []));
+const agentById = (id) => ensureAgents().find((a) => a.id === String(id || "").trim());
+function cleanAgent(body, current) {
+  const out = {};
+  if (body.name !== undefined) {
+    const name = String(body.name || "").trim();
+    if (!name) throw new ApiError(400, "name is required");
+    const dup = ensureAgents().find((a) => a.id !== current?.id && a.name.toLowerCase() === name.toLowerCase());
+    if (dup) throw new ApiError(409, `${dup.id} is already called ${dup.name}`);
+    out.name = name;
+  }
+  if (body.status !== undefined) {
+    if (!["active", "inactive"].includes(body.status)) throw new ApiError(400, "status is active or inactive");
+    out.status = body.status;
+  }
+  if (body.basis !== undefined) {
+    const b = String(body.basis || "").toUpperCase();
+    if (!AGENT_BASES.includes(b)) throw new ApiError(400, `basis is ${AGENT_BASES.join(" or ")}`);
+    out.basis = b;
+  }
+  if (body.rate !== undefined) {
+    const v = Number(body.rate);
+    if (!Number.isFinite(v) || v < 0) throw new ApiError(400, "rate must be zero or more: a percentage of spread + fee (PERCENT), or NGN per USD (PER_USD)");
+    out.rate = v;
+  }
+  const basis = out.basis || current?.basis;
+  if ((out.rate ?? current?.rate) > 100 && basis === "PERCENT") throw new ApiError(400, "a PERCENT agent's rate is a percentage from 0 to 100");
+  for (const k of ["email", "phone", "bank_details"]) if (body[k] !== undefined) out[k] = String(body[k] || "").trim() || null;
+  return out;
+}
+export function listAgents({ status } = {}) {
+  const clients = ensureClients();
+  return ensureAgents()
+    .filter((a) => !status || status === "all" || a.status === status)
+    .map((a) => ({ ...a, clients: clients.filter((c) => c.agent_id === a.id).map((c) => ({ id: c.id, name: c.name })) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+export function getAgent(id) {
+  const a = agentById(id);
+  if (!a) throw new ApiError(404, `Agent ${id} not found`);
+  return a;
+}
+export function createAgent(body, actor) {
+  if (body?.name === undefined) throw new ApiError(400, "name is required");
+  if (body?.basis === undefined || body?.rate === undefined) throw new ApiError(400, "basis (PERCENT or PER_USD) and rate are required");
+  const s = S();
+  const list = ensureAgents();
+  s.seq.agent = Math.max(Number(s.seq.agent || 0), ...list.map((a) => Number(AGENT_ID.exec(a.id)?.[1] || 0)));
+  const a = { id: `AG-${String(++s.seq.agent).padStart(3, "0")}`, status: "active", email: null, phone: null, bank_details: null, ...cleanAgent(body), created_at: now(), created_by: actor, history: [{ at: now(), action: "created", by: actor }] };
+  list.push(a);
+  store.save();
+  return a;
+}
+export function updateAgent(id, body, actor) {
+  const a = getAgent(id);
+  const fields = cleanAgent(body || {}, a);
+  const changed = Object.keys(fields).filter((k) => fields[k] !== a[k]);
+  if (!changed.length) return a;
+  a.history.push({ at: now(), action: "updated", by: actor, note: changed.map((k) => `${k}: ${a[k] ?? "—"} → ${fields[k] ?? "—"}`).join("; ") });
+  Object.assign(a, fields);
+  store.save();
+  return a;
+}
+// The commission terms a client's conversion carries (saved on the C3, so a later rate change
+// doesn't move booked commission): null when the client has no active agent
+export function agentTermsFor(clientId) {
+  const c = clientById(clientId);
+  const a = c?.agent_id ? agentById(c.agent_id) : null;
+  if (!a || a.status !== "active") return null;
+  return { agent_id: a.id, agent_name: a.name, basis: a.basis, rate: a.rate };
 }
 
 // Check an event's client. Returns { payload, errors, warnings, add } (add: a client to create when staged)
@@ -988,6 +1073,8 @@ export function trades(eventType, valueDate) {
               ? prefundState(t.js, valueDate).to_release > 0.005
               : eventType === P5 // the facility is repaid from own funds once the client's naira is in them
               ? has(t, P4) && !has(t, P5)
+              : eventType === AC // commission still owed to an agent on the trade
+                ? Object.values(agentAccrual(t.trade_id)).some((o) => o.ngn > 0.005)
               : eventType === OFF.O2 // the first receipt, or a top-up while USDT is short
                 ? has(t, OFF.O1) && (!has(t, OFF.O2) || offrampState(t.js.filter((j) => LEDGER_STATUSES.includes(j.status))).short_open > 0.005)
               : eventType === EV.C3
@@ -1020,6 +1107,9 @@ export function trades(eventType, valueDate) {
         t.offramp = null;
       }
     }
+  // AC: what each agent has open on the trade
+  if (eventType === AC)
+    for (const t of rows) t.agent_open = Object.entries(agentAccrual(t.trade_id)).filter(([, o]) => o.ngn > 0.005).map(([id, o]) => ({ agent_id: id, agent_name: agentById(id)?.name || id, ngn: o.ngn }));
   // P2 pays out what P1 applied to the trade
   if (eventType === EV.P2) for (const t of rows) t.facility_ngn = facilityApplied(t.trade_id);
   // P4 / P5 / P6: the pre-funded trade's figures, for the form to start from
@@ -1486,6 +1576,8 @@ export function tradeTracker(query = {}) {
       })
       .filter((u) => u.ngn > 0.005);
     for (const u of unswept) actions.push({ kind: `sweep_${u.key.toLowerCase()}`, code: "C2S", event_type: SWEEP, label: u.key === "KONGAPAY_DIRECT" ? "KongaPay credit" : "Sweep", sources: u.sources });
+    // Agent commission accrued at C3 and not yet paid (AC): one button per agent
+    for (const [id, o] of Object.entries(agentAccrual(tradeId)).filter(([, x]) => x.ngn > 0.005)) actions.push({ kind: `agent_${id}`, code: "AC", event_type: AC, label: `Pay ${agentById(id)?.name || id}`, prefill: { trade_id: tradeId, agent_id: id, amount_ngn: o.ngn } });
     rows.push({
       trade_id: tradeId,
       client_id: p.client_id || null,
@@ -2661,6 +2753,71 @@ function creditLimitCheck(event, built, excludeId) {
 }
 
 // Build with the funding link resolved: the link's errors fail the journal like any other
+// ── Agent commission (OTC) ──
+// A C3 carries its client's agent terms (agent, set by the server: a value sent is replaced; a
+// batch C3's legs each carry their own client's), so the rule accrues the commission on 20130. AC
+// pays one agent what a trade accrued, less WHT: the amount defaults to what's open, and more is
+// refused. 20130 is relieved at the rate it was accrued at (accrual, set by the server).
+export const AC = "otc.agent_commission_paid";
+// What each agent has open on 20130 in a trade's journals: { [agent_id]: { ngn, lcy } }
+function agentAccrual(tradeId, excludeId) {
+  const out = {};
+  if (!tradeId) return out;
+  for (const j of liveJournals(excludeId).filter((x) => x.payload?.trade_id === tradeId))
+    for (const d of j.documents || [])
+      if (d.company === "STABYL-PAY")
+        for (const l of d.lines || []) {
+          if (l.account_no !== "20130" || !l.dims?.AGENT) continue;
+          const o = (out[l.dims.AGENT] ||= { ngn: 0, lcy: 0 });
+          const sign = l.credit > 0 ? 1 : -1; // credit-positive: what's owed to the agent
+          o.ngn = r2(o.ngn + sign * ngn(l.amount_fcy));
+          o.lcy = r2(o.lcy + sign * ngn(l.credit || l.debit));
+        }
+  return out;
+}
+function resolveAgent(event, excludeId) {
+  const errors = [], warnings = [];
+  const p = { ...event.payload };
+  if (event.event_type === EV.C3) {
+    delete p.agent;
+    // The client is the C3's, else its trade's (the deposit, pre-funding or rate lock it converts)
+    const tradeClient = (tradeId) =>
+      tradeId ? [...liveJournals(excludeId), ...S().journals.filter((j) => j.status === "recorded")].find((j) => j.payload?.trade_id === tradeId && j.event_type !== EV.C3 && j.payload?.client_id)?.payload.client_id : null;
+    if (Array.isArray(p.legs) && p.legs.length > 1) p.legs = p.legs.map(({ agent, ...l }) => ({ ...l, ...(agentTermsFor(l.client_id || tradeClient(l.trade_id)) ? { agent: agentTermsFor(l.client_id || tradeClient(l.trade_id)) } : {}) }));
+    else if (agentTermsFor(p.client_id || tradeClient(p.trade_id))) p.agent = agentTermsFor(p.client_id || tradeClient(p.trade_id));
+    event.payload = p;
+    return { errors, warnings };
+  }
+  if (event.event_type !== AC) return { errors, warnings };
+  delete p.accrual;
+  if (!hasValue(p.trade_id)) {
+    errors.push("trade_id is required: AC pays the commission a trade's conversions (C3) accrued");
+    event.payload = p;
+    return { errors, warnings };
+  }
+  const open = Object.entries(agentAccrual(p.trade_id, excludeId)).filter(([, o]) => o.ngn > 0.005);
+  if (!hasValue(p.agent_id) && open.length === 1) p.agent_id = open[0][0];
+  const mine = open.find(([id]) => id === p.agent_id)?.[1];
+  if (!hasValue(p.agent_id)) errors.push(open.length ? `agent_id is required: ${p.trade_id} owes ${open.map(([id]) => id).join(" and ")}` : `${p.trade_id} has no agent commission open on 20130`);
+  else if (!mine) errors.push(`${p.trade_id} has no commission open for ${p.agent_id}${open.length ? ` (open: ${open.map(([id]) => id).join(", ")})` : ""}`);
+  else {
+    if (!hasValue(p.amount_ngn)) p.amount_ngn = mine.ngn;
+    if (ngn(p.amount_ngn) - mine.ngn > 0.005) errors.push(`NGN ${fmtNum(ngn(p.amount_ngn))} is more than the NGN ${fmtNum(mine.ngn)} ${p.trade_id} accrued for ${p.agent_id}`);
+    else if (mine.ngn - ngn(p.amount_ngn) > 0.005) warnings.push(`NGN ${fmtNum(r2(mine.ngn - ngn(p.amount_ngn)))} stays open on 20130 for ${p.agent_id}: pay it with another AC`);
+    p.accrual = mine;
+    p.agent_name = agentById(p.agent_id)?.name || p.agent_name || null;
+  }
+  if (!hasValue(p.wht_pct)) p.wht_pct = Number(otcCharges().agentWhtPct) || 0;
+  // The trade's corridor and route (its first C3's) tag the FX line; a second payment is ACB…
+  const c3 = liveJournals(excludeId).find((j) => j.event_type === EV.C3 && j.payload?.trade_id === p.trade_id);
+  if (c3) for (const k of ["corridor", "route"]) if (!hasValue(p[k]) && c3.payload?.[k]) p[k] = c3.payload[k];
+  const earlier = liveJournals(excludeId).filter((j) => j.event_type === AC && j.payload?.trade_id === p.trade_id && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
+  if (earlier.length) p.payment_seq = earlier.length + 1;
+  else delete p.payment_seq;
+  event.payload = p;
+  return { errors, warnings };
+}
+
 function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const started = assignTradeId(event);
   const client = resolveClient(event, source);
@@ -2679,12 +2836,13 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   if (deposit.payload) event.payload = deposit.payload;
   const link = resolveFunding(event, excludeId);
   event.payload = link.payload;
+  const agent = resolveAgent(event, excludeId);
   const sweepFill = fillSweep(event, excludeId);
   const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {} });
   if (sweepFill.errors.length) built.errors = built.errors.filter((e) => !e.includes("amount is required"));
   if (proCredit.errors.length && event.event_type === PRO.T5) built.errors = built.errors.filter((e) => !/nothing is open on 11710|counterparty_id is required|not the OTC desk|the defaulting client/.test(e)); // the service said it
-  built.errors.unshift(...sweepFill.errors, ...(sweepFill.errors.length ? [] : checkSweep(event, excludeId)), ...client.errors, ...variantErrors, ...bridge.errors, ...offramp.errors, ...proCredit.errors, ...deposit.errors, ...link.errors);
-  built.warnings.push(...client.warnings, ...lockWarnings, ...deposit.warnings, ...offramp.warnings, ...proCredit.warnings, ...repayment, ...(link.warnings || []));
+  built.errors.unshift(...sweepFill.errors, ...(sweepFill.errors.length ? [] : checkSweep(event, excludeId)), ...client.errors, ...variantErrors, ...bridge.errors, ...offramp.errors, ...proCredit.errors, ...deposit.errors, ...link.errors, ...agent.errors);
+  built.warnings.push(...client.warnings, ...lockWarnings, ...deposit.warnings, ...offramp.warnings, ...proCredit.warnings, ...repayment, ...(link.warnings || []), ...agent.warnings);
   if (built.documents?.length) built.errors.push(...creditLimitCheck(event, built, excludeId));
   // A withdrawal can't take more than the client has; a short hot wallet is a warning
   if (WITHDRAWALS.has(event.event_type) && built.documents?.length) {
@@ -3086,7 +3244,7 @@ async function sendToBc(id, actor) {
   const started = Date.now();
   let res;
   try {
-    res = await livePost(j, state.settings, { customerName: (id) => clientById(id)?.name });
+    res = await livePost(j, state.settings, { customerName: (id) => clientById(id)?.name, agentName: (id) => agentById(id)?.name });
   } catch (e) {
     if (e instanceof BcError && !e.status) {
       // Set-up problem found before anything was written (settings, company, batch): stay queued
@@ -4319,6 +4477,7 @@ export function otcChargesPut(body) {
   pct("kongapayFeeMarkupPct");
   pct("costOfFundsMarkupPct");
   pct("facilityRatePct");
+  pct("agentWhtPct");
   pct("vantageRatePct");
   for (const k of ["cngnDepositFeeBps", "cngnWithdrawalFeeBps", "polytopeRebateBps", "onrampDeveloperFeeBps"]) {
     if (body?.[k] === undefined) continue;

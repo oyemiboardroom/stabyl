@@ -159,6 +159,14 @@ route("POST", "/api/v1/clients", ({ body, actor, res }) => {
   return svc.createClient(body, actor);
 });
 route("PATCH", "/api/v1/clients/:id", ({ params, body, actor }) => svc.updateClient(params.id, body, actor));
+// OTC agents (introducers): commission terms per agent; a client's agent_id attaches it
+route("GET", "/api/v1/agents", ({ query }) => svc.listAgents({ status: query.status }));
+route("GET", "/api/v1/agents/:id", ({ params }) => svc.getAgent(params.id));
+route("POST", "/api/v1/agents", ({ body, actor, res }) => {
+  res.statusCode = 201;
+  return svc.createAgent(body, actor);
+});
+route("PATCH", "/api/v1/agents/:id", ({ params, body, actor }) => svc.updateAgent(params.id, body, actor));
 // direct: true (technical user only): stage, approve and post to Business Central in one call
 const wantsDirect = (body, query, user) => {
   const direct = body?.direct === true || query.direct === "true";
@@ -323,7 +331,7 @@ route("POST", "/api/v1/admin/reset", () => {
 // where BC already has a day's rates, that load adds nothing.
 route("POST", "/api/v1/admin/clear", () => {
   const prev = store.get() || {};
-  const keep = ["clients", "seq", "rates", "rateHistory", "rateHistoryMeta", "ratesSource", "settings", "users", "auth"];
+  const keep = ["clients", "agents", "seq", "rates", "rateHistory", "rateHistoryMeta", "ratesSource", "settings", "users", "auth"];
   store.set({ ...store.emptyState(), ...Object.fromEntries(keep.filter((k) => prev[k] !== undefined).map((k) => [k, prev[k]])) });
   return { ok: true, message: "Console cleared" };
 });

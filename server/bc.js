@@ -132,19 +132,20 @@ export function sameDocument(journal, doc, entries) {
 // renamed, while still named after the code) with the name from the console's client list.
 // Best effort: a failure here never stops a posting.
 const namedCustomers = new Set(); // "<company guid>|<code>" already checked by this process
-async function nameCustomers(companyGuid, doc, nameOf) {
-  const codes = [...new Set(doc.lines.map((l) => l.dims?.CUSTOMER).filter(Boolean))].filter((c) => !namedCustomers.has(`${companyGuid}|${c}`));
+// AGENT values (OTC agents, AG-nnn) are named the same way, from the console's agent list.
+async function nameCustomers(companyGuid, doc, nameOf, dim = "CUSTOMER") {
+  const codes = [...new Set(doc.lines.map((l) => l.dims?.[dim]).filter(Boolean))].filter((c) => !namedCustomers.has(`${companyGuid}|${dim}|${c}`));
   const base = `${customApiPath()}/companies(${companyGuid})`;
   for (const code of codes) {
     const name = String(nameOf(code) || "").trim().slice(0, 50);
     try {
-      const { value = [] } = await bcCall(`${base}/dimensionValues?${filter(`${eq("dimensionCode", "CUSTOMER")} and ${eq("code", code)}`)}&$select=id,code,name`);
-      if (!value.length) await bcCall(`${base}/dimensionValues`, { method: "POST", body: { dimensionCode: "CUSTOMER", code, name: name || code } });
+      const { value = [] } = await bcCall(`${base}/dimensionValues?${filter(`${eq("dimensionCode", dim)} and ${eq("code", code)}`)}&$select=id,code,name`);
+      if (!value.length) await bcCall(`${base}/dimensionValues`, { method: "POST", body: { dimensionCode: dim, code, name: name || code } });
       else if (name && value[0].name !== name && (!value[0].name || value[0].name === code))
         await bcCall(`${base}/dimensionValues(${value[0].id})`, { method: "PATCH", body: { name }, headers: { "If-Match": "*" } });
-      namedCustomers.add(`${companyGuid}|${code}`);
+      namedCustomers.add(`${companyGuid}|${dim}|${code}`);
     } catch (e) {
-      console.warn(`BC: couldn't name CUSTOMER ${code}: ${e.message}`);
+      console.warn(`BC: couldn't name ${dim} ${code}: ${e.message}`);
     }
   }
 }
@@ -160,7 +161,7 @@ export async function renameCustomer(code, name) {
   }
 }
 
-export async function livePost(journal, settings, { customerName = () => null } = {}) {
+export async function livePost(journal, settings, { customerName = () => null, agentName = () => null } = {}) {
   const companyIds = await resolveCompanies();
 
   // Idempotency: if BC already holds G/L entries for these document numbers (e.g. an earlier
@@ -208,6 +209,7 @@ export async function livePost(journal, settings, { customerName = () => null } 
     const part = buildBcRequest({ ...journal, documents: [doc] }, settings, { companyIds, batchIds });
     await clearLeftoverLines(companyIds[doc.company], batch, doc.document_no);
     await nameCustomers(companyIds[doc.company], doc, customerName);
+    await nameCustomers(companyIds[doc.company], doc, agentName, "AGENT");
     const res = await bcFetch(`${customApiPath()}/$batch`, {
       method: "POST",
       body: part.body,

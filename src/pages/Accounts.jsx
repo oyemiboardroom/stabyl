@@ -639,7 +639,7 @@ function OtcCharges({ initial, className }) {
         method: "PUT",
         body: {
           // Only this panel's fields: the Pro and cNGN panel saves its own
-          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd"].map((k) => [k, c[k]])),
+          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd", "agentWhtPct"].map((k) => [k, c[k]])),
           bridgeFeeSchedule: c.bridgeFeeSchedule || [],
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
@@ -744,6 +744,7 @@ function OtcCharges({ initial, className }) {
           {field({ k: "cancellationFeeNgn", label: "Cancellation fee (C2R, client cancels)", suffix: "NGN", hint: "Kept (40120) when a client cancels before execution and the C2R leaves cancellation_fee_ngn out; capped at the naira open. The tracker's Cancel button fills it in. Send 0 to waive it on one trade." })}
           {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn; split by the allocations." })}
           {field({ k: "bridgeFloatMinUsd", label: "Bridge float minimum", suffix: "USD", hint: "A payout or invoice paid from Bridge warns when it leaves Stabyl's own USD there (10330, HOLDER = OWN) below this. Conversion spreads and Bridge fees use it up; top it up from 10220. 0 warns only below zero, when client money would pay." })}
+          {field({ k: "agentWhtPct", label: "WHT on agent commission (AC)", suffix: "%", hint: "Withheld from each agent commission payment (AC) and booked to 20140 Withholding Tax Payable for remittance to FIRS; the agent is paid the rest from 10210. wht_pct overrides it on one payment." })}
           {field({ k: "mercuryPayoutFeeUsd", label: "Mercury payout fee (B2-Inc, R2)", suffix: "USD", hint: "Paid by Stabyl, Inc. from Mercury on each payout it makes for Stabyl Payments, and recharged at cost in the same journal (Stabyl Payments 50110, RAIL = MERCURY / 13016). mercury_fee_usd overrides it." })}
         </div>
         <BridgeSchedule rows={c.bridgeFeeSchedule || []} onChange={(rows) => setC({ ...c, bridgeFeeSchedule: rows })} className="md:col-span-2" />

@@ -95,6 +95,8 @@ export const ACCOUNTS = [
   A("13016", "Due To – Stabyl, Inc.", ["STABYL-PAY", "SETTYL"], null, [], { intercompany: true, counterparty: "STABYL-INC", indentation: 1, category: "liability" }),
   // Liabilities
   A("20110", "Accounts Payable – Trade", ALL, null),
+  A("20130", "Agent Commissions Payable", SP, "NGN", ["AGENT"], { purpose: "OTC agent commission accrued at each conversion (C3), per agent, until the trade's commission is paid (AC)" }),
+  A("20140", "Withholding Tax Payable", SP, "NGN", [], { purpose: "WHT deducted from agent commission (AC), until it is remitted to FIRS" }),
   A("20120", "Accrued Bridge Fees", SP, "USD", [], { purpose: "Bridge fees accrued per transaction and the monthly minimum, until Bridge's monthly invoice moves them to 20110" }),
   A("21010", "Customer Funds Payable – NGN", SP, "NGN"),
   A("21011", "Customer Funds Payable – USD", SP, null, ["ASSET"], { purpose: "No longer posted: the USD-NGN OTC corridor (C2 at Bridge, U1–U4) is retired; client USD comes in as a Stabyl Pro on-ramp (D6). Kept for history" }),
@@ -140,6 +142,7 @@ export const ACCOUNTS = [
   A("50310", "Open Standard Programme Fee", SP, null, [], { purpose: "Only if gross presentation is chosen (Treasury guide T2)" }),
   A("50160", "Cost of Funds – Desk Pre-funding", SP, null),
   A("50170", "Collection Fees", SP, null),
+  A("50180", "Agent Commission", SP, null, [], { purpose: "OTC: commission to the agent a client was introduced by, accrued at each conversion (C3)" }),
   A("60110", "Credit Losses", SP, null),
   A("70110", "Interest Expense – Related Party", ST, null),
   A("79010", "Realized FX Gain or Loss", ALL, null),
@@ -169,7 +172,7 @@ function categoryOf(no) {
 export const accountByNo = (no) => ACCOUNTS.find((a) => a.no === no);
 
 // Accounts where ROUTE is mandatory when PRODUCT = OTC (OTC guide, section 3)
-export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40130", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160"];
+export const OTC_ROUTE_ACCOUNTS = ["40110", "40120", "40130", "40190", "50110", "50120", "50130", "50135", "50140", "50150", "50160", "50180"];
 export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21011", "21020", "21021", "21022", "21023", "11010", "11011"];
 
 // Financial statement lines in BC: G/L Account Categories, from which BC generates the Balance
@@ -189,7 +192,7 @@ export const STATEMENT_LINES = [
   { parent: ["Assets", "Current Assets"], name: "Derivative Assets", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11910"] },
   { parent: ["Assets", "Current Assets"], name: "Intercompany Receivables", after: "Derivative Assets", cashFlow: "operating", accounts: ["13011", "13013", "13015"] },
   // Balance sheet: liabilities
-  { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "21510", "25020"] },
+  { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "20130", "20140", "21510", "25020"] },
   { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21022", "21023", "21110", "21120"] },
   { parent: ["Liabilities"], name: "Intercompany Payables", after: "Client Funds Payable", cashFlow: "operating", accounts: ["13012", "13014", "13016"] },
   { parent: ["Liabilities"], name: "Related-Party Borrowings", after: "Intercompany Payables", cashFlow: "financing", accounts: ["25010"] },
@@ -208,6 +211,7 @@ export const STATEMENT_LINES = [
   { parent: ["Cost of Goods Sold"], name: "Cost of Funds", after: "Payment Rail and Liquidity Costs", accounts: ["50160"] },
   { parent: ["Cost of Goods Sold"], name: "Intercompany Settlement Fees", after: "Cost of Funds", accounts: ["50150"] },
   { parent: ["Cost of Goods Sold"], name: "Programme Fees", after: "Intercompany Settlement Fees", accounts: ["50310"] },
+  { parent: ["Cost of Goods Sold"], name: "Agent Commission", after: "Programme Fees", accounts: ["50180"] },
   // Income statement: operating and other expenses
   { parent: ["Expense"], name: "Bad Debt Expense", standard: true, accounts: ["60110"] },
   { parent: ["Expense"], name: "Interest Expense", standard: true, accounts: ["70110"] },
@@ -238,6 +242,8 @@ export const DIMENSIONS = [
   { code: "COUNTERPARTY", name: "Counterparty", values: ["EXTERNAL", "DESK", "ATRIUM", "LP"], mandatory: "40210" },
   { code: "TRIGGER", name: "Rebalancing trigger", values: ["WITHDRAWAL", "TOPUP", "MIX"], mandatory: "50135, 50140 when PRODUCT = REBALANCING" },
   { code: "CUSTOMER", name: "Customer", values: ["Customer ID"], mandatory: "Per-transaction mode only" },
+  // OTC agents (introducers): one value per agent (AG-nnn), created in BC on first use, as CUSTOMER's are
+  { code: "AGENT", name: "Agent", values: ["Agent ID"], mandatory: "20130" },
 ];
 
 export function isValidDimValue(code, value) {
@@ -245,6 +251,7 @@ export function isValidDimValue(code, value) {
   const dim = DIMENSIONS.find((d) => d.code === code);
   if (!dim) return true;
   if (code === "CUSTOMER") return true;
+  if (code === "AGENT") return /^AG-\d{3,}$/.test(String(value));
   if (code === "RAIL") return dim.values.includes(value) || /^LP\d{2}$/.test(value);
   return dim.values.includes(value);
 }

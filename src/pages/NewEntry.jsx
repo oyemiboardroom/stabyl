@@ -250,7 +250,7 @@ function NewEntryForm({ search }) {
       }
       if (pre && typeof pre === "object") {
         // The sample's own references belong to another movement: start them empty
-        for (const k of ["trade_ref", "withdrawal_ref", "tx_hash", "va_reference"]) if (k in sample && !(k in pre)) sample[k] = "";
+        for (const k of ["trade_ref", "withdrawal_ref", "tx_hash", "va_reference", "agent_id"]) if (k in sample && !(k in pre)) sample[k] = "";
         Object.assign(sample, pre);
       }
     }
@@ -560,6 +560,11 @@ function NewEntryForm({ search }) {
       if (code === "otc.offramp_received" && t.offramp) patch.amount_received = t.offramp.topup ? t.offramp.short_open : t.offramp.due;
       // A top-up keeps the first receipt's variant and LP (server: resolveOfframp)
       if (code === "otc.offramp_received" && t.offramp?.topup) Object.assign(patch, { variant: t.offramp.variant || "", rail: t.offramp.rail || "" });
+      // AC: the agent the trade owes (its only one, or the one already picked) and what's open
+      if (code === "otc.agent_commission_paid" && t.agent_open?.length) {
+        const a = t.agent_open.find((x) => x.agent_id === payload.agent_id) || (t.agent_open.length === 1 ? t.agent_open[0] : null);
+        Object.assign(patch, a ? { agent_id: a.agent_id, amount_ngn: a.ngn } : { agent_id: "", amount_ngn: "" });
+      }
       // C2: the client pays principal + fee agreed at the lock
       // C2: what's still due on the lock (principal + fee, less any earlier deposit)
       if (code === "otc.client_deposit" && t.lock?.principal_ngn) patch.amount_ngn = t.remaining ?? (Number(t.lock.principal_ngn) || 0) + (Number(t.lock.fee_ngn) || 0);
@@ -647,6 +652,8 @@ function NewEntryForm({ search }) {
   const o2Terms = code === "otc.offramp_received" && offTerms && !offTerms.topup ? offTerms : null;
   // O2: the variant the USDT goes out by (BRIDGE, BANK = Augustus, LP); a top-up keeps the first receipt's
   const isO2 = code === "otc.offramp_received";
+  // AC: the agents with commission open on the picked trade (server: trades() agent_open)
+  const acOpen = code === "otc.agent_commission_paid" && payload.trade_id ? trades?.rows.find((r) => r.trade_id === payload.trade_id)?.agent_open || [] : [];
   const o2Fixed = isO2 && offTerms?.topup ? { variant: offTerms.variant || "BRIDGE", rail: offTerms.rail || "" } : null;
   const o2Dest = (() => {
     if (!o2Terms) return null;
@@ -798,7 +805,25 @@ function NewEntryForm({ search }) {
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
                     {Object.keys({ ...(rule?.sample || {}), ...payload }).filter((key) => !LINK_FIELDS.includes(key) && !(link && key === "prefunded") && !(rule?.trade_step && key === "trade_id") && !(clientMode && CLIENT_KEYS.includes(key)) && !(link?.fromC3 || []).includes(key) && !(code === "otc.rate_agreed" && key === "destination_amount" && !c1Dest) && !(code === "otc.desk_purchase" && key === "rate") && !(isO2 && key === "rail" && String(payload.variant || "").toUpperCase() !== "LP")).map((key) =>
-                      code === "pro.order_match" && (key === "buyer_id" || key === "seller_id") ? (
+                      code === "otc.agent_commission_paid" && key === "agent_id" ? (
+                        <Field key={key} label="agent (commission open on the trade) *">
+                          <select
+                            value={payload.agent_id || ""}
+                            onChange={(e) => {
+                              const a = acOpen.find((x) => x.agent_id === e.target.value);
+                              setFields({ agent_id: e.target.value, amount_ngn: a ? a.ngn : "" });
+                            }}
+                            className="field w-full"
+                          >
+                            <option value="">{acOpen.length ? "— pick the agent —" : payload.trade_id ? "No commission open on this trade" : "— pick the trade first —"}</option>
+                            {acOpen.map((a) => (
+                              <option key={a.agent_id} value={a.agent_id}>
+                                {a.agent_id} · {a.agent_name} · NGN {Number(a.ngn).toLocaleString("en-US", { minimumFractionDigits: 2 })} open
+                              </option>
+                            ))}
+                          </select>
+                        </Field>
+                      ) : code === "pro.order_match" && (key === "buyer_id" || key === "seller_id") ? (
                         <Field key={key} label={`${key === "buyer_id" ? "buyer" : "seller"} (client, or the OTC desk) *`}>
                           <select
                             value={payload[key] || ""}

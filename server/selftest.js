@@ -2214,6 +2214,32 @@ check("a run with an unexplained difference can't be signed off without a note",
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: " " }), /exception/);
 });
 
+check("agent commission: C3 accrues PERCENT of spread + fee or NGN per USD (50180 / 20130 AGENT); AC pays it net of WHT", () => {
+  const c3 = { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", client_id: "CL-1" };
+  const sp = (j) => j.documents.find((d) => d.company === "STABYL-PAY");
+  // Spread NGN 137,933.50 (10,000,000 − 6,896.55 × 1,430) + fee 5,000 = 142,933.50; 10% = 14,293.35
+  const pctJ = build("otc.conversion_executed", { ...c3, agent: { agent_id: "AG-001", agent_name: "Ade", basis: "PERCENT", rate: 10 } });
+  assert.deepEqual(pctJ.errors, []);
+  assert.equal(line(sp(pctJ), "50180").amount_fcy, 14293.35);
+  assert.equal(line(sp(pctJ), "20130").dims.AGENT, "AG-001");
+  assert.equal(line(sp(pctJ), "50180").dims.ROUTE, "B-DIRECT");
+  // 50 kobo per USD on USD 6,896.55 = NGN 3,448.28
+  const usdJ = build("otc.conversion_executed", { ...c3, agent: { agent_id: "AG-002", basis: "PER_USD", rate: 0.5 } });
+  assert.equal(line(sp(usdJ), "20130").amount_fcy, 3448.28);
+  assert.ok(!line(sp(build("otc.conversion_executed", c3)), "50180"), "no agent: no commission");
+  // A loss-making trade earns a PERCENT agent nothing
+  assert.ok(!line(sp(build("otc.conversion_executed", { ...c3, fee_ngn: 0, quoted_buy_rate: 1460, agent: { agent_id: "AG-001", basis: "PERCENT", rate: 10 } })), "50180"));
+  // AC: 5% WHT to 20140, the rest from 10210; 20130 at the accrual's rate (lcy 6.97 for NGN 10,000), FX to 79010
+  const ac = build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AG-001", amount_ngn: 10000, wht_pct: 5, corridor: "NGN-USD", route: "B-DIRECT", accrual: { ngn: 10000, lcy: 6.97 } });
+  assert.deepEqual(ac.errors, []);
+  const d = sp(ac);
+  assert.equal(line(d, "20130").debit, 6.97, "20130 relieved at its accrual rate");
+  assert.equal(line(d, "20140").amount_fcy, 500);
+  assert.equal(line(d, "10210").amount_fcy, 9500);
+  assert.equal(d.totals.debit, d.totals.credit);
+  assert.ok(build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AGENT1", amount_ngn: 10, wht_pct: 5 }).errors.some((e) => /AG-nnn/.test(e)));
+});
+
 check("an off-ramp takes its O2 variant's steps only: Bridge, Augustus (BANK) or an external LP", () => {
   const o2 = (variant) => ({ corridor: "USDT-USD", route: "A", variant });
   const ok = { BRIDGE: ["otc.stablecoin_conversion", "otc.bridge_offramp", "otc.bridge_payout"], BANK: ["otc.stablecoin_conversion", "otc.bank_offramp", "otc.bank_payout"], LP: ["otc.lp_stablecoin_sent", "otc.lp_confirmed"] };

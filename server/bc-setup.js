@@ -96,7 +96,7 @@ for (const r of DAILY_RATES) (DAILY_DAYS[r.date] ||= {})[r.currency] = r.perUsd;
 const DIM_VALUE_NAMES = { HOLDER: { CLIENT: "Client money", OWN: "Own funds" } };
 
 function dimensionValues(dim) {
-  if (dim.code === "CUSTOMER") return []; // created on first use by the extension
+  if (dim.code === "CUSTOMER" || dim.code === "AGENT") return []; // created on first use by the extension
   if (dim.code === "RAIL") return [...dim.values.filter((v) => !v.includes("…")), ...Array.from({ length: 99 }, (_, i) => `LP${String(i + 1).padStart(2, "0")}`)];
   return dim.values;
 }

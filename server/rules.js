@@ -77,6 +77,7 @@ export const OTC_CHARGE_DEFAULTS = {
   bridgeFloatMinUsd: 0, // Warn when a payout from Bridge leaves Stabyl's own USD there (10330, HOLDER = OWN) below this
   mercuryPayoutFeeUsd: 0, // B2-Inc payout and an R2 re-send on B-Inc: Mercury's fee per payout, recharged to Stabyl Payments at cost
   creditTermsHours: 48, // Stabyl Pro: a credit-backed order is due this long after it executes; then Stabyl closes it out at spot (T5)
+  agentWhtPct: 5, // AC: withholding tax deducted from agent commission (20140), % of the gross
   creditDefaultFeePct: 1, // T5 at spot: the default fee, % of what's unpaid, charged to the defaulting client (40270)
   proTradingFeeBps: 5, // T1: an external client's trading fee on a match, bps of the asset it receives, unless the client has its own rate (Clients)
 };
@@ -890,6 +891,21 @@ export const RULES = [
           ? L("40110", "C", "NGN", e.spread, dims, `Expected spread${tag}: NGN ${fmtAmt(e.principal)} − ${ccy} ${fmtAmt(e.usdOwed)} × ${q} @ ${ar}`, { fx })
           : L("40110", "D", "NGN", -e.spread, dims, `Expected spread (negative)${tag}: ${ccy} ${fmtAmt(e.usdOwed)} × ${q} − NGN ${fmtAmt(e.principal)} @ ${ar}`, { fx }),
       ];
+      // Agent commission (agent, set by the server from the client's agent): PERCENT of spread + fee,
+      // or PER_USD naira per USD of the payout (its USD value on NGN-EUR / NGN-GBP), at the deal rate
+      const commission = (e, a, dims = {}, tag = "") => {
+        if (!a) return [];
+        const rate = num(a.rate);
+        const usd = ccy === "USD" ? e.usdOwed : r2(e.ngnPaid / dealLcy);
+        const amt = a.basis === "PER_USD" ? r2(usd * rate) : r2((Math.max(0, e.spread + e.fee) * rate) / 100);
+        if (!(amt > 0)) return [];
+        const how = a.basis === "PER_USD" ? `NGN ${fmtAmt(rate)}/USD × USD ${fmtAmt(usd)}` : `${fmtAmt(rate)}% of NGN ${fmtAmt(r2(e.spread + e.fee))}`;
+        return [
+          L("50180", "D", "NGN", amt, dims, `Agent commission ${a.agent_id}${tag}: ${how}`, { fx }),
+          L("20130", "C", "NGN", amt, { ...dims, AGENT: a.agent_id }, `Owed to ${a.agent_id}${tag}`, { fx }),
+        ];
+      };
+      const commissionOf = (e, a) => (a ? r2(commission(e, a).reduce((t, l) => (l.account === "50180" ? t + l.amount : t), 0)) : 0);
       const clientFunds = (amount, c, dims = {}, tag = "") =>
         prefunded
           ? [L("11010", "D", "NGN", amount, dims, `Pre-funded: client receivable${tag}`, { fx })]
@@ -908,8 +924,16 @@ export const RULES = [
             ),
             // Revenue tags carry the client's trade only (the batch is the Document No.), to keep the formula within BC's 100 characters
             ...(fullLegs ? legs.flatMap((l) => revenue(legEcon(l), l.client_id ? { CUSTOMER: l.client_id } : {}, ` – ${l.trade_id || l.key}`)) : revenue({ principal, usdOwed, spread, variance, fee })),
+            ...(fullLegs ? legs.flatMap((l) => commission(legEcon(l), l.agent, l.client_id ? { CUSTOMER: l.client_id } : {}, ` – ${l.trade_id || l.key}`)) : []),
           ]
-        : [...clientFunds(principal + fee, ctx, {}, fillTag), ...revenue({ principal, usdOwed, spread, variance, fee }, {}, fillTag)];
+        : [...clientFunds(principal + fee, ctx, {}, fillTag), ...revenue({ principal, usdOwed, spread, variance, fee }, {}, fillTag), ...commission({ usdOwed, spread, fee, ngnPaid }, p.agent, {}, fillTag)];
+      const agentRows = legs
+        ? fullLegs
+          ? legs.filter((l) => l.agent).map((l) => [`Agent commission (50180): ${l.agent.agent_name || l.agent.agent_id} for ${l.trade_id || l.key}, ${l.agent.basis === "PER_USD" ? `NGN ${l.agent.rate} per USD` : `${l.agent.rate}% of spread + fee`}`, commissionOf(legEcon(l), l.agent), "NGN"])
+          : []
+        : p.agent
+          ? [[`Agent commission (50180): ${p.agent.agent_name || p.agent.agent_id}, ${p.agent.basis === "PER_USD" ? `NGN ${p.agent.rate} per USD` : `${p.agent.rate}% of spread + fee`}`, commissionOf({ usdOwed, spread, fee, ngnPaid }, p.agent), "NGN"]]
+          : [];
       // A lock settling later than T+2 is an FX forward (p.forward, set by the server): the market move
       // between the lock day's closing rate and today's comes out of the spread into 79050
       const forwards = (Array.isArray(p.forward) ? p.forward : []).filter((f) => Math.abs(r2(num(f.usd))) >= 0.005);
@@ -940,6 +964,7 @@ export const RULES = [
             ["Customer fee (40120)", fee, "NGN"],
             ["Execution variance (40190)", -variance, "NGN"],
             ["Margin before rail costs", margin, "NGN"],
+            ...agentRows,
             ...(ccy !== "USD" ? [[`${ccy} translated to USD at the day's rate: NGN per USD = ${ar} × ${fmtRate(ctx.rate(ccy) / ctx.rate("USD"))}`, r2(dealLcy), ""]] : []),
             ["Margin before rail costs (USD)", r2(r2(spread / dealLcy) + r2(fee / dealLcy) - r2(variance / dealLcy)), "USD"],
             ...forwards.flatMap((f) => [
@@ -996,6 +1021,47 @@ export const RULES = [
           },
         ],
         headline: { amount: amt, currency: "NGN", counterparty: "Settyl → Stabyl Payments" },
+      };
+    },
+  },
+  {
+    code: "otc.agent_commission_paid",
+    // Document No. stage: STB-<trade stamp>-1AC; a further payment on the trade (payment_seq, set by
+    // the server) is ACB, ACC…
+    tradeStep: (p) => `AC${seqLetter(p.payment_seq)}`,
+    step: "AC",
+    product: "OTC",
+    title: "Agent commission paid (net of WHT)",
+    description:
+      "Pays the agent a client was introduced by what the trade's conversions accrued for it. Each C3 for a client attached to an agent accrues the commission: Dr 50180 Agent Commission / Cr 20130 Agent Commissions Payable (AGENT = the agent), at the deal rate. The agent's terms decide it: PERCENT is that share of the C3's spread + fee (40110 + 40120; execution variance isn't commissionable), PER_USD is naira per USD of the payout (0.5 = 50 kobo per USD). The C3 saves the terms it used.\n\nAC pays it per trade: Dr 20130 the gross / Cr 10210 Operating Bank – NGN (HOLDER = OWN) the net / Cr 20140 Withholding Tax Payable the WHT (wht_pct, the console's agent WHT rate under OTC charges, 5% by default), for remittance to FIRS. 20130 is relieved at the rate it was accrued at, with the difference to 79010. amount_ngn defaults to what the trade owes the agent, and more is refused; less leaves the rest open for another AC (ACB). agent_id defaults to the trade's only agent.",
+    entities: ["STABYL-PAY"],
+    required: ["agent_id", "amount_ngn"],
+    sample: { trade_id: "", agent_id: "AG-001", amount_ngn: 25000, wht_pct: 5 },
+    build(p, ctx) {
+      const gross = r2(num(p.amount_ngn));
+      if (!(gross > 0)) throw new Error("amount_ngn must be more than 0");
+      if (!/^AG-\d{3,}$/.test(String(p.agent_id || ""))) throw new Error("agent_id must be an agent's ID (AG-nnn)");
+      const pct = num(p.wht_pct);
+      if (pct < 0 || pct > 100) throw new Error("wht_pct is a percentage from 0 to 100");
+      const wht = r2((gross * pct) / 100);
+      const net = r2(gross - wht);
+      const who = p.agent_name ? `${p.agent_id} ${p.agent_name}` : p.agent_id;
+      // 20130 at the rate the trade accrued it (accrual, set by the server), the payment at today's
+      const daily = ctx.rate("NGN") / ctx.rate("USD");
+      const acc = p.accrual && num(p.accrual.ngn) > 0 ? p.accrual : null;
+      const bookLcy = acc ? (gross >= num(acc.ngn) - 0.005 ? r2(num(acc.lcy)) : r2((gross * num(acc.lcy)) / num(acc.ngn))) : null;
+      const lines = [
+        L("20130", "D", "NGN", gross, { AGENT: p.agent_id }, `Agent commission paid – ${who}`, bookLcy != null ? { lcy: bookLcy, rate_source: "book rate" } : {}),
+        L("10210", "C", "NGN", net, { HOLDER: "OWN" }, `Agent commission to ${who} (net of WHT)`),
+        ...(wht > 0 ? [L("20140", "C", "NGN", wht, {}, `WHT ${fmtAmt(pct)}% on agent commission – ${p.agent_id}`)] : []),
+      ];
+      const diff = bookLcy != null ? r2(gross / daily - bookLcy) : 0;
+      if (diff) lines.push(L("79010", diff > 0 ? "D" : "C", "USD", Math.abs(diff), {}, `Realised FX on 20130: NGN ${fmtAmt(gross)} @ ${fmtRate(daily)} (daily) vs @ ${rateOf(gross, bookLcy)} (book)`));
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: gross, currency: "NGN", counterparty: p.agent_name || p.agent_id },
+        memo: { title: "Agent commission", rows: [["Gross commission (20130)", gross, "NGN"], [`WHT ${fmtAmt(pct)}% (20140)`, wht, "NGN"], ["Paid to the agent (10210)", net, "NGN"]] },
       };
     },
   },
@@ -3359,6 +3425,7 @@ const RULE_OPTIONS = {
   "otc.client_funds_swept": { corridor: FORWARD, from: RECEIVED_INTO.filter((k) => k !== "KONGAPAY") },
   "otc.conversion_executed": { corridor: FORWARD, route: ROUTES, variant: ROUTE_A_VARIANTS },
   "otc.margin_remitted": { corridor: FORWARD },
+  "otc.agent_commission_paid": { corridor: FORWARD, route: ROUTES },
   "otc.desk_funded": { corridor: FORWARD, route: ["A"] },
   "otc.desk_purchase": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
   "otc.desk_arbitrage_sale": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
