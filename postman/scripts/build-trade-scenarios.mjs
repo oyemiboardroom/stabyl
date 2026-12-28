@@ -392,7 +392,7 @@ pm.test("Gross P&L = fee − charges (no fill)", () => pm.expect(row.gross_pnl).
     steps: [
       step("C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d1}}" }, { save: { t15: "payload.trade_id" } }),
       step("P1 Facility drawdown for the trade", "otc.facility_drawdown", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, { checks: [["Dr 10131 (Settyl)", "dr('10131','SETTYL')", 9896549.25]] }),
-      step("P2 LP01 pre-funded from the facility", "otc.prefunded_funding", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01" }, { checks: [["interest enrolled (P6)", "!!r.interest_schedule && !(r.interest_schedule.problems || []).length", true]] }),
+      step("P2 LP01 pre-funded from the facility", "otc.prefunded_funding", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01" }, { checks: [["interest enrolled (P6)", "r.resent ? true : !!r.interest_schedule && !(r.interest_schedule.problems || []).length", true]] }), // a resent P2's journal has no schedule: the P6 requests below check the enrolment
       step("C3 Conversion, pre-funded (11010)", "otc.conversion_executed", "d0", { trade_id: "{{t15}}", ...TEN_M, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", prefunded: true }, { checks: [["Dr 11010 receivable", "dr('11010')", 10005000]] }),
       step("B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t15}}", usd_amount: USD_TEN_M, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT" }),
       step("P3 Client pays part 1", "otc.prefunded_client_paid", "d1", { trade_id: "{{t15}}", amount_ngn: 6000000, corridor: "NGN-USD" }),
@@ -898,8 +898,22 @@ function initRun(force) {
   pm.collectionVariables.set("period", day(3).slice(0, 7));
 }`;
 
-const SHARED_TEST = `// Shared checks for every event posted direct (POST /events)
-if (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath())) {
+const SHARED_TEST = `// A request that got no response (the connection dropped: ECONNRESET, a timeout) is sent once
+// more, if that is safe: a GET, or POST /events, whose external_id makes the server answer the
+// resend with 409 and the journal the first attempt staged; the step's checks then read that
+// journal. "retrying" names the request being resent; the next request's pre-request clears it.
+const noResponse = !pm.response || !pm.response.code;
+const resendable = pm.request.method === "GET" || (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath()));
+const resent = pm.collectionVariables.get("retrying") === pm.info.requestId;
+if (noResponse) {
+  if (resendable && !resent) {
+    console.log(pm.info.requestName + ": no response (the connection dropped); sending it once more");
+    pm.collectionVariables.set("retrying", pm.info.requestId);
+    pm.execution.setNextRequest(pm.info.requestId);
+  } else pm.test("a response came back", () => pm.expect.fail("no response from " + pm.request.method + " " + pm.request.url.getPath() + (resent ? ", sent twice" : "") + ": see the run's error for why"));
+}
+// Shared checks for every event posted direct (POST /events); a resend's 409 is checked by the step
+else if (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath()) && !(resent && pm.response.code === 409)) {
   let ev = {};
   try { ev = JSON.parse(pm.variables.replaceIn(pm.request.body.raw)); } catch (e) {}
   const r = pm.response.json();
@@ -916,8 +930,7 @@ if (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath()))
   if ((r.warnings || []).length) console.log(ev.external_id, "warnings:", JSON.stringify(r.warnings));
 }`;
 
-const HELPERS = `const r = pm.response.json();
-const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);
+const HELPERS_BODY = `const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);
 // A line's amount as the rule booked it: with the GST/HST or VAT its account's default tax code
 // carved out of it added back (tax_fcy, in the line's currency), so the checks hold whatever the
 // Tax page's default codes are. drNet / crNet: the amount left on the account after the carve-out.
@@ -930,6 +943,7 @@ const drNet = (no, co) => sumOf(lines(no, co).filter((l) => l.debit > 0), net);
 const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);
 const has = (no) => lines(no).length > 0;
 const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));`;
+const HELPERS = `const r = pm.response.json();\n${HELPERS_BODY}`;
 
 // W1: what a partner's 13012 (Due To – Stabyl Payments) says is open, posted and still to post
 const IC_DUE = `function icDue(partner) {
@@ -967,7 +981,23 @@ function eventItem(sc, s) {
   const n = (sc.counter[code] = (sc.counter[code] || 0) + 1);
   const ext = `PM-SC-${sc.id}-${code}${n > 1 ? `-${n}` : ""}-{{runTag}}`;
   const body = { direct: true, event_type: s.event_type, external_id: ext, value_date: `{{${s.date}}}`, payload: s.payload };
-  const tests = [HELPERS, savesCode(s.save), checksCode(s.checks)].filter(Boolean).join("\n");
+  const tests = `function stepChecks(r) {
+${[HELPERS_BODY, savesCode(s.save), checksCode(s.checks)].filter(Boolean).join("\n")}
+}
+if (!pm.response || !pm.response.code) {} // no response: the collection's test sends it once more
+else if (pm.collectionVariables.get("retrying") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {
+  // the first attempt reached the server and only its response was lost: check the journal it staged
+  const id = pm.response.json().error.journal_id;
+  const allowed = (pm.request.headers.get("X-Scenario-Expect") || ${JSON.stringify(s.event_type === "otc.rate_agreed" ? "recorded" : "posted")}).split(",");
+  console.log(pm.info.requestName + ": the lost attempt staged " + id + "; checking that journal");
+  pm.sendRequest({ url: pm.variables.get("baseUrl") + "/journals/" + id, method: "GET", header: { Authorization: "Bearer " + pm.variables.get("apiKey") } }, (err, res) => {
+    pm.test("journal " + id + " read back", () => { pm.expect(err).to.eql(null); pm.expect(res.code).to.eql(200); });
+    if (err || res.code !== 200) return;
+    const j = Object.assign(res.json(), { resent: true });
+    pm.test(${JSON.stringify(s.event_type)} + " " + allowed.join(" or ") + " (first attempt)", () => pm.expect(allowed).to.include(j.status));
+    stepChecks(j);
+  });
+} else stepChecks(pm.response.json());`;
   return {
     name: s.name,
     event: [{ listen: "test", script: { type: "text/javascript", exec: exec(tests) } }],
@@ -978,7 +1008,8 @@ function callItem(s) {
   const events = [];
   if (s.pre) events.push({ listen: "prerequest", script: { type: "text/javascript", exec: exec(s.pre) } });
   const test = [s.script.replace("{{IC_DUE}}", IC_DUE), s.save && Object.keys(s.save).length ? `const r = pm.response.json();\n${savesCode(s.save)}` : "", s.checks.length ? `${HELPERS}\n${checksCode(s.checks)}` : ""].filter(Boolean).join("\n");
-  events.push({ listen: "test", script: { type: "text/javascript", exec: exec(test) } });
+  // no response: the collection's test sends a GET once more, and fails anything else in one assertion
+  events.push({ listen: "test", script: { type: "text/javascript", exec: exec(`if (pm.response && pm.response.code) {\n${test}\n}`) } });
   return {
     name: s.name,
     event: events,
@@ -1048,7 +1079,7 @@ Folders 01–17 are OTC (NGN-USD unless named; the USD-NGN corridor is not inclu
   },
   auth: { type: "bearer", bearer: [{ key: "token", value: "{{apiKey}}", type: "string" }] },
   event: [
-    { listen: "prerequest", script: { type: "text/javascript", exec: exec(`${DATES}\ninitRun(false);`) } },
+    { listen: "prerequest", script: { type: "text/javascript", exec: exec(`${DATES}\ninitRun(false);\nif (pm.collectionVariables.get("retrying") && pm.collectionVariables.get("retrying") !== pm.info.requestId) pm.collectionVariables.unset("retrying");`) } },
     { listen: "test", script: { type: "text/javascript", exec: exec(SHARED_TEST) } },
   ],
   variable: [
