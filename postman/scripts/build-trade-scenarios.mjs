@@ -879,10 +879,14 @@ if (r.skipped) console.log("BC reconciliation skipped:", r.skipped);`,
 
 // ── Postman JSON ──────────────────────────────────────────────────────────────────────────────
 const DATES = `// Dates for the run: all in the past (BC and the daily rates have them) and inside BC's allowed
-// posting window. runDate (yyyy-mm-dd), if set, stands in for today.
+// posting window. runDate (yyyy-mm-dd), if set, stands in for today: an environment value
+// (--env-var runDate=2026-11-20) or the collection variable. pm.variables reads both; the
+// collection's own runDate alone would miss --env-var.
 function initRun(force) {
   if (!force && pm.collectionVariables.get("runTag")) return;
-  const base = pm.collectionVariables.get("runDate") || new Date().toISOString().slice(0, 10);
+  const base = pm.variables.get("runDate") || new Date().toISOString().slice(0, 10);
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(base)) throw new Error("runDate must be yyyy-mm-dd, not " + base);
+  console.log("run as of", base);
   const day = (n) => new Date(Date.parse(base + "T00:00:00Z") - n * 86400000).toISOString().slice(0, 10);
   pm.collectionVariables.set("runTag", String(Date.now()));
   // rt: the run tag's last 8 digits, for references that become BC Document Nos (20 characters at most)
@@ -1038,7 +1042,7 @@ const collection = {
 
 Set up: select an environment with \`baseUrl\` and \`apiKey\` (the technical user's key, type secret). Without one, \`baseUrl\` is production (stacc.loyacc.com).
 
-Run the whole collection in order (folder 00 starts a run: new external IDs, so it can be run again and again). Value dates are today − 10 (dLock), − 3 (d0), − 2 (d1) and − 1 (d2); set \`runDate\` to run as of another day. They must fall inside BC's allowed posting dates. Against a local server in simulated mode, set \`expectSimulated\` to true.
+Run the whole collection in order (folder 00 starts a run: new external IDs, so it can be run again and again). Value dates are today − 10 (dLock), − 3 (d0), − 2 (d1) and − 1 (d2); set \`runDate\` (yyyy-mm-dd, e.g. \`--env-var runDate=2026-11-20\`) to run as of another day, with that day's rates already in the rate history (refresh them from that month). They must fall inside BC's allowed posting dates. Against a local server in simulated mode, set \`expectSimulated\` to true.
 
 Folders 01–17 are OTC (NGN-USD unless named; the USD-NGN corridor is not included), P1–P7 Stabyl Pro, N1–N4 cNGN, W1 settles intercompany, W2 runs the month's Bridge invoice, W3 reads the controls.`,
   },

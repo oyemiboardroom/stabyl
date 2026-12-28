@@ -148,6 +148,21 @@ check("consolidation rates: average over the month's closed days, closing on its
   const open = consolidationRates(state, "2026-11");
   assert.equal(open.business_units.find((u) => u.code === "SETTYL").closing_rate, null);
   assert.deepEqual(open.missing_days, ["2026-11-30"]);
+  assert.equal(open.provisional, false);
+  // provisional (a trial before month-end): the last closed day's rate stands in, and says so
+  state.rateHistoryMeta["2026-11-29"] = { source: "latest" };
+  const trial = consolidationRates(state, "2026-11", { provisional: true });
+  const ts = trial.business_units.find((u) => u.code === "SETTYL");
+  assert.ok(trial.provisional && !trial.complete);
+  assert.equal(ts.closing_rate, 1427, "28 Nov's rate");
+  assert.equal(ts.closing_date, "2026-11-28");
+  assert.equal(ts.days_averaged, 28);
+  assert.equal(ts.average_rate, 1413.5);
+  // once the month's last day is closed, provisional changes nothing
+  state.rateHistoryMeta["2026-11-29"] = state.rateHistoryMeta["2026-11-30"] = { source: "historical" };
+  const done = consolidationRates(state, "2026-11", { provisional: true });
+  assert.equal(done.provisional, false);
+  assert.equal(done.business_units.find((u) => u.code === "SETTYL").closing_rate, 1429);
   assert.throws(() => consolidationRates(state, "2026-13"), /YYYY-MM/);
 });
 

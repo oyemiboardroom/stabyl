@@ -247,8 +247,8 @@ route("GET", "/api/v1/controls/bc-fx-reconciliation", ({ query }) => svc.bcFxRec
 // Statutory consolidation (BC consolidation company Stabyl Group): the business units' average and
 // closing rates for a month from the rate history, set on the business units in BC; and after the
 // Consolidate run, the intercompany elimination accounts 13091–13093 must net to zero
-route("GET", "/api/v1/consolidation/rates", ({ query }) => getConsolidationRates(store.get(), query.month));
-route("POST", "/api/v1/consolidation/rates", ({ body }) => setConsolidationRates(store.get(), body?.month, { force: body?.force === true }), { perm: "settings" });
+route("GET", "/api/v1/consolidation/rates", ({ query }) => getConsolidationRates(store.get(), query.month, { provisional: query.provisional === "true" }));
+route("POST", "/api/v1/consolidation/rates", ({ body }) => setConsolidationRates(store.get(), body?.month, { force: body?.force === true, provisional: body?.provisional === true }), { perm: "settings" });
 route("GET", "/api/v1/controls/consolidation-eliminations", ({ query }) => consolidationEliminations(query.as_of));
 // Tax: the engine's tax lines against BC's tax entries (GST/HST, VAT) and WHT balances, ?month=YYYY-MM
 route("GET", "/api/v1/controls/tax-reconciliation", ({ query }) => svc.taxReconciliation(query.month));

@@ -9,7 +9,7 @@
 //     balance left on one is an intercompany mismatch between that pair of companies.
 //
 // GET  /api/v1/consolidation/rates?month=YYYY-MM         the rates (and, live, what BC holds)
-// POST /api/v1/consolidation/rates { month, force }       set them on the business units in BC
+// POST /api/v1/consolidation/rates { month, force, provisional }   set them on the business units in BC
 // GET  /api/v1/controls/consolidation-eliminations?as_of=YYYY-MM-DD
 import { BUSINESS_UNITS, companyById, GROUP_COMPANY, IC_ELIMINATIONS, IC_RECHARGE_ELIMINATION, accountByNo } from "./domain.js";
 import { customApiPath, isLive } from "./bcConfig.js";
@@ -45,9 +45,11 @@ export function monthDays(month) {
  * A business unit's factor is units of its currency per 1 unit of the group's LCY, which is how
  * BC's Income / Balance Currency Factor read (amount in the group = amount ÷ factor).
  * Average: the mean over the month's closed days (calendar days: a weekend carries the last
- * business day's rate). Closing: the last day of the month. Pure.
+ * business day's rate). Closing: the last day of the month. provisional: while that day isn't
+ * closed, the last closed day's rate stands in (closing_date says which), for a trial consolidation
+ * before month-end; the month's rates are set again once it closes. Pure.
  */
-export function consolidationRates(state, month) {
+export function consolidationRates(state, month, { provisional = false } = {}) {
   if (!MONTH.test(month || "")) throw new ConsolidationError(400, "month is required (YYYY-MM)");
   const history = state.rateHistory || {};
   const meta = state.rateHistoryMeta || {};
@@ -55,6 +57,8 @@ export function consolidationRates(state, month) {
   const closed = days.filter((d) => history[d] && CLOSED.includes(meta[d]?.source));
   const missing = days.filter((d) => !closed.includes(d));
   const last = days.at(-1);
+  const lastClosed = closed.at(-1) || null;
+  const closingDay = closed.includes(last) ? last : provisional ? lastClosed : null;
   const perGroup = (day, ccy) => {
     const r = history[day] || {};
     const unit = (c) => (c === "USD" ? 1 : Number(r[c]));
@@ -69,8 +73,8 @@ export function consolidationRates(state, month) {
     return {
       ...row,
       average_rate: vals.length ? r6(vals.reduce((s, v) => s + v, 0) / vals.length) : null,
-      closing_rate: closed.includes(last) ? perGroup(last, bu.currency) : null,
-      closing_date: last,
+      closing_rate: closingDay ? perGroup(closingDay, bu.currency) : null,
+      closing_date: closingDay || last,
       days_averaged: vals.length,
     };
   });
@@ -81,6 +85,7 @@ export function consolidationRates(state, month) {
     group: { name: GROUP_COMPANY.name, lcy: GROUP_COMPANY.lcy },
     complete: !missing.length,
     missing_days: missing,
+    provisional: !!closingDay && closingDay !== last,
     business_units: units,
   };
 }
@@ -140,8 +145,8 @@ async function businessUnits(base) {
 const bcView = (bu) => (bu ? { income_currency_factor: bu.incomeCurrencyFactor, balance_currency_factor: bu.balanceCurrencyFactor, last_balance_currency_factor: bu.lastBalanceCurrencyFactor, last_run: bu.lastRun === "0001-01-01" ? null : bu.lastRun } : null);
 
 /** GET /api/v1/consolidation/rates: the month's rates, and in live mode what BC's business units hold. */
-export async function getConsolidationRates(state, month) {
-  const out = consolidationRates(state, month);
+export async function getConsolidationRates(state, month, { provisional = false } = {}) {
+  const out = consolidationRates(state, month, { provisional });
   if (!isLive()) return { ...out, bc: { skipped: "simulated" } };
   const units = new Map((await businessUnits(await groupBase())).map((b) => [b.code, b]));
   for (const u of out.business_units) u.bc = bcView(units.get(u.code));
@@ -151,13 +156,16 @@ export async function getConsolidationRates(state, month) {
 /**
  * POST /api/v1/consolidation/rates: set each foreign-currency business unit's Income and Balance
  * Currency Factor in BC to the month's average and closing rate. Refused while a day of the month
- * isn't closed in the rate history, unless force (the rates would change once it closes).
+ * isn't closed in the rate history, unless force (the rates would change once it closes). The
+ * month's last day must be closed for the closing rate, unless provisional (a trial consolidation:
+ * the last closed day's rate stands in, and the days there are are averaged).
  */
-export async function setConsolidationRates(state, month, { force = false } = {}) {
-  const out = consolidationRates(state, month);
+export async function setConsolidationRates(state, month, { force = false, provisional = false } = {}) {
+  const out = consolidationRates(state, month, { provisional });
+  if (provisional) force = true;
   const todo = out.business_units.filter((u) => u.translated);
   const unusable = todo.filter((u) => u.average_rate == null || u.closing_rate == null);
-  if (unusable.length) throw new ConsolidationError(409, `No closing rate for ${month} (${unusable.map((u) => u.currency).join(", ")}): the month's last day isn't closed in the rate history yet`, { missing_days: out.missing_days });
+  if (unusable.length) throw new ConsolidationError(409, `No closing rate for ${month} (${unusable.map((u) => u.currency).join(", ")}): the month's last day isn't closed in the rate history yet. Send provisional: true for a trial consolidation at the last closed day's rate`, { missing_days: out.missing_days });
   if (!out.complete && !force) throw new ConsolidationError(409, `${out.missing_days.length} day(s) of ${month} aren't closed in the rate history (${out.missing_days.slice(0, 5).join(", ")}${out.missing_days.length > 5 ? "…" : ""}). Refresh the rates, or send force: true to average the days there are.`, { missing_days: out.missing_days });
   if (!isLive()) return { ...out, applied: false, bc: { skipped: "simulated" }, message: "Set BC_MODE=live to set the rates on the business units in Business Central" };
   const base = await groupBase();
@@ -174,7 +182,10 @@ export async function setConsolidationRates(state, month, { force = false } = {}
     }
   }
   for (const u of out.business_units) u.bc = bcView(units.get(u.code));
-  return { ...out, applied: true, next: `Run consolidation in ${GROUP_COMPANY.name} for ${out.from}..${out.to} (docs/BC-SETUP.md step 2c), then GET /api/v1/controls/consolidation-eliminations?as_of=${out.to}` };
+  const trial = out.provisional
+    ? ` This is a TRIAL: the closing rate is ${out.business_units.find((u) => u.translated)?.closing_date}'s and the average covers ${out.business_units.find((u) => u.translated)?.days_averaged} day(s). Once ${out.to} closes, set the rates again without provisional, run consolidation again for the same period, and check that the trial's entries in ${GROUP_COMPANY.name} were replaced, not added to.`
+    : "";
+  return { ...out, applied: true, next: `Run consolidation in ${GROUP_COMPANY.name} for ${out.from}..${out.to} (docs/BC-SETUP.md step 2c), then GET /api/v1/controls/consolidation-eliminations?as_of=${out.to}.${trial}` };
 }
 
 /**
