@@ -237,6 +237,9 @@ route("GET", "/api/v1/management-accounts", ({ query }) => svc.managementAccount
 route("GET", "/api/v1/client-profitability", ({ query }) => svc.clientProfitability(query));
 // Tax report: ?company=STABYL-PAY|SETTYL|STABYL-INC&from=YYYY-MM-DD&to=YYYY-MM-DD (default year to date)
 route("GET", "/api/v1/tax/report", ({ query }) => svc.taxReport(query));
+// Default tax code per account (the Tax page): read for anyone, changed with the settings permission
+route("GET", "/api/v1/tax/defaults", ({ query }) => svc.taxDefaults(query));
+route("PUT", "/api/v1/tax/defaults", ({ body, actor }) => svc.taxDefaultsPut(body, actor), { perm: "settings" });
 route("GET", "/api/v1/controls/client-funds", () => svc.clientFunds());
 route("GET", "/api/v1/controls/intercompany", () => svc.intercompany());
 route("GET", "/api/v1/controls/fx-residuals", () => svc.fxResiduals());

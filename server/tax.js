@@ -4,12 +4,95 @@
 // the source for the returns BC doesn't produce (Nigeria; the UK later; Canada if not from BC's
 // GST/HST report). Stabyl Payments' figures also come in CAD, at each line's posting-date rate from
 // the rate history, because the GST/HST return is filed in CAD while its LCY is USD.
-import { companyById, taxCodeOf } from "./domain.js";
+import { ACCOUNTS, COMPANIES, companyById, TAX_CODES, TAX_DEFAULTS, taxCodeOf, taxCodesFor } from "./domain.js";
 import { ratesOn } from "./rateHistory.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const fail = (status, message) => Object.assign(new Error(message), { status });
+
+// ── Default tax codes (Tax page → Default tax codes) ──
+// The code a line on an account carries when its rule line doesn't set one. Built in: domain.js
+// TAX_DEFAULTS (every revenue account on its company's exempt or non-taxable code). A setting in
+// state.settings.taxDefaults[company][account] overrides it: a code, or null for no default. Only
+// revenue accounts (output tax) and expense accounts (input tax) take one; WHT codes never, since a
+// rule posts WHT itself. A change applies to journals built after it, not to ones already staged.
+export const TAX_DEFAULT_CATEGORIES = ["revenue", "expense"];
+const defaultCodesFor = (company) => taxCodesFor(company).filter((t) => t.kind !== "wht");
+const taxCompany = (company) => {
+  if (!TAX_CODES[company]) throw fail(400, `company must be one of ${Object.keys(TAX_CODES).join(", ")}`);
+  return companyById(company);
+};
+export function taxDefaultsOf(state) {
+  const set = state?.settings?.taxDefaults || {};
+  return Object.fromEntries(
+    COMPANIES.map((c) => {
+      const out = { ...(TAX_DEFAULTS[c.id] || {}) };
+      for (const [acct, code] of Object.entries(set[c.id] || {})) {
+        if (code) out[acct] = code;
+        else delete out[acct];
+      }
+      return [c.id, out];
+    }),
+  );
+}
+export function taxDefaultsView(state, company = "STABYL-PAY") {
+  const c = taxCompany(company);
+  const set = state?.settings?.taxDefaults?.[company] || {};
+  const effective = taxDefaultsOf(state)[company] || {};
+  const accounts = taxAccountsFor(company).map((a) => ({
+      account_no: a.no,
+      name: a.name,
+      category: a.category,
+      built_in: TAX_DEFAULTS[company]?.[a.no] || null,
+      tax_code: effective[a.no] || null,
+      source: Object.prototype.hasOwnProperty.call(set, a.no) ? "setting" : "built-in",
+    }));
+  const history = (state?.settings?.taxDefaultsHistory || []).filter((h) => h.company === company).slice().reverse();
+  return { company, company_name: c.name, codes: defaultCodesFor(company).map(({ code, name, rate, exempt }) => ({ code, name, rate, exempt })), accounts, history };
+}
+const taxAccountsFor = (company) => ACCOUNTS.filter((a) => a.type === "Posting" && TAX_DEFAULT_CATEGORIES.includes(a.category) && a.companies.includes(company));
+// changes: [{ account_no, tax_code }] with tax_code a code, or null for no default; or
+// { account_no, reset: true } to go back to the built-in default. Returns the new view.
+export function setTaxDefaults(state, { company, changes, note } = {}, actor = null) {
+  taxCompany(company);
+  if (!Array.isArray(changes) || !changes.length) throw fail(400, "changes must be a list of { account_no, tax_code } (tax_code null for no default, or reset: true for the built-in default)");
+  const codes = defaultCodesFor(company);
+  const allowed = new Set(taxAccountsFor(company).map((a) => a.no));
+  state.settings ||= {};
+  const all = (state.settings.taxDefaults ||= {});
+  const set = { ...(all[company] || {}) };
+  const before = taxDefaultsOf(state)[company] || {};
+  const seen = new Set();
+  for (const ch of changes) {
+    const no = String(ch?.account_no || "").trim();
+    if (!allowed.has(no)) throw fail(400, `${no || "account_no"} isn't a revenue or expense posting account of ${companyById(company).name}`);
+    if (seen.has(no)) throw fail(400, `${no} is in changes twice`);
+    seen.add(no);
+    if (ch.reset === true) {
+      delete set[no];
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(ch, "tax_code")) throw fail(400, `${no}: send tax_code (a code, or null for no default) or reset: true`);
+    const code = ch.tax_code === null || ch.tax_code === "" ? null : String(ch.tax_code).trim();
+    if (code && !codes.some((t) => t.code === code)) {
+      const wht = taxCodeOf(company, code)?.kind === "wht";
+      throw fail(400, wht ? `${code} is a WHT code: a rule posts WHT itself, so it can't be a default` : `${no}: tax code ${code} is not one of ${companyById(company).name}'s (${codes.map((t) => t.code).join(", ")})`);
+    }
+    if (code === (TAX_DEFAULTS[company]?.[no] || null)) delete set[no]; // same as built in: no setting needed
+    else set[no] = code;
+  }
+  all[company] = set;
+  if (!Object.keys(set).length) delete all[company];
+  const after = taxDefaultsOf(state)[company] || {};
+  const moved = [...seen].filter((no) => (before[no] || null) !== (after[no] || null));
+  if (moved.length) {
+    const hist = (state.settings.taxDefaultsHistory ||= []);
+    const at = new Date().toISOString();
+    for (const no of moved) hist.push({ at, by: actor, company, account_no: no, from: before[no] || null, to: after[no] || null, ...(note ? { note: String(note).slice(0, 500) } : {}) });
+  }
+  return { ...taxDefaultsView(state, company), changed: moved };
+}
 
 // The currency a company's return is filed in, where it isn't the LCY
 export const RETURN_CURRENCY = { "STABYL-PAY": "CAD" };

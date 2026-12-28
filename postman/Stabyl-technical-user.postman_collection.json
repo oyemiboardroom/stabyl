@@ -75,6 +75,10 @@
       "value": ""
     },
     {
+      "key": "revalJournalId",
+      "value": ""
+    },
+    {
       "key": "taxMonth",
       "value": ""
     },
@@ -85,6 +89,10 @@
     {
       "key": "taxTo",
       "value": ""
+    },
+    {
+      "key": "taxDefault40120",
+      "value": "null"
     }
   ],
   "item": [
@@ -1515,7 +1523,7 @@
     },
     {
       "name": "9 Consolidation (month-end, Stabyl Group)",
-      "description": "Statutory consolidation in the BC consolidation company Stabyl Group (docs/BC-SETUP.md step 2c), for the month just closed. Run it after that month's revaluation is posted (and its reversal staged).\n\n1. Read the month's translation rates from the console's rate history: each business unit's average rate (Income Currency Factor) and closing rate (Balance Currency Factor), in units of its currency per USD. USD business units aren't translated.\n2. Set them on the business units in BC (live mode; simulated returns applied: false). Refused with 409 while a day of the month isn't closed in the rate history; send force: true to average the days there are.\n3. Run consolidation in BC (a person, in Stabyl Group), then check the eliminations: 13091–13093 must net to zero. A balance is an intercompany mismatch between that pair; reconcile it with the Intercompany control.",
+      "description": "Statutory consolidation in the BC consolidation company Stabyl Group (docs/BC-SETUP.md step 2c), for the month just closed. Run it after that month's revaluation is posted (and its reversal staged).\n\n0. Revalue the month end: read the lines, then stage the revaluation and its reversal (maker-checker: approve and post as in folder 5).\n1. Read the month's translation rates from the console's rate history: each business unit's average rate (Income Currency Factor) and closing rate (Balance Currency Factor), in units of its currency per USD. USD business units aren't translated.\n2. Set them on the business units in BC (live mode; simulated returns applied: false). Refused with 409 while a day of the month isn't closed in the rate history; send force: true to average the days there are.\n3. Run consolidation in BC (a person, in Stabyl Group), then check the eliminations: 13091–13093 must net to zero. A balance is an intercompany mismatch between that pair; reconcile it with the Intercompany control.",
       "event": [
         {
           "listen": "prerequest",
@@ -1533,6 +1541,98 @@
         }
       ],
       "item": [
+        {
+          "name": "Revaluation lines at the month end",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"for the month end\", () => pm.expect(r.as_of).to.eql(pm.collectionVariables.get(\"consolMonthEnd\")));",
+                  "pm.test(\"closing rates of that day (exact)\", () => pm.expect(r.exact).to.eql(true));",
+                  "pm.test(\"each line names its company, account, currency and LCY amount\", () => r.lines.forEach((l) => { pm.expect(l.company).to.be.oneOf([\"STABYL-PAY\", \"SETTYL\", \"STABYL-INC\"]); pm.expect(l.account_no).to.match(/^\\d{5}$/); pm.expect(l.currency).to.be.a(\"string\"); pm.expect(l.amount_lcy).to.be.a(\"number\"); }));",
+                  "pm.test(\"FX forwards revalue on 11910\", () => r.lines.filter((l) => l.kind === \"forward\").forEach((l) => pm.expect(l.account_no).to.eql(\"11910\")));",
+                  "console.log(\"revaluation lines\", r.lines.length, \"rates of\", r.rate_date);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Read only. The open foreign-currency balances that differ from the month end's closing rate, per company and account (unrealised, 79020), plus open rate locks settling after T+2 (FX forwards, 11910 / 79050). exact: false means that day's rates aren't loaded yet.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/fx/revaluation?as_of={{consolMonthEnd}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "fx",
+                "revaluation"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{consolMonthEnd}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Stage the revaluation and its reversal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"staged, or refused (409): nothing to revalue, no rates for the day, or already staged\", () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+                  "const r = pm.response.json();",
+                  "if (pm.response.code === 201) {",
+                  "  const end = pm.collectionVariables.get(\"consolMonthEnd\");",
+                  "  const next = new Date(Date.parse(end + \"T00:00:00Z\") + 86400000).toISOString().slice(0, 10);",
+                  "  pm.test(\"revaluation dated the month end\", () => pm.expect([r.revaluation.event_type, r.revaluation.value_date]).to.eql([\"fx.revaluation\", end]));",
+                  "  pm.test(\"reversal dated the 1st, pointing at the revaluation\", () => { pm.expect(r.reversal.value_date).to.eql(next); pm.expect(r.reversal.payload.reversal_of).to.eql(r.revaluation.id); });",
+                  "  pm.test(\"reversal lines negate the revaluation\", () => pm.expect(r.reversal.payload.lines.map((l) => l.amount_lcy)).to.eql(r.revaluation.payload.lines.map((l) => -l.amount_lcy)));",
+                  "  pm.test(\"both wait for approval (maker-checker)\", () => pm.expect([r.revaluation.status, r.reversal.status]).to.eql([\"draft\", \"draft\"]));",
+                  "  pm.collectionVariables.set(\"revalJournalId\", r.revaluation.id);",
+                  "} else {",
+                  "  pm.test(\"says why\", () => pm.expect(r.error.message).to.match(/Nothing to revalue|No daily rates|already received/));",
+                  "  if (r.error.journal_id) pm.collectionVariables.set(\"revalJournalId\", r.error.journal_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Stages the month end's revaluation (dated the month end) and its reversal (dated the 1st) as fx.revaluation journals, external IDs FXREVAL-<date> and FXREVAL-<date>-REV. Both go through maker-checker: approve and post them as in folder 5 (the revaluation's journal ID is saved as revalJournalId), then check GET /controls/bc-fx-reconciliation before running consolidation. Sending it again for the same day is refused (409, with the journal_id already staged).",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"as_of\": \"{{consolMonthEnd}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/fx/revaluation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "fx",
+                "revaluation"
+              ]
+            }
+          }
+        },
         {
           "name": "Translation rates for the month",
           "event": [
@@ -1663,7 +1763,7 @@
     },
     {
       "name": "10 Tax (month-end)",
-      "description": "The tax framework (README, Tax): every revenue line carries its company's tax code, a GST/HST or VAT code carves the tax out onto the tax account, and Settyl deducts WHT from the agent commission it pays (20170). For the month just closed:\n\n1. The tax report per company: supplies, output and input tax and WHT by tax code, in LCY, and in CAD for Stabyl Payments (its GST/HST return is filed in CAD).\n2. The tax.lines control: the console's tax lines still match their rates, and nothing posts to a tax account without a tax code.\n3. Reconcile with BC (live): GST/HST and VAT against BC's tax entries, WHT against BC's WHT accounts. Needs extension 1.0.0.15, bc:setup's tax objects and BC_SEND_TAX=true for the tax entries.",
+      "description": "The tax framework (README, Tax): every revenue line carries its company's tax code, a GST/HST or VAT code carves the tax out onto the tax account, and Settyl deducts WHT from the agent commission it pays (20170). For the month just closed:\n\n1. The tax report per company: supplies, output and input tax and WHT by tax code, in LCY, and in CAD for Stabyl Payments (its GST/HST return is filed in CAD).\n2. The tax.lines control: the console's tax lines still match their rates, and nothing posts to a tax account without a tax code.\n3. Reconcile with BC (live): GST/HST and VAT against BC's tax entries, WHT against BC's WHT accounts. Needs extension 1.0.0.15, bc:setup's tax objects and BC_SEND_TAX=true for the tax entries.\n\nDefault tax codes: the code each revenue and expense account carries unless its rule sets one. The requests here read them and check the API without changing anything; change them on the Tax page (settings permission).",
       "event": [
         {
           "listen": "prerequest",
@@ -1682,6 +1782,138 @@
         }
       ],
       "item": [
+        {
+          "name": "Default tax codes: Stabyl Payments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test(\"Stabyl Payments\", () => pm.expect(t.company).to.eql(\"STABYL-PAY\"));",
+                  "pm.test(\"only its own non-WHT codes\", () => (t.codes || []).forEach((c) => pm.expect(c.code).to.match(/^CA-/)));",
+                  "pm.test(\"revenue and expense accounts\", () => pm.expect([...new Set(t.accounts.map((a) => a.category))].sort()).to.eql([\"expense\", \"revenue\"]));",
+                  "pm.test(\"every code in force is one of its codes\", () => t.accounts.filter((a) => a.tax_code).forEach((a) => pm.expect(t.codes.map((c) => c.code), a.account_no).to.include(a.tax_code)));",
+                  "const fee = t.accounts.find((a) => a.account_no === \"40120\");",
+                  "pm.test(\"40120 is listed\", () => pm.expect(fee).to.be.an(\"object\"));",
+                  "pm.collectionVariables.set(\"taxDefault40120\", fee ? (fee.tax_code === null ? \"null\" : JSON.stringify(fee.tax_code)) : \"null\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "The default tax code of each revenue and expense account (the code a line carries when its rule doesn't set one): built_in, tax_code in force, and source (built-in, or setting when changed on the Tax page), with the company's codes and the history of changes.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tax/defaults?company=STABYL-PAY",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tax",
+                "defaults"
+              ],
+              "query": [
+                {
+                  "key": "company",
+                  "value": "STABYL-PAY"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Default tax codes: a WHT code is refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"says why\", () => pm.expect(pm.response.json().error.message).to.match(/WHT code/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "description": "A WHT code can't be a default (a rule posts WHT itself): 400, nothing changes.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company\": \"SETTYL\",\n  \"changes\": [\n    {\n      \"account_no\": \"40510\",\n      \"tax_code\": \"NG-WHT5\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/tax/defaults",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tax",
+                "defaults"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Default tax codes: unchanged code is a no-op",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test(\"nothing changed\", () => pm.expect(t.changed).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "description": "Sends 40120's code as it is now (read by the GET above), so it changes nothing: changed is empty and no history is added. Change a default for real on the Tax page, or with a different tax_code and a note.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/tax/defaults",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tax",
+                "defaults"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company\": \"STABYL-PAY\",\n  \"changes\": [{ \"account_no\": \"40120\", \"tax_code\": {{taxDefault40120}} }]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
         {
           "name": "Tax report: Stabyl Payments (USD and CAD)",
           "event": [

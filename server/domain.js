@@ -351,9 +351,10 @@ export const whtCodeFor = (companyId, pct) => taxCodesFor(companyId).find((t) =>
 
 // Default tax code per company and account: the code a line on that account carries unless the
 // rule line sets tax_code (null switches the default off). Every revenue account starts on its
-// company's exempt or non-taxable code until the advisors' tax matrix is signed off; swapping one
-// for a taxable code is a one-line change here. Expense accounts get none: input tax applies only
-// where the matrix sets a purchase code.
+// company's exempt or non-taxable code until the advisors' tax matrix is signed off. Expense accounts
+// get none: input tax applies only where the matrix sets a code. These are the built-in defaults: the
+// Tax page (PUT /api/v1/tax/defaults) overrides them per account, stored in the console's settings
+// (tax.js taxDefaultsOf), so the matrix needs no code change.
 const EXEMPT_DEFAULT = { "STABYL-PAY": "CA-EXEMPT", SETTYL: "NG-EXEMPT", "STABYL-INC": "US-NONTAX" };
 export const TAX_DEFAULTS = Object.fromEntries(
   COMPANIES.map((c) => [c.id, Object.fromEntries(ACCOUNTS.filter((a) => a.type === "Posting" && a.category === "revenue" && a.companies.includes(c.id)).map((a) => [a.no, EXEMPT_DEFAULT[c.id]]))]),

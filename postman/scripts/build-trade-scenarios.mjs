@@ -78,7 +78,7 @@ pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row
   {
     id: "03b",
     name: "03b OTC agent commission",
-    description: "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade: Settyl pays the agent from 10131 less 5% WHT (20170, tax code NG-WHT5) and Stabyl Payments owes Settyl the gross (Dr 20130 / Cr 13014; Settyl Dr 13011). A part payment leaves the rest for ACB, and paying again with nothing open is refused.",
+    description: "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade: Settyl pays the agent from 10131 less 5% WHT (20170, tax code NG-WHT5) and Stabyl Payments owes Settyl the gross (Dr 20130 / Cr 13014; Settyl Dr 13011). A part payment leaves the rest for ACB, and paying again with nothing open is refused. The agent list shows each agent's clients; a PERCENT rate over 100 is refused; once the 10% agent is made inactive, its client's next C3 accrues nothing.",
     steps: [
       call("Agents: 10% of spread + fee", "POST", "/agents", { body: { name: "PM agent pct {{runTag}}", basis: "PERCENT", rate: 10 }, save: { pmAgentPct: "id" }, script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));\npm.test("AG- ID", () => pm.expect(pm.response.json().id).to.match(/^AG-\\d{3,}$/));` }),
       call("Agents: NGN 0.50 per USD", "POST", "/agents", { body: { name: "PM agent per USD {{runTag}}", basis: "PER_USD", rate: 0.5 }, save: { pmAgentUsd: "id" }, script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));` }),
@@ -92,6 +92,21 @@ pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row
       step("C3 Conversion: NGN 0.50 × USD 6,896.55 accrued", "otc.conversion_executed", "d0", { trade_id: "{{t03c}}", ...TEN_M, ...OTC, route: "B-DIRECT", rail: "LP01" }, { checks: [["Cr 20130 NGN 3,448.28", "cr('20130')", 3448.28]] }),
       step("AC Part payment (NGN 1,000)", "otc.agent_commission_paid", "d0", { trade_id: "{{t03c}}", amount_ngn: 1000, wht_pct: 5 }, { checks: [["Settyl Cr 20170 WHT 50", "cr('20170','SETTYL')", 50], ["warned: rest stays open", "(r.warnings || []).some((w) => /stays open on 20130/.test(w))", true]] }),
       step("ACB The rest", "otc.agent_commission_paid", "d0", { trade_id: "{{t03c}}", wht_pct: 5 }, { checks: [["document ACB", "/-1ACB$/.test(r.document_no)", true], ["Dr 20130 the rest, 2,448.28", "dr('20130')", 2448.28]] }),
+      call("Agents: list shows each agent's clients", "GET", "/agents", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const a = pm.response.json().find((x) => x.id === pm.collectionVariables.get("pmAgentPct"));
+pm.test("the 10% agent is listed", () => pm.expect(a).to.be.an("object"));
+pm.test("with the client it introduced", () => pm.expect(a.clients.map((c) => c.id)).to.include(pm.collectionVariables.get("pmAgentClientPct")));` }),
+      call("Agents: get one", "GET", "/agents/{{pmAgentPct}}", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const a = pm.response.json();
+pm.test("PERCENT 10, active", () => pm.expect([a.basis, a.rate, a.status]).to.eql(["PERCENT", 10, "active"]));` }),
+      call("Agents: a PERCENT rate over 100 refused", "PATCH", "/agents/{{pmAgentPct}}", { body: { rate: 150 }, script: `pm.test("HTTP 400", () => pm.response.to.have.status(400));
+pm.test("says why", () => pm.expect(pm.response.json().error.message).to.match(/percentage from 0 to 100/));` }),
+      call("Agents: deactivated", "PATCH", "/agents/{{pmAgentPct}}", { body: { status: "inactive" }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const a = pm.response.json();
+pm.test("inactive", () => pm.expect(a.status).to.eql("inactive"));
+pm.test("the change is in its history", () => pm.expect(a.history[a.history.length - 1].note).to.match(/status: active → inactive/));` }),
+      step("C2 Deposit (inactive agent's client)", "otc.client_deposit", "d0", { client_id: "{{pmAgentClientPct}}", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t03d: "payload.trade_id" } }),
+      step("C3 Conversion: inactive agent, nothing accrued", "otc.conversion_executed", "d0", { trade_id: "{{t03d}}", ...TEN_M, ...OTC, route: "B-DIRECT", rail: "LP01" }, { checks: [["no 50180", "has('50180')", false], ["no 20130", "has('20130')", false]] }),
     ],
   },
   {
@@ -370,7 +385,7 @@ pm.test("Gross P&L = fee − charges (no fill)", () => pm.expect(row.gross_pnl).
   {
     id: "15",
     name: "15 Pre-funded",
-    description: "Settyl draws on the KongaPay facility (P1) and pays LP01 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the facility repaid with the interest posted (P5) and that interest recharged to Stabyl Payments with the 5% markup (P7). The daily P6 job accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
+    description: "Settyl draws on the KongaPay facility (P1) and pays LP01 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the facility repaid with the interest posted (P5) and that interest recharged to Stabyl Payments with the 5% markup (P7). The P6 job (POST /jobs/facility-interest, run here for the trade; the server also runs it daily) accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
     steps: [
       step("C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d1}}" }, { save: { t15: "payload.trade_id" } }),
       step("P1 Facility drawdown for the trade", "otc.facility_drawdown", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, { checks: [["Dr 10131 (Settyl)", "dr('10131','SETTYL')", 9896549.25]] }),
@@ -381,6 +396,11 @@ pm.test("Gross P&L = fee − charges (no fill)", () => pm.expect(row.gross_pnl).
       step("P3B Client pays the rest", "otc.prefunded_client_paid", "d1", { trade_id: "{{t15}}", amount_ngn: 4005000, corridor: "NGN-USD" }),
       step("P4 Released to own funds", "otc.prefunded_released", "d1", { trade_id: "{{t15}}", amount_ngn: 10005000 }),
       step("C4 Margin remitted (from own funds)", "otc.margin_remitted", "d1", { trade_id: "{{t15}}", prefunded: true }, { checks: [["Cr 10131 own funds (Settyl)", "cr('10131','SETTYL')", 108450.75]] }),
+      call("P6 Interest job: accrue the trade to today", "POST", "/jobs/facility-interest", { body: { trade_id: "{{t15}}" }, script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+pm.test("no problems", () => pm.expect(r.problems).to.eql([]));
+pm.test("only this trade accrued", () => (r.posted || []).forEach((x) => pm.expect(x.trade_id).to.eql(pm.collectionVariables.get("t15"))));
+console.log("P6 job posted", (r.posted || []).length, "day(s)");` }),
       call("P6 Interest accrued on the trade", "GET", "/journals?q={{t15}}&limit=100&view=summary", {
         script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
 const p6 = (pm.response.json().data || []).filter((j) => j.event_type === "otc.facility_interest" && j.status === "posted");
@@ -734,9 +754,10 @@ const wrapup = [
   {
     id: "TX",
     name: "TX Tax lines and the tax report",
-    description: "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments is tagged CA-EXEMPT with no tax line; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows both by code.",
+    description: "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments is tagged CA-EXEMPT with no tax line; another keyed at CA-HST13 posts USD 100 to 40120 and USD 13 to 20150 Sales Tax Payable out of the 113 received; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows them by code, Stabyl Payments' also in CAD.",
     steps: [
       step("MJ Stabyl Payments fee, exempt by default", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: exempt fee", lines: [{ account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 50, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" } }] }, { checks: [["40120 tagged CA-EXEMPT", "lines('40120')[0].tax_code", "CA-EXEMPT"], ["Cr 40120 the whole fee", "cr('40120')", 50], ["no tax line", "has('20150')", false]] }),
+      step("MJ Stabyl Payments fee at CA-HST13 (HST carved out)", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: HST-able fee", lines: [{ account_no: "10220", debit: 113, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 113, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" }, tax_code: "CA-HST13" }] }, { checks: [["Cr 40120 the base 100", "cr('40120')", 100], ["Cr 20150 HST 13", "cr('20150')", 13], ["Dr 10220 unchanged 113", "dr('10220')", 113], ["base tagged CA-HST13", "lines('40120')[0].tax_code", "CA-HST13"], ["tax line tagged", "lines('20150')[0].tax_code", "CA-HST13"]] }),
       step("MJ Settyl fee at NG-VAT7.5 (VAT carved out)", "manual.journal", "d0", { company: "SETTYL", product: "OTC", narration: "PM tax: VAT-able fee", lines: [{ account_no: "10131", debit: 107500, currency: "NGN", dims: { HOLDER: "OWN" } }, { account_no: "40510", credit: 107500, currency: "NGN", dims: { CORRIDOR: "NGN-USD" }, tax_code: "NG-VAT7.5" }] }, { checks: [["Cr 40510 the base 100,000", "cr('40510')", 100000], ["Cr 20160 VAT 7,500", "cr('20160')", 7500], ["Dr 10131 unchanged 107,500", "dr('10131')", 107500], ["tax line tagged", "lines('20160')[0].tax_code", "NG-VAT7.5"]] }),
       call("Tax report: Settyl", "GET", "/tax/report?company=SETTYL&from={{d0}}&to={{d0}}", {
         script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
@@ -751,6 +772,11 @@ pm.test("output tax is 7.5% of supplies", () => pm.expect(Math.abs(v.lcy.output_
 const t = pm.response.json();
 pm.test("return currency CAD", () => pm.expect(t.return_currency).to.eql("CAD"));
 pm.test("exempt supplies include the 50 just posted", () => pm.expect(t.totals.lcy.exempt_supplies).to.be.at.least(50));
+const h = (t.codes || []).find((c) => c.code === "CA-HST13");
+pm.test("CA-HST13 on the report", () => pm.expect(h, JSON.stringify(t.codes)).to.be.an("object"));
+pm.test("HST at least the 13 just posted", () => pm.expect(h.lcy.output_tax).to.be.at.least(13));
+pm.test("HST is 13% of taxable supplies", () => pm.expect(Math.abs(h.lcy.output_tax - h.lcy.supplies * 0.13)).to.be.below(0.01 * (t.lines || []).length + 0.01));
+pm.test("HST has a CAD amount", () => pm.expect(h.cad && h.cad.output_tax).to.be.a("number"));
 pm.test("every line has a CAD amount", () => (t.lines || []).forEach((l) => pm.expect(l.return_amount, l.document_no).to.be.a("number")));`,
       }),
     ],

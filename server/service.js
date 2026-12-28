@@ -11,7 +11,7 @@ import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
 import { managementAccounts as buildManagementAccounts } from "./managementAccounts.js";
-import { taxReport as buildTaxReport } from "./tax.js";
+import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport as buildTaxReport } from "./tax.js";
 import { taxReconciliation as buildTaxReconciliation } from "./controls/tax.js";
 import { clientProfitability as buildClientProfitability } from "./clientProfitability.js";
 
@@ -2903,7 +2903,7 @@ function toUsd(amount, currency, date) {
 // Build at the rates of the event's value date (rate history), and say so on the lines that use them.
 function build(event, state, opts) {
   const on = ratesOn(state, event.value_date);
-  const built = buildJournal(event, { ...opts, rates: on.rates, charges: otcCharges(state) });
+  const built = buildJournal(event, { ...opts, rates: on.rates, charges: otcCharges(state), taxDefaults: taxDefaultsOf(state) });
   const daily = built.documents.flatMap((d) => d.lines.filter((l) => l.rate_source === "BC daily rate" && l.currency !== d.lcy));
   for (const l of daily) l.rate_date = on.rate_date;
   if (daily.length && !on.exact && event.value_date)
@@ -3398,6 +3398,26 @@ export function taxReport({ company, from, to } = {}) {
   } catch (e) {
     throw e.status ? new ApiError(e.status, e.message) : e;
   }
+}
+
+// Default tax codes per company and account (tax.js; the Tax page): the built-in ones with the
+// console's settings over them, and the history of changes
+export function taxDefaults({ company } = {}) {
+  try {
+    return taxDefaultsView(S(), company || "STABYL-PAY");
+  } catch (e) {
+    throw e.status ? new ApiError(e.status, e.message) : e;
+  }
+}
+export function taxDefaultsPut(body, actor) {
+  let out;
+  try {
+    out = setTaxDefaults(S(), body || {}, actor);
+  } catch (e) {
+    throw e.status ? new ApiError(e.status, e.message) : e;
+  }
+  if (out.changed.length) store.save();
+  return out;
 }
 
 // The engine's tax lines against BC's tax entries and WHT balances for a month (controls/tax.js)

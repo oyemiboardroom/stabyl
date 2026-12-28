@@ -75,13 +75,14 @@ export function lotFrom(journals, sources) {
 
 /**
  * The tax code a rule line carries: its own tax_code (null switches the account's default off),
- * else the company's default for the account (domain.js TAX_DEFAULTS). An LCY-only adjustment
- * (revaluation) carries none.
+ * else the company's default for the account: defaults, the console's (tax.js taxDefaultsOf: the
+ * Tax page's settings over domain.js TAX_DEFAULTS), or the built-in ones when none are passed. An
+ * LCY-only adjustment (revaluation) carries none.
  */
-export function taxCodeFor(raw, companyId, accountNo) {
+export function taxCodeFor(raw, companyId, accountNo, defaults = TAX_DEFAULTS) {
   if (raw.lcy_adjustment) return null;
   if (Object.prototype.hasOwnProperty.call(raw, "tax_code")) return raw.tax_code || null;
-  return TAX_DEFAULTS[companyId]?.[accountNo] || null;
+  return defaults?.[companyId]?.[accountNo] || null;
 }
 
 // Tax carved out of a tax-inclusive amount: amount × rate / (1 + rate), to the cent
@@ -97,7 +98,7 @@ function cleanDims(dims) {
  * Build and validate the journal for an event. Pure: does not touch state.
  * @returns {{ rule, product, documents, errors, warnings, memo, headline, route, corridor, documentNo }}
  */
-export function buildJournal(event, { rates, docNoFactory, book = () => null, lotBooks = {}, charges = null }) {
+export function buildJournal(event, { rates, docNoFactory, book = () => null, lotBooks = {}, charges = null, taxDefaults = TAX_DEFAULTS }) {
   const errors = [];
   const warnings = [];
   const rule = ruleByCode(event.event_type);
@@ -237,7 +238,7 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
       // tax-inclusive amount: the line keeps the base and a tax line follows on the same side, so
       // the document's totals don't change. A zero rate (exempt, non-taxable) only tags the line.
       // A WHT line is posted by the rule itself; the engine checks it against the gross it names.
-      const code = taxCodeFor(raw, company.id, acct.no);
+      const code = taxCodeFor(raw, company.id, acct.no, taxDefaults);
       let taxLine = null;
       if (code) {
         const tc = taxCodeOf(company.id, code);

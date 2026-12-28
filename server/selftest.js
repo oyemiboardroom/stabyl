@@ -7,7 +7,7 @@ import { buildJournal, ledgerFrom, lotFrom, stageCode, stbDocumentNo } from "./e
 import { makeDocNoFactory, nextStamp } from "./docno.js";
 import { buildBcRequest, sameDocument, simulatePost } from "./bc.js";
 import { bcConfig } from "./bcConfig.js";
-import { taxReport } from "./tax.js";
+import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport } from "./tax.js";
 import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
@@ -2550,6 +2550,43 @@ check("tax codes on lines: the exempt default only tags, null switches it off, a
   assert.deepEqual(wht("20170", 500).errors, []);
   assert.ok(wht("20170", 600).errors.some((e) => /NG-WHT5 on 10000 is 500, not 600/.test(e)));
   assert.ok(wht("20110", 500).errors.some((e) => /NG-WHT5 lines post to 20170 or 11970/.test(e)));
+});
+
+check("default tax codes (Tax page): a setting overrides the built-in default for the journals built after it, null leaves an account untaxed, reset goes back", () => {
+  const st = { settings: {} };
+  const fee = (taxDefaults) => buildJournal({ event_type: "manual.journal", external_id: "T", value_date: "2026-12-09", payload: { company: "STABYL-PAY", product: "OTC", narration: "tax test", lines: [{ account_no: "10220", debit: 113, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 113, currency: "USD", dims: OTC_DIMS }] } }, { ...ctx, taxDefaults }).documents[0];
+  assert.equal(line(fee(taxDefaultsOf(st)), "40120").tax_code, "CA-EXEMPT", "no setting: the built-in default");
+  const out = setTaxDefaults(st, { company: "STABYL-PAY", changes: [{ account_no: "40120", tax_code: "CA-HST13" }, { account_no: "50150", tax_code: "CA-GST5" }], note: "matrix v1" }, "tester");
+  assert.deepEqual(out.changed.sort(), ["40120", "50150"]);
+  assert.equal(out.accounts.find((a) => a.account_no === "40120").source, "setting");
+  assert.equal(out.accounts.find((a) => a.account_no === "40120").built_in, "CA-EXEMPT");
+  const d = fee(taxDefaultsOf(st));
+  assert.equal(line(d, "40120").amount_fcy, 100);
+  assert.equal(line(d, "20150").amount_fcy, 13);
+  assert.equal(st.settings.taxDefaultsHistory.length, 2);
+  assert.deepEqual([st.settings.taxDefaultsHistory[0].from, st.settings.taxDefaultsHistory[0].to, st.settings.taxDefaultsHistory[0].by, st.settings.taxDefaultsHistory[0].note], ["CA-EXEMPT", "CA-HST13", "tester", "matrix v1"]);
+  assert.equal(TAX_DEFAULTS["STABYL-PAY"]["40120"], "CA-EXEMPT", "the built-in table is not changed");
+  // A rule line's own tax_code still wins over the setting
+  assert.ok(!line(mj("STABYL-PAY", [{ account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 50, currency: "USD", dims: OTC_DIMS, tax_code: null }]).documents[0], "20150"));
+  // null: no default at all
+  setTaxDefaults(st, { company: "STABYL-PAY", changes: [{ account_no: "40120", tax_code: null }] }, "tester");
+  assert.equal(line(fee(taxDefaultsOf(st)), "40120").tax_code, undefined);
+  assert.equal(taxDefaultsView(st, "STABYL-PAY").accounts.find((a) => a.account_no === "40120").tax_code, null);
+  // reset, and a change back to the built-in code, leave no setting
+  setTaxDefaults(st, { company: "STABYL-PAY", changes: [{ account_no: "40120", reset: true }, { account_no: "50150", tax_code: null }] }, "tester");
+  assert.ok(!st.settings.taxDefaults?.["STABYL-PAY"], "nothing left to store");
+  assert.equal(line(fee(taxDefaultsOf(st)), "40120").tax_code, "CA-EXEMPT");
+  // A change that changes nothing isn't in the history
+  const n = st.settings.taxDefaultsHistory.length;
+  assert.deepEqual(setTaxDefaults(st, { company: "STABYL-PAY", changes: [{ account_no: "40120", tax_code: "CA-EXEMPT" }] }, "tester").changed, []);
+  assert.equal(st.settings.taxDefaultsHistory.length, n);
+  // Refused: another company's code, a WHT code, a balance sheet account, an unknown company
+  const refused = (body, re) => assert.throws(() => setTaxDefaults(st, body, "tester"), (e) => e.status === 400 && re.test(e.message));
+  refused({ company: "STABYL-PAY", changes: [{ account_no: "40120", tax_code: "NG-VAT7.5" }] }, /not one of Stabyl Payments/);
+  refused({ company: "SETTYL", changes: [{ account_no: "40510", tax_code: "NG-WHT5" }] }, /WHT code/);
+  refused({ company: "STABYL-PAY", changes: [{ account_no: "10220", tax_code: "CA-HST13" }] }, /revenue or expense posting account/);
+  refused({ company: "GROUP", changes: [{ account_no: "40120", tax_code: "CA-HST13" }] }, /company must be one of/);
+  refused({ company: "STABYL-PAY", changes: [] }, /changes must be a list/);
 });
 
 check("BC request: with BC_SEND_TAX the tax line folds into its base line (gross or net) with tax area, group and Sale; off, it goes as a plain line", () => {

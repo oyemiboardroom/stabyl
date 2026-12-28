@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Download } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
 import { useApi } from "@/lib/useApi";
 import { api } from "@/lib/api";
 import { notify } from "@/lib/toast";
@@ -127,6 +128,7 @@ export default function Tax() {
               {data.note && <p className="border-t border-border px-5 py-2.5 text-[11px] text-muted-foreground">{data.note}</p>}
             </Panel>
             <Reconcile company={company} />
+            <Defaults company={company} />
           </div>
           <Summary data={data} field={field} ccy={shown} />
         </div>
@@ -228,6 +230,128 @@ function Reconcile({ company }) {
           </div>
         )}
       </div>
+    </Panel>
+  );
+}
+
+// Default tax code per account: the code a line carries when its rule line doesn't set one. Revenue
+// accounts start on the company's exempt code; the advisors' matrix switches them to taxable ones.
+function Defaults({ company }) {
+  const { can } = useAuth();
+  const editable = can("settings");
+  const { data, error, reload } = useApi(`/tax/defaults?company=${company}`);
+  const [draft, setDraft] = useState({});
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => {
+    setDraft({});
+    setNote("");
+  }, [company]);
+  if (error) return <ErrorNote error={error} />;
+  if (!data) return null;
+  const pending = Object.entries(draft).filter(([no, code]) => (data.accounts.find((a) => a.account_no === no)?.tax_code || "") !== code);
+  const rateOf = (code) => data.codes.find((c) => c.code === code);
+  const label = (code) => (code ? `${code}${rateOf(code) ? ` · ${pct(rateOf(code).rate)}` : ""}` : "No default");
+  async function save() {
+    setBusy(true);
+    try {
+      const r = await api("/tax/defaults", { method: "PUT", body: { company, note: note.trim() || undefined, changes: pending.map(([account_no, code]) => ({ account_no, tax_code: code || null })) } });
+      notify(r.changed.length ? `Saved ${r.changed.length} default${r.changed.length === 1 ? "" : "s"}: journals built from now on use them` : "Nothing changed");
+      setDraft({});
+      setNote("");
+      reload();
+    } catch (e) {
+      notify(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const history = showAll ? data.history : data.history.slice(0, 8);
+  return (
+    <Panel eyebrow={`${data.company_name} · settings`} title="Default tax codes">
+      <p className="border-b border-border px-5 py-2.5 text-[11px] text-muted-foreground">
+        The code a line on each account carries when its rule doesn't set one. A GST/HST or VAT code carves the tax out of the line's tax-inclusive amount; an exempt code only tags it; no default leaves it untaxed. Revenue accounts give output tax, expense accounts input tax. A change applies to journals built after it, not to ones already staged.
+        {!editable && " Changing them needs the settings permission (an admin)."}
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
+          <thead>
+            <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              <th className="px-5 py-2.5 text-left font-normal">Account</th>
+              <th className="px-3 py-2.5 text-left font-normal">Built in</th>
+              <th className="px-3 py-2.5 text-left font-normal">Default</th>
+            </tr>
+          </thead>
+          <tbody>
+            {["revenue", "expense"].map((cat) => [
+              <tr key={cat} className="border-b border-border/60 bg-secondary/20">
+                <td colSpan={3} className="px-5 py-1.5 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{cat === "revenue" ? "Revenue · output tax" : "Expense · input tax"}</td>
+              </tr>,
+              ...data.accounts
+                .filter((a) => a.category === cat)
+                .map((a) => {
+                  const value = draft[a.account_no] ?? (a.tax_code || "");
+                  const changed = value !== (a.tax_code || "");
+                  return (
+                    <tr key={a.account_no} className={cn("border-b border-border/60", changed && "bg-primary/5")}>
+                      <td className="px-5 py-2">
+                        <span className="font-mono">{a.account_no}</span> <span className="text-muted-foreground">{a.name}</span>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11.5px] text-muted-foreground">{label(a.built_in)}</td>
+                      <td className="px-3 py-2">
+                        {editable ? (
+                          <select value={value} onChange={(e) => setDraft((d) => ({ ...d, [a.account_no]: e.target.value }))} className="field py-1 font-mono text-[11.5px]" aria-label={`Default tax code for ${a.account_no}`}>
+                            <option value="">No default</option>
+                            {data.codes.map((c) => (
+                              <option key={c.code} value={c.code}>{label(c.code)}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="font-mono text-[11.5px]">{label(a.tax_code)}</span>
+                        )}
+                        {a.source === "setting" && !changed && <span className="ml-1.5 border px-1 py-[1px] font-mono text-[9px] uppercase tracking-[0.12em] text-muted-foreground">set here</span>}
+                      </td>
+                    </tr>
+                  );
+                }),
+            ])}
+          </tbody>
+        </table>
+      </div>
+      {editable && (
+        <div className="flex flex-wrap items-end gap-2 border-t border-border px-5 py-3">
+          <label className="block min-w-[240px] flex-1">
+            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Note (why, e.g. the matrix version)</span>
+            <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} className="field w-full" />
+          </label>
+          <button type="button" className="btn btn-ghost" disabled={!pending.length || busy} onClick={() => setDraft({})}>
+            Discard
+          </button>
+          <button type="button" className="btn btn-primary" disabled={!pending.length || busy} onClick={save}>
+            Save {pending.length || ""} change{pending.length === 1 ? "" : "s"}
+          </button>
+        </div>
+      )}
+      {data.history.length > 0 && (
+        <div className="border-t border-border px-5 py-3 text-[11px]">
+          <p className="mb-1.5 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Changes</p>
+          <ul className="space-y-1">
+            {history.map((h, i) => (
+              <li key={`${h.at}-${h.account_no}-${i}`} className="text-muted-foreground">
+                {formatDate(h.at)} · <span className="font-mono text-foreground">{h.account_no}</span> {label(h.from)} → <span className="font-mono text-foreground">{label(h.to)}</span>
+                {h.by ? ` · ${h.by}` : ""}
+                {h.note ? ` · “${h.note}”` : ""}
+              </li>
+            ))}
+          </ul>
+          {data.history.length > 8 && (
+            <button type="button" className="mt-1.5 text-[11px] underline underline-offset-2" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "Show fewer" : `Show all ${data.history.length}`}
+            </button>
+          )}
+        </div>
+      )}
     </Panel>
   );
 }

@@ -1241,7 +1241,7 @@
     },
     {
       "name": "03b OTC agent commission",
-      "description": "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade: Settyl pays the agent from 10131 less 5% WHT (20170, tax code NG-WHT5) and Stabyl Payments owes Settyl the gross (Dr 20130 / Cr 13014; Settyl Dr 13011). A part payment leaves the rest for ACB, and paying again with nothing open is refused.",
+      "description": "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade: Settyl pays the agent from 10131 less 5% WHT (20170, tax code NG-WHT5) and Stabyl Payments owes Settyl the gross (Dr 20130 / Cr 13014; Settyl Dr 13011). A part payment leaves the rest for ACB, and paying again with nothing open is refused. The agent list shows each agent's clients; a PERCENT rate over 100 is refused; once the 10% agent is made inactive, its client's next C3 accrues nothing.",
       "item": [
         {
           "name": "Agents: 10% of spread + fee",
@@ -1812,6 +1812,251 @@
               ]
             },
             "description": "otc.agent_commission_paid — posts to Business Central."
+          }
+        },
+        {
+          "name": "Agents: list shows each agent's clients",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json().find((x) => x.id === pm.collectionVariables.get(\"pmAgentPct\"));",
+                  "pm.test(\"the 10% agent is listed\", () => pm.expect(a).to.be.an(\"object\"));",
+                  "pm.test(\"with the client it introduced\", () => pm.expect(a.clients.map((c) => c.id)).to.include(pm.collectionVariables.get(\"pmAgentClientPct\")));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/agents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "agents"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Agents: get one",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "pm.test(\"PERCENT 10, active\", () => pm.expect([a.basis, a.rate, a.status]).to.eql([\"PERCENT\", 10, \"active\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/agents/{{pmAgentPct}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "agents",
+                "{{pmAgentPct}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Agents: a PERCENT rate over 100 refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"says why\", () => pm.expect(pm.response.json().error.message).to.match(/percentage from 0 to 100/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rate\": 150\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agents/{{pmAgentPct}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "agents",
+                "{{pmAgentPct}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Agents: deactivated",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "pm.test(\"inactive\", () => pm.expect(a.status).to.eql(\"inactive\"));",
+                  "pm.test(\"the change is in its history\", () => pm.expect(a.history[a.history.length - 1].note).to.match(/status: active → inactive/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"inactive\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agents/{{pmAgentPct}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "agents",
+                "{{pmAgentPct}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "C2 Deposit (inactive agent's client)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t03d\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-03b-C2-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"{{pmAgentClientPct}}\",\n    \"corridor\": \"NGN-USD\",\n    \"amount_ngn\": 10005000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.client_deposit — posts to Business Central."
+          }
+        },
+        {
+          "name": "C3 Conversion: inactive agent, nothing accrued",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"no 50180\", () => pm.expect(has('50180')).to.eql(false));",
+                  "pm.test(\"no 20130\", () => pm.expect(has('20130')).to.eql(false));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.conversion_executed\",\n  \"external_id\": \"PM-SC-03b-C3-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t03d}}\",\n    \"principal_ngn\": 10000000,\n    \"fee_ngn\": 5000,\n    \"client_sell_rate\": 1450,\n    \"quoted_buy_rate\": 1430,\n    \"actual_buy_rate\": 1435,\n    \"route\": \"B-DIRECT\",\n    \"rail\": \"LP01\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.conversion_executed — posts to Business Central."
           }
         }
       ]
@@ -7952,7 +8197,7 @@
     },
     {
       "name": "15 Pre-funded",
-      "description": "Settyl draws on the KongaPay facility (P1) and pays LP01 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the facility repaid with the interest posted (P5) and that interest recharged to Stabyl Payments with the 5% markup (P7). The daily P6 job accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
+      "description": "Settyl draws on the KongaPay facility (P1) and pays LP01 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the facility repaid with the interest posted (P5) and that interest recharged to Stabyl Payments with the 5% markup (P7). The P6 job (POST /jobs/facility-interest, run here for the trade; the server also runs it daily) accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
       "item": [
         {
           "name": "C1 Rate locked",
@@ -8380,6 +8625,52 @@
               ]
             },
             "description": "otc.margin_remitted — posts to Business Central."
+          }
+        },
+        {
+          "name": "P6 Interest job: accrue the trade to today",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"no problems\", () => pm.expect(r.problems).to.eql([]));",
+                  "pm.test(\"only this trade accrued\", () => (r.posted || []).forEach((x) => pm.expect(x.trade_id).to.eql(pm.collectionVariables.get(\"t15\"))));",
+                  "console.log(\"P6 job posted\", (r.posted || []).length, \"day(s)\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"trade_id\": \"{{t15}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/jobs/facility-interest",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "jobs",
+                "facility-interest"
+              ]
+            }
           }
         },
         {
@@ -13433,7 +13724,7 @@
     },
     {
       "name": "TX Tax lines and the tax report",
-      "description": "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments is tagged CA-EXEMPT with no tax line; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows both by code.",
+      "description": "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments is tagged CA-EXEMPT with no tax line; another keyed at CA-HST13 posts USD 100 to 40120 and USD 13 to 20150 Sales Tax Payable out of the 113 received; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows them by code, Stabyl Payments' also in CAD.",
       "item": [
         {
           "name": "MJ Stabyl Payments fee, exempt by default",
@@ -13486,6 +13777,58 @@
           }
         },
         {
+          "name": "MJ Stabyl Payments fee at CA-HST13 (HST carved out)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Cr 40120 the base 100\", () => pm.expect(cr('40120')).to.eql(100));",
+                  "pm.test(\"Cr 20150 HST 13\", () => pm.expect(cr('20150')).to.eql(13));",
+                  "pm.test(\"Dr 10220 unchanged 113\", () => pm.expect(dr('10220')).to.eql(113));",
+                  "pm.test(\"base tagged CA-HST13\", () => pm.expect(lines('40120')[0].tax_code).to.eql(\"CA-HST13\"));",
+                  "pm.test(\"tax line tagged\", () => pm.expect(lines('20150')[0].tax_code).to.eql(\"CA-HST13\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"manual.journal\",\n  \"external_id\": \"PM-SC-TX-MJ-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"company\": \"STABYL-PAY\",\n    \"product\": \"OTC\",\n    \"narration\": \"PM tax: HST-able fee\",\n    \"lines\": [\n      {\n        \"account_no\": \"10220\",\n        \"debit\": 113,\n        \"currency\": \"USD\",\n        \"dims\": {\n          \"HOLDER\": \"OWN\"\n        }\n      },\n      {\n        \"account_no\": \"40120\",\n        \"credit\": 113,\n        \"currency\": \"USD\",\n        \"dims\": {\n          \"CORRIDOR\": \"NGN-USD\",\n          \"ROUTE\": \"A\"\n        },\n        \"tax_code\": \"CA-HST13\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "manual.journal — posts to Business Central."
+          }
+        },
+        {
           "name": "MJ Settyl fee at NG-VAT7.5 (VAT carved out)",
           "event": [
             {
@@ -13517,7 +13860,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"manual.journal\",\n  \"external_id\": \"PM-SC-TX-MJ-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"company\": \"SETTYL\",\n    \"product\": \"OTC\",\n    \"narration\": \"PM tax: VAT-able fee\",\n    \"lines\": [\n      {\n        \"account_no\": \"10131\",\n        \"debit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"HOLDER\": \"OWN\"\n        }\n      },\n      {\n        \"account_no\": \"40510\",\n        \"credit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"CORRIDOR\": \"NGN-USD\"\n        },\n        \"tax_code\": \"NG-VAT7.5\"\n      }\n    ]\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"manual.journal\",\n  \"external_id\": \"PM-SC-TX-MJ-3-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"company\": \"SETTYL\",\n    \"product\": \"OTC\",\n    \"narration\": \"PM tax: VAT-able fee\",\n    \"lines\": [\n      {\n        \"account_no\": \"10131\",\n        \"debit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"HOLDER\": \"OWN\"\n        }\n      },\n      {\n        \"account_no\": \"40510\",\n        \"credit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"CORRIDOR\": \"NGN-USD\"\n        },\n        \"tax_code\": \"NG-VAT7.5\"\n      }\n    ]\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -13595,6 +13938,11 @@
                   "const t = pm.response.json();",
                   "pm.test(\"return currency CAD\", () => pm.expect(t.return_currency).to.eql(\"CAD\"));",
                   "pm.test(\"exempt supplies include the 50 just posted\", () => pm.expect(t.totals.lcy.exempt_supplies).to.be.at.least(50));",
+                  "const h = (t.codes || []).find((c) => c.code === \"CA-HST13\");",
+                  "pm.test(\"CA-HST13 on the report\", () => pm.expect(h, JSON.stringify(t.codes)).to.be.an(\"object\"));",
+                  "pm.test(\"HST at least the 13 just posted\", () => pm.expect(h.lcy.output_tax).to.be.at.least(13));",
+                  "pm.test(\"HST is 13% of taxable supplies\", () => pm.expect(Math.abs(h.lcy.output_tax - h.lcy.supplies * 0.13)).to.be.below(0.01 * (t.lines || []).length + 0.01));",
+                  "pm.test(\"HST has a CAD amount\", () => pm.expect(h.cad && h.cad.output_tax).to.be.a(\"number\"));",
                   "pm.test(\"every line has a CAD amount\", () => (t.lines || []).forEach((l) => pm.expect(l.return_amount, l.document_no).to.be.a(\"number\")));"
                 ]
               }

@@ -130,7 +130,7 @@ All three companies are in one environment, so they share its localization. Crea
 | Settyl Limited | NG-VAT7.5, NG-EXEMPT, NG-WHT5, NG-WHT10 | 20160 VAT Output, 11960 VAT Input, 20170 WHT Payable, 11970 WHT Receivable |
 | Stabyl, Inc. | US-NONTAX | 20150, 11950 |
 
-The engine works out the tax. A GST/HST or VAT code treats a line's amount as tax-inclusive: the line keeps the base and a tax line goes to the payable account (revenue) or the receivable account (anything else). Every revenue account carries its company's exempt or non-taxable code by default (`TAX_DEFAULTS`) until the advisors' tax matrix makes it taxable. WHT is an explicit deduction line that a rule posts (AC: Settyl's 20170). BC has no WHT, so nothing about it goes to BC.
+The engine works out the tax. A GST/HST or VAT code treats a line's amount as tax-inclusive: the line keeps the base and a tax line goes to the payable account (revenue) or the receivable account (anything else). Every revenue account carries its company's exempt or non-taxable code by default (`TAX_DEFAULTS`) until the advisors' tax matrix makes it taxable, which is done on the console's Tax page (Default tax codes), not in BC. A taxable default only needs the code's tax objects here, which `bc:setup` already creates. WHT is an explicit deduction line that a rule posts (AC: Settyl's 20170). BC has no WHT, so nothing about it goes to BC.
 
 ### Set-up (once)
 
