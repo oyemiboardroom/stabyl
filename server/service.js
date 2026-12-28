@@ -11,6 +11,8 @@ import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
 import { managementAccounts as buildManagementAccounts } from "./managementAccounts.js";
+import { taxReport as buildTaxReport } from "./tax.js";
+import { taxReconciliation as buildTaxReconciliation } from "./controls/tax.js";
 import { clientProfitability as buildClientProfitability } from "./clientProfitability.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -309,7 +311,7 @@ export function updateClient(id, body, actor) {
 // OTC introducers. A client attached to an agent (client.agent_id) earns it commission on each
 // conversion (C3): PERCENT of the C3's spread + fee (40110 + 40120), or PER_USD, NGN per USD of the
 // payout (e.g. 0.5 = 50 kobo). Accrued Dr 50180 / Cr 20130 (AGENT) at the C3, paid per trade (AC)
-// net of withholding tax (20140).
+// by Settyl net of withholding tax (20170), recharged to Stabyl Payments through 13011 / 13014.
 export const AGENT_BASES = ["PERCENT", "PER_USD"];
 const AGENT_ID = /^AG-(\d+)$/;
 const ensureAgents = () => (Array.isArray(S().agents) ? S().agents : (S().agents = []));
@@ -631,7 +633,8 @@ function resolvePayout(event, excludeId) {
   delete p.payout_split; // built here, never taken from the payload
   const live = liveJournals(excludeId);
   const c3 = p.trade_id && live.find((j) => isFillAnchor(j) && j.payload?.trade_id === p.trade_id && fillOf(j) === (Number(p.fill_seq) || 1));
-  const usd = ngn(p.usd_amount);
+  // A route A GBP payout clears 21023 by its GBP (gbp_amount); usd_amount is the USD Bridge spent
+  const usd = ngn(p.gbp_amount !== undefined && p.gbp_amount !== null && p.gbp_amount !== "" ? p.gbp_amount : p.usd_amount);
   if (c3 && RETURNS.has(event.event_type)) {
     const cp = fillPayload(c3, live); // a re-routed fill returns to, and pays from, its Route B leg
     for (const k of ["route", "variant", "corridor", "client_id", "client_name"]) if ((p[k] === undefined || p[k] === null || p[k] === "") && cp[k]) p[k] = cp[k];
@@ -3382,6 +3385,25 @@ export function trialBalance(company = "STABYL-PAY", asOf) {
 export function managementAccounts({ company, from, to } = {}) {
   try {
     return buildManagementAccounts(S(), { company: company || "STABYL-PAY", from, to, inLedger: inThisLedger });
+  } catch (e) {
+    throw e.status ? new ApiError(e.status, e.message) : e;
+  }
+}
+
+// Tax report per company and period (tax.js): taxable and exempt supplies, output and input tax and
+// WHT by tax code, in LCY (and CAD for Stabyl Payments)
+export function taxReport({ company, from, to } = {}) {
+  try {
+    return buildTaxReport(S(), { company: company || "STABYL-PAY", from, to, inLedger: inThisLedger });
+  } catch (e) {
+    throw e.status ? new ApiError(e.status, e.message) : e;
+  }
+}
+
+// The engine's tax lines against BC's tax entries and WHT balances for a month (controls/tax.js)
+export async function taxReconciliation(month) {
+  try {
+    return await buildTaxReconciliation(S(), month, { inLedger: inThisLedger });
   } catch (e) {
     throw e.status ? new ApiError(e.status, e.message) : e;
   }

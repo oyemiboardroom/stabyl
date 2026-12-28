@@ -551,6 +551,9 @@ function NewEntryForm({ search }) {
         passOn("amount_sent", "amount_received");
       }
       if (code === "otc.bridge_offramp") passOn("ousd_sent", "usd_received");
+      // A GBP fill paid by Bridge: the GBP owed clears 21023 (gbp_amount); usd_amount is the USD
+      // Bridge spends on it (its exchange charge is the gap), by Faster Payments unless changed
+      if (code === "otc.bridge_payout" && t.corridor === "NGN-GBP") Object.assign(patch, { gbp_amount: t.usd_owed, usd_amount: t.holding?.amount ?? "", payment_rail: "FPS" });
       if (code === "otc.bank_offramp") passOn("usdc_sent", "usd_received");
       if (code === "otc.lp_stablecoin_sent") passOn("usdt_sent", "usd_credited");
     }

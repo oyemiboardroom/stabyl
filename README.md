@@ -102,12 +102,13 @@ A C1 can carry `quoted_buy_rate`, the desk / LP quote the lock was priced agains
 
 ### NGN-EUR and NGN-GBP
 
-These corridors pay the beneficiary in euros or pounds, through an LP: **route B-direct only**. A C3, B1 or payout on route A, B-via or B-Inc is refused, because those routes hold and pay USD.
+These corridors pay the beneficiary in euros or pounds. **NGN-EUR runs on route B-direct only. NGN-GBP runs on route B-direct or route A with the Bridge variant**: under the order form amendment of 20 Oct 2026, Bridge pays GBP by Faster Payments out of OUSD. A C3, B1 or payout on any other route or variant (B-via, B-Inc, route A through Augustus or an LP) is refused, because those routes hold and pay USD.
 
 - **Accounts in the payout currency.** The C3 credits 21022 Beneficiary Payout Payable – EUR (21023 for GBP) and B1 debits 11511 LP Receivable – EUR (11512 for GBP), in that currency. B2-direct, R1 and R2 clear them. 21020 and 11510 stay USD only.
-- **Naira translated through the day's rate.** The deal rates (`client_sell_rate`, `quoted_buy_rate`, `actual_buy_rate`) are naira per euro or pound. Stabyl Payments' LCY is USD, so a naira line is translated at NGN per USD = deal rate × the day's EUR (or GBP) per USD, and the EUR / GBP line at the day's rate. The C3 memo shows the rate used. Narrations quote the corridor's currency: "Expected spread: NGN 8,500,000 − EUR 5,000 × 1680 @ 1685".
-- **Book-rate relief.** B2-direct clears 21022 / 11511 at the rates they were booked at (C3, B1). The difference from the day's rate goes to 79010, as with naira. An open balance at month end is revalued like any foreign-currency account.
-- **Controls.** Payout liability and payout ageing check 21022 / 21023 as blocks of their own, in their currency. The LP control shows a row per LP and currency ("LP01 (EUR)"). Key in an LP's EUR pending-payout list or statement under source `LP01:EUR` (`LP01:GBP` for pounds). Execution variance and route margin count the volume at its USD value.
+- **Naira converted through the day's rate.** The deal rates (`client_sell_rate`, `quoted_buy_rate`, `actual_buy_rate`) are quoted in naira per euro or pound. Because Stabyl Payments keeps its books in USD, a naira line is converted at the deal rate × that day's EUR (or GBP) per USD rate, and the EUR / GBP line at the day's rate. The C3 memo shows the rate used. Narrations quote the corridor's currency: "Expected spread: NGN 8,500,000 − EUR 5,000 × 1680 @ 1685".
+- **GBP through Bridge (route A).** A1 to A3c run as on a USD trade, sized at the GBP owed's USD value. A4–A5 then takes `gbp_amount`, the GBP delivered, and `usd_amount`, the USD Bridge spent. It posts Dr 21023 GBP / Cr 10330 USD. The gap between that USD and the GBP at the day's mid rate is Bridge's exchange charge (25 bps over mid in the rate from 20 Oct 2026), posted Dr 50135 (RAIL = BRIDGE). The memo shows it in bps next to the order form's 25. `payment_rail` defaults to FPS ($0.50, accrued to 20120); SWIFT is the only other rail allowed. R1 and R2 take the same two amounts: 21023 opens or clears in GBP, 10330 moves by the USD, and any gap goes to 50135.
+- **Book-rate relief.** B2-direct and A4–A5 clear 21022 / 21023 / 11511 / 11512 at the rates they were booked at (C3, B1). The difference from the day's rate goes to 79010, as with naira. An open balance at month end is revalued like any foreign-currency account.
+- **Controls.** Payout liability and payout ageing check 21022 / 21023 as blocks of their own, in their currency. The LP control shows a row per LP and currency ("LP01 (EUR)"). Key in an LP's EUR pending-payout list or statement under source `LP01:EUR` (`LP01:GBP` for pounds), and Bridge's GBP pending payouts under `BRIDGE:GBP`. Execution variance and route margin count the volume at its USD value.
 - **BC.** Run `npm run bc:setup` once to create 11511, 11512, 21022 and 21023 in Stabyl Payments before posting a EUR or GBP trade. Trades posted before this change booked EUR / GBP amounts on 21020 / 11510 as if they were USD: reverse them and post again, or correct them with a manual journal.
 
 ### Rate locks settling later than T+2 (FX forwards)
@@ -179,9 +180,13 @@ The **Clients** page lists OTC clients. Each client has an ID (`CL-nnnn`, assign
 Agents introduce OTC clients. Each agent (AG-nnn, on the Clients page → Agents) has its own terms: `PERCENT` of the C3's spread + fee (40110 + 40120; execution variance isn't commissionable), or `PER_USD`, naira per USD of the payout (0.5 = 50 kobo per USD; on NGN-EUR / NGN-GBP the payout's USD value). A client's `agent_id` attaches it.
 
 - **Accrued at C3.** A conversion for a client with an active agent books Dr **50180 Agent Commission** (ROUTE, CORRIDOR) / Cr **20130 Agent Commissions Payable** (AGENT = the agent), at the deal rate. The server stamps the agent's terms on the C3 (`agent`; a batch C3's legs each carry their client's), so a later rate change doesn't move booked commission. A loss-making trade earns a PERCENT agent nothing. The C3 memo shows the commission. The client comes from the C3, else from the trade's deposit, pre-funding or lock.
-- **Paid per trade: AC `otc.agent_commission_paid`.** Dr 20130 the gross (relieved at the rate it was accrued at; the difference to 79010) / Cr 10210 the net (HOLDER = OWN) / Cr **20140 Withholding Tax Payable** the WHT, for remittance to FIRS. `wht_pct` defaults to the console's agent WHT rate (OTC charges, 5%). `amount_ngn` defaults to what the trade owes the agent, and more is refused; a part payment leaves the rest for ACB. `agent_id` defaults to the trade's only agent. The tracker shows a **Pay <agent> (AC)** button while commission is open. AC posts under the trade's Document No. (`STB-…-1AC`, `-1ACB`).
+- **Paid per trade by Settyl: AC `otc.agent_commission_paid`.**
+  - Settyl, the Nigerian company, pays the agent and deducts the withholding tax: Dr 13011 Due From – Stabyl Payments the gross / Cr 10131 the net (HOLDER = OWN) / Cr **20170 WHT Payable** the WHT, for remittance to FIRS. The WHT line carries tax code NG-WHT5 or NG-WHT10 (see Tax).
+  - Stabyl Payments: Dr 20130 the gross (relieved at the rate it was accrued at; the difference to 79010) / Cr 13014 Due To – Settyl.
+  - 20140 in Stabyl Payments is no longer posted and is kept for history.
+  - A `wht_pct` with no WHT code is refused. `wht_pct` defaults to the console's agent WHT rate (OTC charges, 5%). `amount_ngn` defaults to what the trade owes the agent, and more is refused; a part payment leaves the rest for ACB. `agent_id` defaults to the trade's only agent. The tracker shows a **Pay <agent> (AC)** button while commission is open. AC posts under the trade's Document No. (`STB-…-1AC`, `-1ACB`).
 - **API routes:** `GET /api/v1/agents?status=active|inactive|all`, `GET /api/v1/agents/:id`, `POST /api/v1/agents` (`name`, `basis`, `rate`, optional `email`, `phone`, `bank_details`) and `PATCH /api/v1/agents/:id`.
-- **BC:** 50180, 20130 and 20140 and the AGENT dimension need `npm run bc:setup`; each agent's AGENT value is created (with its name) when its first line posts, as CUSTOMER values are.
+- **BC:** 50180, 20130, Settyl's 20170 and the AGENT dimension need `npm run bc:setup`; each agent's AGENT value is created (with its name) when its first line posts, as CUSTOMER values are.
 - **Console C1 and C2** pick the client from the active list. `client_name` comes from the list, and picking a client fills its default route and corridor. An unknown or inactive client is refused.
 - **A C2 that carries on a rate lock** takes the lock's client, read-only. Any C2 (API included) whose `client_id` differs from its trade's lock is refused.
 - **Deposit vs lock:** the lock fixes what's due (principal + fee).
@@ -196,7 +201,7 @@ Agents introduce OTC clients. Each agent (AG-nnn, on the Clients page → Agents
   - The lines per trade are 21010 at that client's own deposit rate, 21020 USD owed, and 40110 / 40120 / 40190.
   - Client money and revenue reconcile by customer, and the totals equal the unsplit batch.
   - **In the console:** on the OTC tracker, click **Batch convert**, or open New entry → OTC desk → C3 Conversion executed. Then tick the deposits of the trades to convert together. With every trade locked, the form fills in the summed principal, fee and USD owed. A trade's own Convert button converts that trade alone.
-  - **Trade tracker:** each client trade in the batch shows "Converted in batch <batch trade ID>" with its share of the naira, and follows the batch's state (settling, then complete once the batch's payout and C4 are posted). The batch trade's card lists the client trades it holds. Searching any of these trade IDs finds the others.
+  - **OTC tracker:** each client trade in the batch shows "Converted in batch <batch trade ID>" with its share of the naira, and follows the batch's state (settling, then complete once the batch's payout and C4 are posted). The batch trade's card lists the client trades it holds. Searching any of these trade IDs finds the others.
   - The locks supply each client's principal, fee and USD owed (rounded down per client). The batch's totals must match the locks, and `usd_owed` is filled in from them when left out.
   - Each client converts at its own lock's `client_sell_rate` and `quoted_buy_rate`: the clients need not share either rate. Each client's expected spread (40110) and execution variance (40190) come from its own rates, and the batch's spread and variance are the sum of the clients'. A lock without a quote takes the batch's `quoted_buy_rate`, which must then be sent.
   - With every trade locked, leave both rates out. The server fills in the batch's: the locks' common rate, or their blend when they differ (Σ principal ÷ Σ USD owed; the quotes weighted by USD owed), with a warning. A different value sent is refused. The form shows each client's rates read-only.
@@ -222,7 +227,7 @@ The USD-NGN OTC corridor is retired: C1, C2 and C2R take the naira-in corridors 
 | Step | Event | When | Entry |
 |---|---|---|---|
 | C2R | `otc.client_refund` | `reason`: `CANCELLED` (before execution), `UNFILLED` (the rest of a partial fill), `EXCESS` (deposit above the trade) | Settyl Dr 13012 / Cr 10130 (CLIENT). Stabyl Payments Dr 21010 / Cr 13013, both at the C2 lot's book rate, the difference to 79010 |
-| R1 | `otc.payout_returned` | A USD payout fails or comes back | Dr 10330 (A), 11510 (B-direct; 11511 / 11512 on EUR / GBP), 10350 (B-via) / Cr 21020 (21022 / 21023 on EUR / GBP). B-Inc: Stabyl, Inc. Dr 10510 / Cr 13012; Stabyl Payments Dr 13015 / Cr 21020. Rail fees already paid stay in cost |
+| R1 | `otc.payout_returned` | A USD payout fails or comes back | Dr 10330 (A), 11510 (B-direct; 11511 / 11512 on EUR / GBP), 10350 (B-via) / Cr 21020 (21022 / 21023 on EUR / GBP). Route A on GBP: Dr 10330 `usd_amount` / Cr 21023 `gbp_amount`, the gap to 50135. B-Inc: Stabyl, Inc. Dr 10510 / Cr 13012; Stabyl Payments Dr 13015 / Cr 21020. Rail fees already paid stay in cost |
 | R2 | `otc.payout_resent` | The returned USD is paid out again: `payee` `BENEFICIARY` (corrected details) or `CLIENT` (USD refund) | Dr 21020 / Cr the same account. Optional `fee_usd` posts as on the first payout (50130, 50120 against 21510, 50110) |
 
 - **C2R links to the trade's C2 deposit(s)**, like a C3. Leave the link out and the trade's deposits are matched by `trade_id`. The amount can't exceed what is still open on 21010 in that lot, so on a partial fill it is the unfilled rest after the C3. A second refund from the same deposits posts as C2RB.
@@ -265,8 +270,8 @@ All 14 controls in the guide's table run from **OTC controls** in the console (`
 - **A reconciliation passes only against a statement dated the same day.** A missing or older statement fails, and says which date the latest one is. A second statement for the same source and date replaces the first. Lists of items (pending payouts, LP tickets) can be pasted as CSV `ref,amount`.
 - **Bridge float warning.** Any journal that takes Stabyl's own USD out of Bridge (10330, HOLDER = OWN: A4–A5, R2, BP) warns on preview and staging when it leaves that balance below the console's **Bridge float minimum** (Accounts → Rates & BC → OTC charges; default 0). The balance counts posted and staged journals plus the opening balance. Pro clients' USD (HOLDER = CLIENT) doesn't count: below zero means client money paid the difference. The trade's conversion spread (A3a–A3c) leaves its payout short of the USD it brought to Bridge, and Bridge's fees are paid from the same balance, while the margin that covers them stays in naira. So top the float up from Operating Bank – USD (10220). It is a warning, so the payout still posts.
 - **Run and save** records the day's results (`CTL-…`). **Sign-off** is by someone other than the person who ran it (maker-checker), and needs a note when there are exceptions.
-- **Thresholds the guide leaves open** are settings, not code (`GET/PUT /api/v1/controls/settings`): tolerances, the execution-variance alert (default 25 bps), route-margin targets (none set), payout ageing (T+2) and the Bridge order form (`bridge_fee_schedule`, set under Accounts → OTC charges).
-- **11520 is not in the chart of accounts.** The LP control reconciles 11510 and 21510, and picks up 11520 once it is added to `domain.js`.
+- **Thresholds the guide leaves open** are settings, not code (`GET/PUT /api/v1/controls/settings`): tolerances, the execution-variance alert (default 25 bps), route-margin targets (A 60 bps, B-DIRECT 45 bps; none yet for B-VIA and B-INC; a saved target replaces its route's default, `null` removes it), payout ageing (T+2) and the Bridge order form (`bridge_fee_schedule`, set under Accounts → OTC charges).
+- **11520 LP Prefunding is not in the chart of accounts, and no entry posts to it.** The LP control reconciles 11510–11512 and 21510. It picks up 11520 once the account is added to `domain.js`, but an LP-prefunding entry is also needed before anything lands there.
 - **The seed keys today's statements** to agree with the ledger, with two breaks: IFX shows the B-via payout as paid (the ledger has it staged), and one gas wallet is 2.15 below 10340.
 
 ### Reconciling items and transaction matching
@@ -410,6 +415,28 @@ In Stabyl Payments, 13013 clears at its book rate and the naira moves at the BC 
   "payload": { "partner": "STABYL-INC", "payer": "STABYL-PAY", "balance": "RECHARGE", "amount_usd": 10, "period": "2026-12" } }
 ```
 
+## Tax
+
+All three companies are in one BC environment with the **Canadian (CA) localization**. Each company maps its tax codes (`TAX_CODES`, `server/domain.js`) onto the same North American sales tax objects: a tax jurisdiction, tax area, tax group and tax detail per code.
+
+| Company | Codes | Accounts |
+| --- | --- | --- |
+| Stabyl Payments (USD) | CA-EXEMPT, CA-GST5, CA-HST13 | 20150 Sales Tax Payable (GST/HST), 11950 ITC Receivable |
+| Settyl (NGN) | NG-VAT7.5, NG-EXEMPT, NG-WHT5, NG-WHT10 | 20160 VAT Output, 11960 VAT Input, 20170 WHT Payable, 11970 WHT Receivable |
+| Stabyl, Inc. (USD) | US-NONTAX | 20150, 11950 |
+
+- **Which lines carry a code.** Every revenue line carries its company's default code (`TAX_DEFAULTS`). The default is exempt or non-taxable until the advisors' tax matrix is signed off; making an account taxable is a one-line change there. A rule line, or a manual journal line, can set its own `tax_code`, or `null` to leave the default off.
+- **The engine carves the tax out.** Payload amounts are tax-inclusive. A GST/HST or VAT line keeps the base and is followed by a tax line on the same side: to the payable account on revenue (output tax), to the receivable account otherwise (input tax). Cash and client lines don't change. For example, USD 113 at CA-HST13 is 100 to 40120 and 13 to 20150. A zero-rate code only tags the line, so the report shows exempt supplies.
+- **WHT** is an explicit deduction line that a rule posts, tagged with its code and the gross it was deducted from (`wht_base`); the engine checks the amount. Settyl deducts it when it pays agent commission (AC, 20170).
+- **To BC.** With `BC_SEND_TAX=true`, a taxed line carries its tax area, tax group, Tax Liable and Gen. Posting Type (Sale or Purchase). The engine's tax line folds into its base line, so BC works the tax out itself, posts it to the same tax account and writes its tax entries; those feed BC's GST/HST return. While `BC_SEND_TAX` is off (the default), tax lines post as plain G/L lines. A simulated post refuses a tax line that no longer matches its rate. Set-up and the one-line test that settles `BC_TAX_AMOUNT_BASIS` are in [docs/BC-SETUP.md](docs/BC-SETUP.md), step 2d.
+- **Tax report** (console → Tax, `GET /api/v1/tax/report?company=&from=&to=`) shows, per company and period and by code: taxable and exempt supplies, output and input tax, and WHT deducted and suffered, in LCY.
+  - Stabyl Payments' figures also come in **CAD**, at each line's posting-date rate from the rate history. The GST/HST return is filed in CAD, and its LCY is USD.
+  - It is the source for the returns BC doesn't produce: Nigeria, the UK later, and Canada if not from BC.
+  - The CSV has every tax line.
+- **Controls (month-end).**
+  - `tax.lines` is in the registry: tax lines still match their rates, WHT matches its gross, and no line on a tax account lacks a tax code.
+  - **Reconcile with BC** (`GET /api/v1/controls/tax-reconciliation?month=YYYY-MM`, live) compares GST/HST and VAT with BC's tax entries per code and document, and WHT with BC's net change on 20170 and 11970.
+
 ## Seeded scenario (Dec 2026)
 
 - OTC Route B-direct trade using the guide's per-transaction figures, fully settled (C2 → C3 → B1 → B2 → C4)
@@ -459,9 +486,11 @@ server/
   service.js   staging workflow, idempotency, maker-checker, ledgers, trial balance, client-funds controls
   controls/    OTC daily controls (guide §13): lib.js helpers, otc.js one function per control, recon.js reconciling items,
                matching.js statement-line import and matching, bridgeInvoice.js Bridge history, invoices and their control,
+               tax.js tax.lines and the BC tax reconciliation,
                index.js registry, statements, runs and sign-off
   fixtures/    anonymised Bridge history and invoices (Oct–Nov 2026) for the seed and self-test
-  bc.js        builds the BC OData $batch request; simulates posting and the posting-date lock
+  tax.js       tax report per company and period, by tax code (LCY, and CAD for Stabyl Payments)
+  bc.js        builds the BC OData $batch request (tax fields, tax lines folded); simulates posting and the posting-date lock
   index.js     HTTP API (no framework) + static hosting of the built console
 src/           React + TanStack Router + Tailwind console (reuses the existing Stably components)
 ```
@@ -475,12 +504,16 @@ Posting is simulated by default. To post to a Business Central trial or sandbox,
 3. Copy `.env.example` to `.env`, then run `npm run bc:check` and `npm run bc:setup`. These create the accounts, dimensions, currencies and batches in each company.
 4. Set `BC_MODE=live`. Posting then sends one atomic `$batch` per journal, checks for G/L entries already in BC before sending, and retries HTTP 429 with backoff.
 
+**Consolidation.** Three layers, all in one BC environment: MEM is the day-to-day group view (COMPANY as Global Dimension 1), the console's group trial balance and management accounts are the management view at one closing rate, and the BC consolidation company **Stabyl Group** (USD) produces the statutory group accounts. `bc:setup` builds Stabyl Group's chart, statement lines and one business unit per company, and gives every account in the three companies its consolidation account and translation method: income statement at the month's average rate, balance sheet at the closing rate, equity at historical rates. The Due From / Due To accounts 13011–13016 consolidate into one elimination account per company pair (13091–13093), and the recharges 40510 / 40520 / 50150 / 50160 into 49900, so the eliminations happen in the run itself. At month-end, after the revaluation is posted, `POST /api/v1/consolidation/rates` sets each foreign-currency business unit's average and closing rate from the rate history (the CBN for NGN), a person runs consolidation in Stabyl Group, and `GET /api/v1/controls/consolidation-eliminations` confirms 13091–13093 net to zero. Steps in [docs/BC-SETUP.md](docs/BC-SETUP.md), step 2c.
+
 | File | Role |
 | --- | --- |
 | `server/bcConfig.js` | `.env` settings (`BC_MODE`, tenant, environment, app credentials, company mapping) |
 | `server/bcClient.js` | Entra token, throttling retry, company and batch lookups |
 | `server/bc.js` | `$batch` builder, simulator, `livePost` |
 | `server/bc-setup.js` | `bc:check` / `bc:setup` |
+| `server/consolidation.js` | Stabyl Group: business units' monthly rates, elimination check |
+| `server/controls/tax.js` | Tax reconciliation against BC's tax entries and WHT balances |
 | `bc-extension/` | AL extension (API pages, posting codeunit, permission set) |
 
 Map the illustrative account numbers to the signed-off Stabyl chart of accounts before production.

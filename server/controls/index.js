@@ -5,6 +5,7 @@ import * as otc from "./otc.js";
 import * as recon from "./recon.js";
 import * as matching from "./matching.js";
 import * as bridgeInvoice from "./bridgeInvoice.js";
+import * as tax from "./tax.js";
 
 export { context, controlSettings, DEFAULT_CONTROL_SETTINGS };
 
@@ -22,6 +23,7 @@ export const CONTROLS = [
   { id: "otc.execution_variance", name: "Execution variance", frequency: "daily", run: otc.executionVariance, test: "40190 by route, LP/Maker and day, in bps of USD volume", pass_condition: "Alert above the agreed threshold" },
   { id: "otc.route_margin", name: "Route margin", frequency: "daily", run: otc.routeMargin, test: "(40110 + 40120 + 40130 − 40190 − 50110 to 50160) ÷ USD volume, by ROUTE and RAIL", pass_condition: "Tracked against the pricing model" },
   { id: "otc.bridge_invoice", name: "Bridge invoice", frequency: "monthly", run: bridgeInvoice.control, test: "Bridge's invoice vs its transaction history (counts, volumes, OUSD credit) and the order form (rates, minimum); 20120 accrued vs invoiced", pass_condition: "Nothing overbilled; invoice posted (BI); minimum shortfall accrued" },
+  { id: "tax.lines", name: "Tax lines", frequency: "monthly", run: tax.taxLinesControl, test: "In the month: every carved-out tax line (GST/HST, VAT) still matches its base at the code's rate, every WHT line matches the gross it names, and no line posts to a tax account (11950–11970, 20150–20170) without a tax code. BC's side: Tax → Reconcile with BC (tax entries and WHT balances)", pass_condition: "No drift; every line on a tax account is on the tax report" },
   { id: "otc.fixed_cost_allocation", name: "Fixed-cost allocation", frequency: "monthly", run: otc.fixedCostAllocation, test: "Allocation journal and Stabyl, Inc. recharge posted", pass_condition: "Posted before month-end close" },
   { id: "otc.fx_sanity", name: "FX sanity", frequency: "daily", run: otc.fxSanity, test: "79010 with PRODUCT = OTC", pass_condition: "Close to zero; investigate any material balance" },
   { id: "otc.payout_ageing", name: "Payout ageing", frequency: "daily", run: otc.payoutAgeing, test: "21020 – 21023 items older than T+2", pass_condition: "Investigate and resolve" },
@@ -106,7 +108,7 @@ export function signOff(state, id, { actor, note }) {
 // The outside side of each reconciliation, keyed in (or uploaded as CSV items) per source and date.
 export const STATEMENT_TYPES = {
   PLATFORM_UNCONVERTED: { label: "Platform unconverted deposits", currency: "NGN", sources: ["PLATFORM"], control: "otc.client_funds" },
-  PENDING_PAYOUTS: { label: "Pending payouts", currency: "USD", sources: ["BRIDGE", "AUGUSTUS", "IFX", "MERCURY", "LP01…LP99", "LP01:EUR / LP01:GBP (an LP's EUR / GBP list)"], items: true, control: "otc.payout_liability" },
+  PENDING_PAYOUTS: { label: "Pending payouts", currency: "USD", sources: ["BRIDGE", "AUGUSTUS", "IFX", "MERCURY", "LP01…LP99", "LP01:EUR / LP01:GBP (an LP's EUR / GBP list)", "BRIDGE:GBP (Bridge's GBP list)"], items: true, control: "otc.payout_liability" },
   LP_STATEMENT: { label: "LP confirmation / statement (net owed to Stabyl)", currency: "USD", sources: ["LP01…LP99", "LP01:EUR / LP01:GBP (what it owes in EUR / GBP)"], items: true, control: "otc.lp" },
   DESK_LEDGER: { label: "Stabyl Pro desk ledger (NGN)", currency: "NGN", sources: ["STABYLPRO"], control: "otc.desk_wallets" },
   WALLET: { label: "On-chain wallet balance", currency: null, sources: ["wallet name or address"], account: true, control: "otc.desk_wallets" },
@@ -130,7 +132,7 @@ export function addStatement(state, body, actor) {
   const fixed = spec.sources.length === 1 && /^[A-Z0-9_-]+$/.test(spec.sources[0]) ? spec.sources[0] : b.type === "WALLET" ? String(b.account) : b.type === "BANK" ? otc.BANK_ACCOUNTS[String(b.account)] : "";
   const source = String(b.source || fixed).trim().toUpperCase();
   if (!source) throw fail(400, `source is required (${spec.sources.join(", ")})`);
-  if (b.type === "PENDING_PAYOUTS" && !/^(BRIDGE|AUGUSTUS|IFX|MERCURY|LP\d{2}(:(EUR|GBP))?)$/.test(source)) throw fail(400, "source must be BRIDGE, AUGUSTUS, IFX, MERCURY or an LP code (LP01…LP99, or LP01:EUR / LP01:GBP for an LP's EUR / GBP list)");
+  if (b.type === "PENDING_PAYOUTS" && !/^(BRIDGE(:GBP)?|AUGUSTUS|IFX|MERCURY|LP\d{2}(:(EUR|GBP))?)$/.test(source)) throw fail(400, "source must be BRIDGE (BRIDGE:GBP for its GBP list), AUGUSTUS, IFX, MERCURY or an LP code (LP01…LP99, or LP01:EUR / LP01:GBP for an LP's EUR / GBP list)");
   if (b.type === "LP_STATEMENT" && !/^LP\d{2}(:(EUR|GBP))?$/.test(source)) throw fail(400, "source must be an LP code (LP01…LP99, or LP01:EUR / LP01:GBP)");
   const items = Array.isArray(b.items) ? b.items.map((i) => ({ ref: String(i.ref ?? "").trim(), amount: r2(num(i.amount)) })).filter((i) => i.ref) : [];
   if (b.items && !spec.items) throw fail(400, `${b.type} doesn't take items`);

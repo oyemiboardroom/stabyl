@@ -252,7 +252,7 @@ function Agents({ agents, reload, onBack }) {
       <PageHeader
         eyebrow="Clients"
         title="Agents"
-        description="Agents who introduce OTC clients. A client attached to an agent (on the client list) earns it commission on each conversion (C3): a percentage of the C3's spread + fee (40110 + 40120), or a flat naira amount per USD of the payout (0.5 = 50 kobo). It accrues to 20130 Agent Commissions Payable, and is paid per trade from the tracker's Pay button (AC), less WHT (20140). Each C3 keeps the terms it was booked with, so a change applies to later conversions. An inactive agent earns nothing on new conversions."
+        description="Agents who introduce OTC clients. A client attached to an agent (on the client list) earns it commission on each conversion (C3): a percentage of the C3's spread + fee (40110 + 40120), or a flat naira amount per USD of the payout (0.5 = 50 kobo). It accrues to 20130 Agent Commissions Payable, and is paid per trade from the tracker's Pay button (AC), by Settyl, less WHT (20170). Each C3 keeps the terms it was booked with, so a change applies to later conversions. An inactive agent earns nothing on new conversions."
         actions={
           <div className="flex items-center gap-3">
             <button type="button" className="btn btn-ghost" onClick={onBack}>

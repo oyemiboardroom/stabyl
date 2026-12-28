@@ -23,17 +23,46 @@
 // Also reports whether Binary Stream MEM is installed and whether COMPANY is Global
 // Dimension 1 (a hard failure when BC_REQUIRE_MEM=true).
 //
+// Consolidation (docs/BC-SETUP.md step 2c, needs extension 1.0.0.14): in each Stabyl company every
+// posting account gets its consolidation account (the same number, or for 13011–13016 the
+// elimination account of the pair) and translation method (income statement at the average rate,
+// balance sheet at the closing rate, equity at historical rates). The consolidation company
+// (Stabyl Group, BC_COMPANY_STABYL_GROUP) gets the group chart, statement lines, currencies and
+// rates, and one business unit per Stabyl company pointing to it. --company STABYL-GROUP sets up
+// that company alone.
+//
+// Tax (docs/BC-SETUP.md step 2d, needs extension 1.0.0.15): each company's GST/HST, VAT and sales
+// tax codes (domain.js TAX_CODES) become a tax jurisdiction, tax area, tax group and tax detail,
+// plus the Sales Tax VAT Posting Setup row the taxed journal lines use.
+//
 // Never deletes records. It adds missing ones, sets the statement line of Stabyl's own accounts
 // and the status of the four standard financial reports (and, when asked, the LCY code and the
 // allowed posting dates in General Ledger Setup).
 import fs from "node:fs";
-import { ACCOUNTS, COMPANIES, DEFAULT_RATES, DIMENSIONS, STATEMENT_LINES } from "./domain.js";
+import {
+  ACCOUNTS,
+  BUSINESS_UNITS,
+  COMPANIES,
+  companyById,
+  consolidationAccountOf,
+  CONSOLIDATION_RESIDUAL,
+  CTA_ACCOUNT,
+  DEFAULT_RATES,
+  DIMENSIONS,
+  GROUP_COMPANY,
+  GROUP_STATEMENT_LINES,
+  groupChart,
+  STATEMENT_LINES,
+  taxCodesFor,
+  translationMethodOf,
+} from "./domain.js";
 import { ALL_BATCHES } from "./bc.js";
-import { bcConfig, customApiPath, missingLiveSettings } from "./bcConfig.js";
+import { bcConfig, consolidationOn, customApiPath, missingLiveSettings } from "./bcConfig.js";
 import { dateRange, fetchOxrRates, NGN_PEGGED } from "./oxr.js";
 import { cbnEnabled, cbnNgnOn, fetchCbnUsdNgn } from "./cbn.js";
 import { ratesToAdd } from "./bcRates.js";
-import { bcCall, bcFetch, BcError, eq, filter, getToken, listCompanies, resolveCompanies } from "./bcClient.js";
+import { ratesMonthOf } from "./consolidation.js";
+import { bcCall, bcFetch, BcError, eq, filter, getToken, listCompanies, resolveCompanies, resolveGroupCompany } from "./bcClient.js";
 
 const args = process.argv.slice(2);
 const cmd = args[0] || "check";
@@ -149,8 +178,11 @@ async function checkBcRevaluation(base, accounts, existingAccounts, revalFields,
   } else ok(`no Exch. Rate Adjustment entries (${EXCH_ADJ_SOURCE_CODE}) on Stabyl accounts`);
 }
 
-async function setUpCompany(company, guid) {
+// company.group: the consolidation company (its own chart and statement lines, business units, no
+// MEM check, no journal batches, no consolidation accounts of its own)
+async function setUpCompany(company, guid, ctx = {}) {
   const base = `${customApiPath()}/companies(${guid})`;
+  const group = !!company.group;
   const summary = { added: 0, missing: 0, problems: 0 };
   const create = async (entity, body, label) => {
     if (!write) {
@@ -181,7 +213,9 @@ async function setUpCompany(company, guid) {
   } else {
     ok(`allowed posting dates ${gls.allowPostingFrom === "0001-01-01" ? "any" : gls.allowPostingFrom} → ${gls.allowPostingTo === "0001-01-01" ? "any" : gls.allowPostingTo}`);
   }
-  if (gls.globalDimension1Code === "COMPANY") ok("Global Dimension 1 is COMPANY (MEM entity dimension)");
+  if (group) {
+    // MEM's entity dimension is a matter for the Stabyl companies only
+  } else if (gls.globalDimension1Code === "COMPANY") ok("Global Dimension 1 is COMPANY (MEM entity dimension)");
   else if (bcConfig.requireMem) {
     summary.problems++;
     bad(`Global Dimension 1 is "${gls.globalDimension1Code || "blank"}"; MEM needs COMPANY. Run Change Global Dimensions in this company (docs/BC-SETUP.md step 2b).`);
@@ -200,7 +234,7 @@ async function setUpCompany(company, guid) {
     accountRows = await all(`${base}/glAccounts?$select=${baseSelect}`);
   }
   const existingAccounts = new Map(accountRows.map((a) => [a.number, a]));
-  const accounts = ACCOUNTS.filter((a) => a.companies.includes(company.id));
+  const accounts = group ? groupChart() : ACCOUNTS.filter((a) => a.companies.includes(company.id));
   for (const a of accounts) {
     const hit = existingAccounts.get(a.no);
     const posting = a.type === "Posting";
@@ -232,7 +266,9 @@ async function setUpCompany(company, guid) {
 
   await checkBcRevaluation(base, accounts, existingAccounts, revalFields, summary);
 
-  await setUpStatements(base, gls.id, accounts, summary);
+  if (consolidationOn() && !group) await setUpConsolidationAccounts(base, company, accounts, summary);
+
+  await setUpStatements(base, gls.id, accounts, summary, group ? GROUP_STATEMENT_LINES : STATEMENT_LINES);
   await setUpFiscalYears(base, gls.id, guid, summary);
 
   // Dimensions and values
@@ -256,7 +292,7 @@ async function setUpCompany(company, guid) {
       add(`${todo.length} ${d.code} value(s)`);
     }
   }
-  ok(`${DIMENSIONS.length} dimensions checked (MEM entity value: COMPANY = ${company.dimCode})`);
+  ok(`${DIMENSIONS.length} dimensions checked${group ? " (for copying dimensions in the Consolidate run)" : ` (MEM entity value: COMPANY = ${company.dimCode})`}`);
 
   // Currencies and exchange rates (every Stabyl currency except this company's LCY)
   const currencies = await all(`${base}/currencies?$select=code`);
@@ -285,6 +321,11 @@ async function setUpCompany(company, guid) {
   else warn(`only the ${RATE_DATE} starting rates are loaded: pass --rates with daily rates before month-end translation`);
   ok(`currencies checked (deal rates override these on every OTC line)`);
 
+  if (group) {
+    await setUpBusinessUnits(base, ctx, summary);
+    return summary;
+  }
+
   // Journal batches
   const batches = await all(`${base}/journalBatches?${filter(eq("templateName", bcConfig.journalTemplate))}`);
   for (const name of ALL_BATCHES) {
@@ -296,7 +337,211 @@ async function setUpCompany(company, guid) {
     }
   }
   ok(`${ALL_BATCHES.length} journal batches checked`);
+
+  await setUpTax(base, company, summary);
   return summary;
+}
+
+// Tax set-up (docs/BC-SETUP.md step 2d, needs extension 1.0.0.15): each of the company's GST/HST,
+// VAT and sales tax codes (domain.js TAX_CODES; WHT has no BC objects) becomes a tax jurisdiction
+// (Tax Account (Sales) = the code's payable account, (Purchases) = its receivable account), a tax
+// area with one line, a tax group and a tax detail at the code's rate. Creates what's missing and
+// repairs a jurisdiction's accounts; never changes a rate: a new rate is a new tax detail with a
+// later effective date, made in BC.
+const optionText = (v) => String(v ?? "").replace(/_x0020_/g, " ");
+async function setUpTax(base, company, summary) {
+  const codes = taxCodesFor(company.id).filter((t) => t.kind !== "wht");
+  if (!codes.length) return ok("no tax codes for this company");
+  let jur;
+  try {
+    jur = await all(`${base}/taxJurisdictions`);
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    summary.problems++;
+    return bad("tax set-up needs extension 1.0.0.15: npm run bc:publish (docs/BC-SETUP.md step 4)");
+  }
+  const [areas, areaLines, groups, details] = await Promise.all(["taxAreas", "taxAreaLines", "taxGroups", "taxDetails"].map((e) => all(`${base}/${e}`)));
+  const post = async (entity, body, label) => {
+    if (!write) {
+      summary.missing++;
+      return warn(`missing ${label}`);
+    }
+    await bcCall(`${base}/${entity}`, { method: "POST", body });
+    summary.added++;
+    add(label);
+  };
+  for (const tc of codes) {
+    const name = tc.name.slice(0, 100);
+    const j = jur.find((x) => x.code === tc.jurisdiction);
+    const want = { taxAccountSales: tc.payable, taxAccountPurchases: tc.receivable };
+    if (!j) await post("taxJurisdictions", { code: tc.jurisdiction, description: name, ...want, reportToJurisdiction: tc.jurisdiction }, `tax jurisdiction ${tc.jurisdiction} (${tc.payable} / ${tc.receivable})`);
+    else {
+      const diff = Object.fromEntries(Object.entries(want).filter(([k, v]) => j[k] !== v));
+      if (Object.keys(diff).length && write) {
+        await bcCall(`${base}/taxJurisdictions(${j.id})`, { method: "PATCH", body: diff, headers: { "If-Match": "*" } });
+        summary.added++;
+        add(`tax jurisdiction ${tc.jurisdiction}: tax accounts set to ${tc.payable} / ${tc.receivable}`);
+      } else if (Object.keys(diff).length) {
+        summary.problems++;
+        bad(`tax jurisdiction ${tc.jurisdiction} posts to ${j.taxAccountSales || "blank"} / ${j.taxAccountPurchases || "blank"}, Stabyl expects ${tc.payable} / ${tc.receivable}: run bc:setup`);
+      }
+    }
+    if (!areas.some((x) => x.code === tc.taxArea)) await post("taxAreas", { code: tc.taxArea, description: name }, `tax area ${tc.taxArea}`);
+    if (!areaLines.some((x) => x.taxArea === tc.taxArea && x.taxJurisdictionCode === tc.jurisdiction))
+      await post("taxAreaLines", { taxArea: tc.taxArea, taxJurisdictionCode: tc.jurisdiction, calculationOrder: 1 }, `tax area ${tc.taxArea} → jurisdiction ${tc.jurisdiction}`);
+    if (!groups.some((x) => x.code === tc.taxGroup)) await post("taxGroups", { code: tc.taxGroup, description: name }, `tax group ${tc.taxGroup}`);
+    const pct = Math.round(tc.rate * 100 * 1e6) / 1e6;
+    const mine = details.filter((x) => x.taxJurisdictionCode === tc.jurisdiction && x.taxGroupCode === tc.taxGroup).sort((a, b) => String(b.effectiveDate).localeCompare(String(a.effectiveDate)));
+    if (!mine.length) await post("taxDetails", { taxJurisdictionCode: tc.jurisdiction, taxGroupCode: tc.taxGroup, effectiveDate: RATE_DATE, maximumAmountQty: 0, taxBelowMaximum: pct, taxAboveMaximum: pct }, `tax detail ${tc.code} ${pct}% from ${RATE_DATE}`);
+    else if (Math.abs(Number(mine[0].taxBelowMaximum) - pct) > 1e-6) {
+      summary.problems++;
+      bad(`tax detail ${tc.code} is ${mine[0].taxBelowMaximum}% (from ${mine[0].effectiveDate}), Stabyl's tax code says ${pct}%: add a tax detail with the new rate and a later effective date in BC, or correct TAX_CODES in server/domain.js`);
+    }
+  }
+  ok(`${codes.length} tax code(s) checked: ${codes.map((t) => `${t.code} ${Math.round(t.rate * 1000) / 10}%`).join(", ")}`);
+
+  // The VAT Posting Setup row a taxed journal line uses: the configured posting groups (blank by
+  // default) with VAT Calculation Type = Sales Tax
+  const vb = bcConfig.taxPostingGroups.vatBusPostingGroup;
+  const vp = bcConfig.taxPostingGroups.vatProdPostingGroup;
+  const setups = await all(`${base}/vatPostingSetups`);
+  const row = setups.find((s) => (s.vatBusPostingGroup || "") === vb && (s.vatProdPostingGroup || "") === vp);
+  const label = `VAT posting setup "${vb || "blank"}" / "${vp || "blank"}"`;
+  if (!row) await post("vatPostingSetups", { vatBusPostingGroup: vb, vatProdPostingGroup: vp, vatCalculationType: "Sales_x0020_Tax" }, `${label} (Sales Tax)`);
+  else if (optionText(row.vatCalculationType) !== "Sales Tax") {
+    summary.problems++;
+    bad(`${label} has VAT Calculation Type ${optionText(row.vatCalculationType)}; taxed Stabyl lines need Sales Tax`);
+  } else ok(`${label} is Sales Tax`);
+  if (!bcConfig.sendTax) warn("BC_SEND_TAX is off: the engine's tax lines post as plain G/L lines and BC writes no tax entries (docs/BC-SETUP.md step 2d)");
+  else ok(`BC_SEND_TAX on: taxed lines carry tax area and group, amounts ${bcConfig.taxAmountBasis} of tax`);
+}
+
+// Consolidation accounts: what each posting account consolidates into in Stabyl Group, and how
+// the Consolidate run translates it (domain.js consolidationAccountOf, translationMethodOf)
+async function setUpConsolidationAccounts(base, company, accounts, summary) {
+  let rows;
+  try {
+    rows = await all(`${base}/glAccounts?$select=id,number,consolDebitAccount,consolCreditAccount,consolTranslationMethod`);
+  } catch (e) {
+    if (e.status !== 400 || !/consol/i.test(e.message)) throw e;
+    summary.problems++;
+    return bad("consolidation accounts need extension 1.0.0.14: npm run bc:publish (docs/BC-SETUP.md step 4)");
+  }
+  const have = new Map(rows.map((r) => [r.number, r]));
+  const unmapped = [];
+  let todo = 0;
+  let set = 0;
+  const posting = accounts.filter((a) => a.type === "Posting");
+  for (const a of posting) {
+    const to = consolidationAccountOf(company.id, a.no);
+    if (!to) {
+      unmapped.push(a.no);
+      continue;
+    }
+    const hit = have.get(a.no);
+    if (!hit) continue; // a missing account is already reported
+    const want = { consolDebitAccount: to, consolCreditAccount: to, consolTranslationMethod: translationMethodOf(a.no) };
+    const diff = Object.fromEntries(Object.entries(want).filter(([k, v]) => hit[k] !== v));
+    if (!Object.keys(diff).length) continue;
+    if (!write) {
+      todo++;
+      continue;
+    }
+    await bcCall(`${base}/glAccounts(${hit.id})`, { method: "PATCH", body: diff, headers: { "If-Match": "*" } });
+    set++;
+  }
+  if (unmapped.length) {
+    summary.problems++;
+    bad(`no consolidation account for ${unmapped.join(", ")}: add the company pair to IC_ELIMINATIONS in server/domain.js`);
+  }
+  if (todo) {
+    summary.missing += todo;
+    warn(`${todo} G/L account(s) without their consolidation account or translation method`);
+  }
+  if (set) {
+    summary.added += set;
+    add(`${set} G/L account(s) given their consolidation account and translation method`);
+  }
+  if (!unmapped.length && !todo) ok(`${posting.length} G/L accounts have a consolidation account in ${GROUP_COMPANY.name} (13011–13016 into the pair's elimination account)`);
+}
+
+// One business unit per Stabyl company in the consolidation company, pointing to that company.
+// Translation differences go to the CTA account, consolidation rounding to the residual account.
+async function setUpBusinessUnits(base, ctx, summary) {
+  let units;
+  try {
+    units = await all(`${base}/businessUnits`);
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    summary.problems++;
+    return bad("business units need extension 1.0.0.14: npm run bc:publish (docs/BC-SETUP.md step 4)");
+  }
+  for (const bu of BUSINESS_UNITS) {
+    const c = companyById(bu.company);
+    const bcName = ctx.bcCompanies.find((x) => x.id === ctx.ids[c.id])?.name;
+    const want = {
+      name: c.name,
+      companyName: bcName,
+      currencyCode: bu.currency,
+      consolidate: true,
+      consolidationPct: 100,
+      residualAccount: CONSOLIDATION_RESIDUAL,
+      exchRateGainsAccount: CTA_ACCOUNT,
+      exchRateLossesAccount: CTA_ACCOUNT,
+      compExchRateGainsAccount: CTA_ACCOUNT,
+      compExchRateLossesAccount: CTA_ACCOUNT,
+      equityExchRateGainsAccount: CTA_ACCOUNT,
+      equityExchRateLossesAccount: CTA_ACCOUNT,
+    };
+    const label = `business unit ${bu.code} → "${bcName}" (${bu.currency || `${GROUP_COMPANY.lcy}, no translation`})`;
+    let hit = units.find((u) => u.code === bu.code);
+    if (!hit) {
+      if (!write) {
+        summary.missing++;
+        warn(`missing ${label}`);
+        continue;
+      }
+      hit = await bcCall(`${base}/businessUnits`, { method: "POST", body: { code: bu.code, ...want } });
+      summary.added++;
+      add(label);
+    } else {
+      const diff = Object.fromEntries(Object.entries(want).filter(([k, v]) => hit[k] !== v));
+      if (Object.keys(diff).length) {
+        const what = Object.keys(diff).map((k) => `${k} ${JSON.stringify(hit[k])} → ${JSON.stringify(diff[k])}`).join(", ");
+        if (!write) {
+          summary.missing++;
+          warn(`${label}: ${what}`);
+          continue;
+        }
+        hit = await bcCall(`${base}/businessUnits(${hit.id})`, { method: "PATCH", body: diff, headers: { "If-Match": "*" } });
+        summary.added++;
+        add(`${label}: ${what}`);
+      } else ok(label);
+    }
+    if (bu.currency) await checkUnitRates(base, bu, hit);
+  }
+  const extra = units.filter((u) => !BUSINESS_UNITS.some((b) => b.code === u.code));
+  for (const u of extra) warn(`business unit ${u.code} ("${u.companyName}") isn't a Stabyl company: set Consolidate off unless it belongs in the group`);
+}
+
+// A foreign-currency business unit's average and closing rate must be one month's, worked out from
+// the consolidation company's daily rates (the console's rate history), and that month no older
+// than last month. BC fills in the rate in force when a business unit is created: that placeholder
+// matches no month. Only warnings: a person sets the rates (POST /api/v1/consolidation/rates).
+async function checkUnitRates(base, bu, hit) {
+  const fix = `POST /api/v1/consolidation/rates { "month": "YYYY-MM" } before consolidating`;
+  const inc = Number(hit.incomeCurrencyFactor);
+  const bal = Number(hit.balanceCurrencyFactor);
+  const ran = hit.lastRun && hit.lastRun !== "0001-01-01" ? `; last consolidated ${hit.lastRun}` : "";
+  if (!(inc > 0) || !(bal > 0)) return warn(`${bu.code} has no average / closing rate yet: ${fix}`);
+  const rates = await all(`${base}/exchangeRates?${filter(eq("currencyCode", bu.currency))}&$select=startingDate,exchangeRateAmount,relationalExchangeRateAmount`);
+  const hitMonth = ratesMonthOf(rates, inc, bal);
+  const shown = `average ${inc}, closing ${bal} ${bu.currency} per ${GROUP_COMPANY.lcy}`;
+  if (!hitMonth) return warn(`${bu.code} rates (${shown}) are no month's average and closing rate in ${GROUP_COMPANY.name}'s daily rates, e.g. the rate BC filled in when the unit was created: ${fix}`);
+  const now = new Date();
+  const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  if (hitMonth.month < lastMonth) return warn(`${bu.code} rates are ${hitMonth.month}'s (${shown}): set the month you consolidate next with ${fix}${ran}`);
+  ok(`${bu.code} rates are ${hitMonth.month}'s: ${shown}${ran}`);
 }
 
 // Financial statements (G/L Account Categories → BC's standard financial reports)
@@ -307,7 +552,7 @@ const STATEMENT_REPORTS = [
   ["retainedEarningsReport", "Retained Earnings"],
 ];
 
-async function setUpStatements(base, glsId, accounts, summary) {
+async function setUpStatements(base, glsId, accounts, summary, lines = STATEMENT_LINES) {
   const missing = (m) => {
     summary.missing++;
     warn(m);
@@ -337,7 +582,7 @@ async function setUpStatements(base, glsId, accounts, summary) {
   const lineEntry = new Map(); // line name → entryNo
   const placed = new Map(); // parent entryNo → Stabyl lines under it, in declared order
   const held = new Set(accounts.map((a) => a.no));
-  for (const line of STATEMENT_LINES) {
+  for (const line of lines) {
     if (!line.accounts.some((no) => held.has(no))) continue; // no account of this company is on the line
     const parentKey = line.parent.join(" / ");
     const parent = byPath.get(parentKey);
@@ -391,7 +636,7 @@ async function setUpStatements(base, glsId, accounts, summary) {
         // `after` may be a line this company doesn't have: fall back along its own `after`
         let after = line.after;
         let at = -1;
-        while (after && (at = order.findIndex((c) => c.description === after)) < 0) after = STATEMENT_LINES.find((l) => l.name === after)?.after;
+        while (after && (at = order.findIndex((c) => c.description === after)) < 0) after = lines.find((l) => l.name === after)?.after;
         if (at >= 0) order.splice(at + 1, 0, cat);
         else order.splice(front++, 0, cat);
       }
@@ -415,7 +660,7 @@ async function setUpStatements(base, glsId, accounts, summary) {
   let unassigned = 0;
   for (const a of accounts) {
     if (a.type !== "Posting") continue;
-    const line = STATEMENT_LINES.find((l) => l.accounts.includes(a.no));
+    const line = lines.find((l) => l.accounts.includes(a.no));
     if (!line) {
       summary.problems++;
       bad(`G/L account ${a.no} ${a.name} is on no statement line: add it to STATEMENT_LINES in server/domain.js`);
@@ -438,7 +683,7 @@ async function setUpStatements(base, glsId, accounts, summary) {
     summary.added += assigned;
     add(`${assigned} G/L account(s) assigned to their statement line`);
   }
-  ok(`${accounts.filter((a) => a.type === "Posting").length} G/L accounts checked against ${STATEMENT_LINES.length} statement lines`);
+  ok(`${accounts.filter((a) => a.type === "Posting").length} G/L accounts checked against ${lines.length} statement lines`);
 
   // The four standard reports: regenerate their rows from the categories and set them ACTIVE
   const reportState = async () => {
@@ -528,6 +773,9 @@ async function main() {
   ok(`environment reachable: ${bc.length} compan${bc.length === 1 ? "y" : "ies"} (${bc.map((c) => c.name).join(", ")})`);
   const ids = await resolveCompanies();
   for (const c of COMPANIES) ok(`${c.id} → "${bcConfig.companies[c.id]}" (${ids[c.id]})`);
+  const groupCo = await resolveGroupCompany();
+  if (!consolidationOn()) warn("consolidation off (BC_COMPANY_STABYL_GROUP=off)");
+  else if (groupCo) ok(`${GROUP_COMPANY.id} → "${groupCo.name}" (${groupCo.id}), the consolidation company`);
 
   const probe = await bcFetch(`${customApiPath()}/companies(${ids[COMPANIES[0].id]})/journalBatches?$top=1`);
   if (probe.status === 404) {
@@ -548,6 +796,18 @@ async function main() {
     const s = await setUpCompany(c, ids[c.id]);
     problems += s.problems;
     missingCount += s.missing;
+  }
+
+  if (consolidationOn() && (typeof only !== "string" || only === GROUP_COMPANY.id)) {
+    console.log(`\n${GROUP_COMPANY.id} – ${GROUP_COMPANY.name} (consolidation)`);
+    if (!groupCo) {
+      problems++;
+      bad(`no company "${bcConfig.groupCompany}" in ${bcConfig.environment}: create ${GROUP_COMPANY.name} with no sample data (docs/BC-SETUP.md step 2c), or set BC_COMPANY_STABYL_GROUP to its name, or to off`);
+    } else {
+      const s = await setUpCompany({ ...GROUP_COMPANY, group: true }, groupCo.id, { bcCompanies: bc, ids });
+      problems += s.problems;
+      missingCount += s.missing;
+    }
   }
 
   console.log("");

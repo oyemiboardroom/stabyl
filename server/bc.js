@@ -7,7 +7,7 @@
 // v2.0 journalLines entity has no currency code or currency factor, and OTC lines must post
 // at the deal rate (OTC guide §12.3). The extension exposes Gen. Journal Line with
 // currencyCode + amountLCY (BC derives the currency factor) and deep-insert dimensions.
-import { companyById, COMPANY_DIM } from "./domain.js";
+import { companyById, COMPANY_DIM, taxCodeOf } from "./domain.js";
 import { bcConfig, customApiPath, serviceRoot } from "./bcConfig.js";
 import { BcError, bcCall, bcFetch, eq, errorMessage, filter, glEntriesFor, resolveBatchId, resolveCompanies } from "./bcClient.js";
 
@@ -32,7 +32,11 @@ export function buildBcRequest(journal, settings, ctx = {}) {
     const companyGuid = ctx.companyIds?.[doc.company] || company.bcCompanyId;
     const base = `companies(${companyGuid})`;
     for (const l of doc.lines) {
+      // A tax line the engine carved out (tax_of) isn't sent: BC works the tax out itself from the
+      // base line's tax fields and posts it to the jurisdiction's tax account, the same account.
+      if (l.tax_of && bcConfig.sendTax) continue;
       const sign = l.debit > 0 ? 1 : -1;
+      const tax = taxFieldsFor(l, doc.company);
       const body = {
         journalTemplateName: template,
         journalBatchName: batch,
@@ -45,12 +49,16 @@ export function buildBcRequest(journal, settings, ctx = {}) {
         accountNumber: l.account_no,
         description: String(l.description || "").slice(0, 100),
         currencyCode: l.currency === company.lcy ? "" : l.currency,
-        amount: sign * l.amount_fcy,
-        amountLCY: sign * (l.debit || l.credit),
+        amount: sign * r2(l.amount_fcy + (tax?.gross ? l.tax_fcy : 0)),
+        amountLCY: sign * r2((l.debit || l.credit) + (tax?.gross ? l.tax_lcy : 0)),
         // COMPANY is Global Dimension 1; set from the company so journals stored before it existed still carry it
         dimensionSetLines: Object.entries({ [COMPANY_DIM]: company.dimCode, ...l.dims, [COMPANY_DIM]: company.dimCode }).map(([code, valueCode]) => ({ code, valueCode })),
       };
       if (bcConfig.sendIcPartner && l.ic_partner) body.icPartnerCode = l.ic_partner;
+      if (tax) {
+        Object.assign(body, tax.fields);
+        if (bcConfig.sendTaxAmount) body.vatAmount = sign * (l.tax_lcy || 0);
+      }
       requests.push({ id: `${di + 1}.${l.line_no}`, method: "POST", url: `${base}/journalLines`, headers: { "Content-Type": "application/json" }, body });
     }
     const batchId = ctx.batchIds?.[doc.company] || `{${template}/${batch} batch id}`;
@@ -76,6 +84,40 @@ export function buildBcRequest(journal, settings, ctx = {}) {
   };
 }
 
+const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+/**
+ * The BC tax fields of an engine line with a GST/HST, VAT or sales tax code (base lines only; WHT
+ * has no BC tax fields). gross: the line's Amount must include the tax (bcConfig.taxAmountBasis).
+ */
+export function taxFieldsFor(l, companyId) {
+  if (!bcConfig.sendTax || !l.tax_code || l.tax_kind !== "tax" || l.tax_of) return null;
+  const tc = taxCodeOf(companyId, l.tax_code);
+  if (!tc) return null;
+  const groups = Object.fromEntries(Object.entries(bcConfig.taxPostingGroups).filter(([, v]) => v));
+  return {
+    gross: bcConfig.taxAmountBasis === "gross",
+    fields: { genPostingType: l.tax_direction === "output" ? "Sale" : "Purchase", taxAreaCode: tc.taxArea, taxGroupCode: tc.taxGroup, taxLiable: true, ...groups },
+  };
+}
+
+/** A tax line that no longer matches its base line at the code's rate (a hand-edited journal). */
+export function taxDrift(doc) {
+  const out = [];
+  for (const t of doc.lines.filter((l) => l.tax_of)) {
+    const base = doc.lines.find((l) => l.line_no === t.tax_of);
+    const tc = taxCodeOf(doc.company, t.tax_code);
+    if (!base || !tc) {
+      out.push(`${doc.company} ${doc.document_no} line ${t.line_no}: tax line without its base line or tax code`);
+      continue;
+    }
+    const want = (base.debit || base.credit) * tc.rate;
+    const got = t.debit || t.credit;
+    if (Math.abs(got - want) > 0.01) out.push(`${doc.company} ${doc.document_no} line ${t.line_no}: ${tc.code} on ${base.debit || base.credit} is ${r2(want)}, not ${got}`);
+  }
+  return out;
+}
+
 /** Simulate BC posting. Returns { ok, status, body, entries } */
 export function simulatePost(journal, state) {
   const { allowPostingFrom, allowPostingTo } = state.settings;
@@ -91,6 +133,8 @@ export function simulatePost(journal, state) {
       },
     };
   }
+  const drift = journal.documents.flatMap(taxDrift);
+  if (drift.length) return { ok: false, status: 400, body: { error: { code: "Stabyl_TaxMismatch", message: `Tax doesn't match its rate: ${drift.join("; ")}. Stage the event again.` } } };
   const entries = journal.documents.map((doc) => {
     const from = state.seq.gl[doc.company] + 1;
     const to = from + doc.lines.length - 1;

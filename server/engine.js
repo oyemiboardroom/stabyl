@@ -1,5 +1,5 @@
 // Accounting event engine: event -> rule -> validated, balanced documents per company.
-import { accountByNo, companyById, COMPANY_DIM, DFNS_WALLETS, isPostingAccount, isValidDimValue, OTC_CORRIDOR_ACCOUNTS, OTC_ROUTE_ACCOUNTS } from "./domain.js";
+import { accountByNo, companyById, COMPANY_DIM, DFNS_WALLETS, isPostingAccount, isValidDimValue, OTC_CORRIDOR_ACCOUNTS, OTC_ROUTE_ACCOUNTS, TAX_DEFAULTS, taxCodeOf, taxCodesFor, taxDirection } from "./domain.js";
 import { ruleByCode } from "./rules.js";
 
 const BC_DOC_NO_MAX = 20; // Gen. Journal Line / G/L Entry "Document No." is Code[20]
@@ -72,6 +72,20 @@ export function lotFrom(journals, sources) {
   const ids = new Set(sources);
   return ledgerFrom(journals.filter((j) => ids.has(j.id) || (j.funding?.sources || []).some((s) => ids.has(s))));
 }
+
+/**
+ * The tax code a rule line carries: its own tax_code (null switches the account's default off),
+ * else the company's default for the account (domain.js TAX_DEFAULTS). An LCY-only adjustment
+ * (revaluation) carries none.
+ */
+export function taxCodeFor(raw, companyId, accountNo) {
+  if (raw.lcy_adjustment) return null;
+  if (Object.prototype.hasOwnProperty.call(raw, "tax_code")) return raw.tax_code || null;
+  return TAX_DEFAULTS[companyId]?.[accountNo] || null;
+}
+
+// Tax carved out of a tax-inclusive amount: amount × rate / (1 + rate), to the cent
+export const carveTax = (amount, rate) => r2((amount * rate) / (1 + rate));
 
 function cleanDims(dims) {
   const out = {};
@@ -203,7 +217,7 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
         if (!isValidDimValue(code, value)) docErrors.push(`${label} · ${acct.no}: "${value}" is not a valid ${code} value`);
       }
 
-      lines.push({
+      const line = {
         line_no: lineNo,
         account_no: acct.no,
         account_name: acct.name,
@@ -217,8 +231,68 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
         credit: raw.side === "C" ? lcy : 0,
         dims,
         ic_partner: raw.ic_partner || null,
-      });
+      };
+
+      // Tax (domain.js TAX_CODES). A GST/HST or VAT code carves the tax out of the line's
+      // tax-inclusive amount: the line keeps the base and a tax line follows on the same side, so
+      // the document's totals don't change. A zero rate (exempt, non-taxable) only tags the line.
+      // A WHT line is posted by the rule itself; the engine checks it against the gross it names.
+      const code = taxCodeFor(raw, company.id, acct.no);
+      let taxLine = null;
+      if (code) {
+        const tc = taxCodeOf(company.id, code);
+        if (!tc) {
+          docErrors.push(`${label} · ${acct.no}: tax code ${code} is not one of ${company.name}'s (${taxCodesFor(company.id).map((t) => t.code).join(", ") || "none"})`);
+        } else if (tc.kind === "wht") {
+          if (acct.no !== tc.payable && acct.no !== tc.receivable) docErrors.push(`${label} · ${acct.no}: ${tc.code} lines post to ${tc.payable} or ${tc.receivable}`);
+          if (raw.wht_base != null && Math.abs(r2(raw.wht_base * tc.rate) - raw.amount) > 0.01)
+            docErrors.push(`${label} · ${acct.no}: ${tc.code} on ${raw.wht_base} is ${r2(raw.wht_base * tc.rate)}, not ${raw.amount}`);
+          Object.assign(line, { tax_code: tc.code, tax_kind: "wht", tax_direction: acct.no === tc.payable ? "deducted" : "suffered", tax_base_amount: raw.wht_base != null ? r2(raw.wht_base) : null });
+        } else {
+          const direction = taxDirection(acct);
+          Object.assign(line, { tax_code: tc.code, tax_kind: "tax", tax_direction: direction, tax_base: true, tax_fcy: 0, tax_lcy: 0 });
+          if (tc.rate > 0) {
+            const taxFcy = carveTax(raw.amount, tc.rate);
+            const taxLcy = carveTax(lcy, tc.rate);
+            line.amount_fcy = r2(raw.amount - taxFcy);
+            if (raw.side === "D") line.debit = r2(lcy - taxLcy);
+            else line.credit = r2(lcy - taxLcy);
+            line.tax_fcy = taxFcy;
+            line.tax_lcy = taxLcy;
+            const tAcct = accountByNo(direction === "output" ? tc.payable : tc.receivable);
+            if (!tAcct.companies.includes(company.id)) docErrors.push(`${label}: tax account ${tAcct.no} ${tAcct.name} is not set up in this company`);
+            // The tax line is in the line's currency, unless the tax account is fixed to another one
+            // (20160 VAT Output is NGN): then it is in LCY. BC posts tax in LCY either way.
+            const inLcy = tAcct.currency && tAcct.currency !== currency;
+            taxLine = {
+              line_no: 0,
+              account_no: tAcct.no,
+              account_name: tAcct.name,
+              description: `${tc.code} ${direction === "output" ? "output" : "input"} tax${line.description ? ` – ${line.description}` : ""}`.slice(0, 100),
+              currency: inLcy ? company.lcy : currency,
+              amount_fcy: inLcy ? taxLcy : taxFcy,
+              exchange_rate: inLcy ? 1 : line.exchange_rate,
+              effective_rate: inLcy || !taxLcy ? 1 : currency === company.lcy ? 1 : rate8(taxFcy / taxLcy),
+              rate_source: inLcy ? "tax (LCY)" : line.rate_source,
+              debit: raw.side === "D" ? taxLcy : 0,
+              credit: raw.side === "C" ? taxLcy : 0,
+              dims: { ...dims },
+              ic_partner: null,
+              tax_code: tc.code,
+              tax_kind: "tax",
+              tax_direction: direction,
+              tax_of: lineNo,
+            };
+          }
+        }
+      }
+      lines.push(line);
       lineNo += 10000;
+      if (taxLine) {
+        taxLine.line_no = lineNo;
+        lines.push(taxLine);
+        lineNo += 10000;
+      }
     }
 
     let debit = r2(lines.reduce((s, l) => s + l.debit, 0));

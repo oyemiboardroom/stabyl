@@ -3,8 +3,8 @@
 // Amounts are in the transaction currency; the engine translates to each
 // company's LCY (BC daily rate unless the line carries a deal rate in `fx`).
 
-import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, OTC_RECEIVING, WALLET_BY_ASSET } from "./domain.js";
-import { BRIDGE_FEE_SCHEDULE, BRIDGE_RAILS, bridgeFeeFor, bridgeMinimumFor, invoiceLineKey, normaliseInvoice } from "./bridgeFees.js";
+import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, OTC_RECEIVING, taxCodesFor, WALLET_BY_ASSET, whtCodeFor } from "./domain.js";
+import { BRIDGE_FEE_SCHEDULE, BRIDGE_RAILS, bridgeFeeFor, bridgeMinimumFor, bridgeTermsOn, invoiceLineKey, normaliseInvoice } from "./bridgeFees.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
@@ -77,7 +77,7 @@ export const OTC_CHARGE_DEFAULTS = {
   bridgeFloatMinUsd: 0, // Warn when a payout from Bridge leaves Stabyl's own USD there (10330, HOLDER = OWN) below this
   mercuryPayoutFeeUsd: 0, // B2-Inc payout and an R2 re-send on B-Inc: Mercury's fee per payout, recharged to Stabyl Payments at cost
   creditTermsHours: 48, // Stabyl Pro: a credit-backed order is due this long after it executes; then Stabyl closes it out at spot (T5)
-  agentWhtPct: 5, // AC: withholding tax deducted from agent commission (20140), % of the gross
+  agentWhtPct: 5, // AC: withholding tax Settyl deducts from agent commission (20170, NG-WHT5 / NG-WHT10), % of the gross
   creditDefaultFeePct: 1, // T5 at spot: the default fee, % of what's unpaid, charged to the defaulting client (40270)
   proTradingFeeBps: 5, // T1: an external client's trading fee on a match, bps of the asset it receives, unless the client has its own rate (Clients)
 };
@@ -242,12 +242,44 @@ const lpAcct = (p) => {
   if (!a) throw new Error(`${p.corridor}: no LP receivable account for ${payCcy(p)}`);
   return a;
 };
-// A EUR or GBP corridor is paid out by an LP in that currency: route B-direct only (route A pays
-// USD from stablecoins; IFX and Mercury hold USD)
+// A EUR or GBP corridor is paid out in that currency. An LP pays either (route B-direct). Bridge
+// also pays GBP (OUSD → GBP by Faster Payments, order form of 20 Oct 2026): route A, variant
+// BRIDGE. IFX, Mercury, Augustus and route A's LP variant pay USD only.
+export const BRIDGE_PAYOUT_CCYS = ["GBP"];
+const isBridgeFx = (p) => payCcy(p) !== "USD" && p.route === "A" && variantOf(p) === "BRIDGE";
 const checkPayRoute = (p) => {
   const ccy = payCcy(p);
-  if (ccy !== "USD" && p.route && p.route !== "B-DIRECT") throw new Error(`${p.corridor} pays out ${ccy} through an LP: route must be B-DIRECT, not ${p.route}`);
+  if (ccy === "USD" || !p.route || p.route === "B-DIRECT") return;
+  if (p.route === "A" && variantOf(p) === "BRIDGE" && BRIDGE_PAYOUT_CCYS.includes(ccy)) return;
+  const also = BRIDGE_PAYOUT_CCYS.includes(ccy) ? " or A (Bridge)" : "";
+  const what = p.route === "A" && variantOf(p) !== "BRIDGE" ? `A (${VARIANT_LABEL[variantOf(p)] || variantOf(p)})` : p.route;
+  throw new Error(`${p.corridor} pays out ${ccy}: route must be B-DIRECT${also}, not ${what}`);
 };
+// Route A in GBP: Bridge spends USD (usd_amount) and delivers GBP (gbp_amount), which clears 21023.
+// The gap between the USD and the GBP at the day's mid rate is Bridge's exchange charge (taken in
+// the rate, 25 bps over mid from 20 Oct 2026): 50135, RAIL = BRIDGE. 21023 clears at its book rate
+// (C3), and the move from it to the day's rate goes to 79010 (relieve).
+const bridgeFxOf = (p, ctx) => {
+  const ccy = payCcy(p);
+  const amt = r2(num(p.gbp_amount));
+  const usd = r2(num(p.usd_amount));
+  if (!(amt > 0)) throw new Error(`${p.corridor} through Bridge needs gbp_amount: the ${ccy} delivered to the beneficiary`);
+  if (!(usd > 0)) throw new Error(`${p.corridor} through Bridge needs usd_amount: the USD Bridge spent on it`);
+  if (!ctx) throw new Error(`${p.corridor}: a ${ccy} payout needs the day's rates`);
+  const mid = r2(amt / (ctx.rate(ccy) / ctx.rate("USD")));
+  const gap = r2(usd - mid);
+  const agreed = num(bridgeTermsOn(ctx.valueDate, bridgeScheduleOf(ctx))?.gbpFxBps, 0);
+  return { ccy, amt, usd, mid, gap, bps: mid ? r2((gap / mid) * 10000) : null, agreed };
+};
+// ASSET: what Bridge converted from (OUSD on a payout from OUSD; USD on a return or a USD source)
+const bridgeFxLine = (fx, back, label, asset = "USD") =>
+  fx.gap ? [L("50135", (fx.gap > 0) !== back ? "D" : "C", "USD", Math.abs(fx.gap), { RAIL: "BRIDGE", ASSET: asset }, `${label}: USD ${fmtAmt(fx.usd)} for ${fx.ccy} ${fmtAmt(fx.amt)} (USD ${fmtAmt(fx.mid)} at mid)`)] : [];
+const bridgeFxMemo = (fx) => [
+  [`${fx.ccy} delivered`, fx.amt, fx.ccy],
+  ["USD spent at Bridge", fx.usd, "USD"],
+  [`${fx.ccy} at the day's mid rate`, fx.mid, "USD"],
+  [`Exchange charge (50135): ${fx.bps} bps; order form ${fx.agreed} bps`, fx.gap, "USD"],
+];
 // A deal rate is naira per unit of the payout currency (1685 NGN per EUR). Stabyl Payments' LCY is
 // USD, so for EUR / GBP the naira is translated through that day's rate for the currency:
 // NGN per USD = NGN per EUR × EUR per USD. USD corridors keep the rate as it is.
@@ -345,6 +377,24 @@ const payoutLeg = (p, usd, dir, description, feeUsd = 0, ctx = null) => {
   const rail = fixedRail || p.lp_code;
   if (!rail) throw new Error(`${v === "LP" ? "Route A (LP)" : "Route B-direct"} needs lp_code (the LP that made the payout)`);
   const holder = account === "11510" ? {} : { HOLDER: "OWN" };
+  // Route A in GBP: the payable moves in GBP (gbp_amount), 10330 in the USD Bridge returned or spent
+  if (isBridgeFx(p)) {
+    const fx = bridgeFxOf(p, ctx);
+    const gbpPayable = back
+      ? split
+        ? split.flatMap((s) => payLine(p, ctx, payAcct(p), "C", r2(num(s.usd)), s.client_id ? { CUSTOMER: s.client_id } : {}, split.length > 1 ? `${description} – ${s.trade_id || s.client_id}` : description))
+        : payLine(p, ctx, payAcct(p), "C", fx.amt, p.client_id ? { CUSTOMER: p.client_id } : {}, description)
+      : payoutDebit(p, fx.amt, description, ctx);
+    const lines = [...gbpPayable, L("10330", back ? "D" : "C", "USD", fx.usd, holder, back ? "Returned payout" : description), ...bridgeFxLine(fx, back, back ? "Bridge exchange on the return" : "Bridge exchange on the re-sent payout")];
+    if (ctx) {
+      const fee = back
+        ? bridgeAccrual({ bridge_fee_usd: p.return_fee_usd }, ctx, { kind: "RETURN" })
+        : bridgeAccrual({ bridge_fee_usd: p.fee_usd }, ctx, { kind: "PAYOUT", rail: bridgeRailOf(p), usd: fx.usd, orchestrated: false });
+      lines.push(...bridgeFeeLines(fee, {}, back ? "Bridge wire return fee" : "Bridge fee on the re-sent payout"));
+      return { rail, documents: [{ company: SP, lines }], fee, memo: bridgeFxMemo(fx) };
+    }
+    return { rail, documents: [{ company: SP, lines }], memo: bridgeFxMemo(fx) };
+  }
   const legLines = account === "11510"
     ? payLine(p, ctx, lpAcct(p), back ? "D" : "C", usd, holder, back ? `${rail} owes the returned payout again` : description)
     : [L(account, back ? "D" : "C", "USD", usd, holder, back ? "Returned payout" : description)];
@@ -648,6 +698,13 @@ export const paymentRailOf = (p) => {
   const swift = p?.swift === true || String(p?.swift).toLowerCase() === "true";
   if (sent && swift && sent !== "SWIFT") throw new Error(`swift: true contradicts payment_rail ${sent}`);
   return sent || (swift ? "SWIFT" : "WIRE");
+};
+// A GBP payout through Bridge goes by Faster Payments (FPS) unless sent by SWIFT
+const bridgeRailOf = (p) => {
+  if (payCcy(p) !== "GBP") return paymentRailOf(p);
+  const sent = p?.payment_rail === undefined || p?.payment_rail === null || p?.payment_rail === "" ? (p?.swift === true || String(p?.swift).toLowerCase() === "true" ? "SWIFT" : "FPS") : paymentRailOf(p);
+  if (!["FPS", "SWIFT"].includes(sent)) throw new Error(`A GBP payout through Bridge goes by FPS or SWIFT, not ${sent}`);
+  return sent;
 };
 const bridgeFeeOn = (ctx, opts) => bridgeFeeFor(ctx.valueDate, opts, bridgeScheduleOf(ctx));
 // The fee a Bridge transaction accrues: bridge_fee_usd when sent, else the order form's
@@ -1031,10 +1088,10 @@ export const RULES = [
     tradeStep: (p) => `AC${seqLetter(p.payment_seq)}`,
     step: "AC",
     product: "OTC",
-    title: "Agent commission paid (net of WHT)",
+    title: "Agent commission paid by Settyl (net of WHT)",
     description:
-      "Pays the agent a client was introduced by what the trade's conversions accrued for it. Each C3 for a client attached to an agent accrues the commission: Dr 50180 Agent Commission / Cr 20130 Agent Commissions Payable (AGENT = the agent), at the deal rate. The agent's terms decide it: PERCENT is that share of the C3's spread + fee (40110 + 40120; execution variance isn't commissionable), PER_USD is naira per USD of the payout (0.5 = 50 kobo per USD). The C3 saves the terms it used.\n\nAC pays it per trade: Dr 20130 the gross / Cr 10210 Operating Bank – NGN (HOLDER = OWN) the net / Cr 20140 Withholding Tax Payable the WHT (wht_pct, the console's agent WHT rate under OTC charges, 5% by default), for remittance to FIRS. 20130 is relieved at the rate it was accrued at, with the difference to 79010. amount_ngn defaults to what the trade owes the agent, and more is refused; less leaves the rest open for another AC (ACB). agent_id defaults to the trade's only agent.",
-    entities: ["STABYL-PAY"],
+      "Pays the agent a client was introduced by what the trade's conversions accrued for it. Each C3 for a client attached to an agent accrues the commission: Dr 50180 Agent Commission / Cr 20130 Agent Commissions Payable (AGENT = the agent), at the deal rate. The agent's terms decide it: PERCENT is that share of the C3's spread + fee (40110 + 40120; execution variance isn't commissionable), PER_USD is naira per USD of the payout (0.5 = 50 kobo per USD). The C3 saves the terms it used.\n\nAC pays it per trade. Settyl, the Nigerian company, pays the agent and deducts the withholding tax: Dr 13011 Due From – Stabyl Payments the gross / Cr 10131 KongaPay Manual Settlement (HOLDER = OWN) the net / Cr 20170 WHT Payable the WHT (tax code NG-WHT5 or NG-WHT10 from wht_pct, the console's agent WHT rate under OTC charges, 5% by default), for remittance to FIRS. Stabyl Payments owes Settyl the gross: Dr 20130 / Cr 13014 Due To – Settyl. 20130 is relieved at the rate it was accrued at, with the difference to 79010. amount_ngn defaults to what the trade owes the agent, and more is refused; less leaves the rest open for another AC (ACB). agent_id defaults to the trade's only agent.",
+    entities: ["SETTYL", "STABYL-PAY"],
     required: ["agent_id", "amount_ngn"],
     sample: { trade_id: "", agent_id: "AG-001", amount_ngn: 25000, wht_pct: 5 },
     build(p, ctx) {
@@ -1043,25 +1100,44 @@ export const RULES = [
       if (!/^AG-\d{3,}$/.test(String(p.agent_id || ""))) throw new Error("agent_id must be an agent's ID (AG-nnn)");
       const pct = num(p.wht_pct);
       if (pct < 0 || pct > 100) throw new Error("wht_pct is a percentage from 0 to 100");
-      const wht = r2((gross * pct) / 100);
+      // Settyl's WHT code for the rate (domain.js TAX_CODES); 0 deducts nothing
+      const whtCode = pct > 0 ? whtCodeFor("SETTYL", pct) : null;
+      if (pct > 0 && !whtCode)
+        throw new Error(`wht_pct ${fmtAmt(pct)}% has no Settyl WHT code (${taxCodesFor("SETTYL").filter((t) => t.kind === "wht").map((t) => `${fmtAmt(t.rate * 100)}%`).join(", ")})`);
+      const wht = whtCode ? r2(gross * whtCode.rate) : 0;
       const net = r2(gross - wht);
       const who = p.agent_name ? `${p.agent_id} ${p.agent_name}` : p.agent_id;
-      // 20130 at the rate the trade accrued it (accrual, set by the server), the payment at today's
+      // 20130 at the rate the trade accrued it (accrual, set by the server), 13014 at today's
       const daily = ctx.rate("NGN") / ctx.rate("USD");
       const acc = p.accrual && num(p.accrual.ngn) > 0 ? p.accrual : null;
       const bookLcy = acc ? (gross >= num(acc.ngn) - 0.005 ? r2(num(acc.lcy)) : r2((gross * num(acc.lcy)) / num(acc.ngn))) : null;
-      const lines = [
+      const settyl = [
+        L(IC.DUE_FROM["STABYL-PAY"], "D", "NGN", gross, {}, `IC – agent commission paid for Stabyl Payments – ${p.agent_id}`, { ic_partner: "STABYL-PAY" }),
+        L("10131", "C", "NGN", net, { HOLDER: "OWN" }, `Agent commission to ${who} (net of WHT)`),
+        ...(wht > 0 ? [L(whtCode.payable, "C", "NGN", wht, {}, `WHT ${fmtAmt(pct)}% on agent commission – ${p.agent_id}`, { tax_code: whtCode.code, wht_base: gross })] : []),
+      ];
+      const sp = [
         L("20130", "D", "NGN", gross, { AGENT: p.agent_id }, `Agent commission paid – ${who}`, bookLcy != null ? { lcy: bookLcy, rate_source: "book rate" } : {}),
-        L("10210", "C", "NGN", net, { HOLDER: "OWN" }, `Agent commission to ${who} (net of WHT)`),
-        ...(wht > 0 ? [L("20140", "C", "NGN", wht, {}, `WHT ${fmtAmt(pct)}% on agent commission – ${p.agent_id}`)] : []),
+        L(IC.DUE_TO.SETTYL, "C", "NGN", gross, {}, `IC – Settyl paid agent commission – ${p.agent_id}`, { ic_partner: "SETTYL" }),
       ];
       const diff = bookLcy != null ? r2(gross / daily - bookLcy) : 0;
-      if (diff) lines.push(L("79010", diff > 0 ? "D" : "C", "USD", Math.abs(diff), {}, `Realised FX on 20130: NGN ${fmtAmt(gross)} @ ${fmtRate(daily)} (daily) vs @ ${rateOf(gross, bookLcy)} (book)`));
+      if (diff) sp.push(L("79010", diff > 0 ? "D" : "C", "USD", Math.abs(diff), {}, `Realised FX on 20130: NGN ${fmtAmt(gross)} @ ${fmtRate(daily)} (daily) vs @ ${rateOf(gross, bookLcy)} (book)`));
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route },
-        documents: [{ company: "STABYL-PAY", lines }],
+        documents: [
+          { company: "SETTYL", lines: settyl },
+          { company: "STABYL-PAY", lines: sp },
+        ],
         headline: { amount: gross, currency: "NGN", counterparty: p.agent_name || p.agent_id },
-        memo: { title: "Agent commission", rows: [["Gross commission (20130)", gross, "NGN"], [`WHT ${fmtAmt(pct)}% (20140)`, wht, "NGN"], ["Paid to the agent (10210)", net, "NGN"]] },
+        memo: {
+          title: "Agent commission",
+          rows: [
+            ["Gross commission (20130)", gross, "NGN"],
+            [`WHT ${fmtAmt(pct)}%${whtCode ? ` ${whtCode.code}` : ""} (Settyl 20170)`, wht, "NGN"],
+            ["Paid to the agent by Settyl (10131)", net, "NGN"],
+            ["Owed to Settyl (13014 / 13011)", gross, "NGN"],
+          ],
+        },
       };
     },
   },
@@ -1428,26 +1504,39 @@ export const RULES = [
     product: "OTC",
     title: "Route A: Bridge pays the beneficiary",
     description:
-      "Bridge pays the payee from Stabyl's USD at Bridge: Dr 21020 / Cr 10330 (OWN). Bridge bills its fee monthly, so the fee is accrued: Dr 50130 / Cr 20120. It's the order form's fee on the value date for the payment_rail: WIRE $10, SWIFT 0.05% + $20 a payment, ACH or FPS $0.50. A payout from OUSD (source_asset, OUSD by default) gets its orchestration fee credited in full; any other source is charged it (0.05% from 13 Oct 2026). From OUSD both lines show, as the invoice bills them: the Orchestration Volume Fee % (Dr 50130 / Cr 20120) and the Open USD – Discounted Token Orchestration Volume Credit (Dr 20120 / Cr 50130), which net to nothing. bridge_fee_usd overrides the fee. Before posting, the console warns if the payout would take Stabyl's own USD at Bridge (10330, HOLDER = OWN) below the Bridge float minimum set under OTC charges.",
+      "Bridge pays the payee from Stabyl's USD at Bridge: Dr 21020 / Cr 10330 (OWN). Bridge bills its fee monthly, so the fee is accrued: Dr 50130 / Cr 20120. It's the order form's fee on the value date for the payment_rail: WIRE $10, SWIFT 0.05% + $20 a payment, ACH or FPS $0.50. A payout from OUSD (source_asset, OUSD by default) gets its orchestration fee credited in full; any other source is charged it (0.05% from 13 Oct 2026). From OUSD both lines show, as the invoice bills them: the Orchestration Volume Fee % (Dr 50130 / Cr 20120) and the Open USD – Discounted Token Orchestration Volume Credit (Dr 20120 / Cr 50130), which net to nothing. bridge_fee_usd overrides the fee. Before posting, the console warns if the payout would take Stabyl's own USD at Bridge (10330, HOLDER = OWN) below the Bridge float minimum set under OTC charges. On NGN-GBP, Bridge pays pounds by Faster Payments (FPS by default, or SWIFT). gbp_amount is the GBP delivered, which clears 21023 at its book rate (the move to the day's rate goes to 79010), and usd_amount is the USD Bridge spent. The gap from the GBP at the day's mid rate is Bridge's exchange charge (Dr 50135).",
     entities: ["STABYL-PAY"],
     required: ["usd_amount"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, payment_rail: "WIRE", source_asset: "OUSD", payments: 1, beneficiary: "Shenzhen Parts Co.", route: "A", corridor: "NGN-USD" },
     build(p, ctx) {
       const usd = num(p.usd_amount);
-      const rail = paymentRailOf(p);
+      const rail = bridgeRailOf(p);
       const payments = num(p.payments, 1);
       const source = String(p.source_asset || "OUSD").toUpperCase();
       const fee = bridgeAccrual(p, ctx, { kind: "PAYOUT", rail, usd, sourceAsset: source, payments, orchestrated: source !== "USD" });
+      const feeRows = [["Payment rail", rail, ""], ...feeMemo(fee), ["Fee accrued (50130)", fee.total, "USD"]];
+      const to = `Payout to ${p.beneficiary || "beneficiary"}`;
+      // GBP: 21023 clears in GBP, 10330 gives the USD Bridge spent, the gap is its exchange charge
+      if (payCcy(p) !== "USD") {
+        checkPayRoute(p);
+        const fx = bridgeFxOf(p, ctx);
+        return {
+          common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "BRIDGE" },
+          documents: [{ company: "STABYL-PAY", lines: [...payoutDebit(p, fx.amt, to, ctx), L("10330", "C", "USD", fx.usd, { HOLDER: "OWN" }, `Bridge payout (${rail}, ${fx.ccy})`), ...bridgeFxLine(fx, false, "Bridge exchange", source === "USD" ? "USD" : "OUSD"), ...bridgeFeeLines(fee, {}, `Bridge ${rail} payout fee`)] }],
+          headline: { amount: fx.amt, currency: fx.ccy, counterparty: p.beneficiary },
+          memo: { title: `Bridge ${fx.ccy} payout: exchange and fee (fee accrued to 20120, invoiced monthly)`, rows: [...bridgeFxMemo(fx), ...feeRows] },
+        };
+      }
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "BRIDGE" },
         documents: [
           {
             company: "STABYL-PAY",
-            lines: [...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"}`), L("10330", "C", "USD", usd, { HOLDER: "OWN" }, `Bridge payout (${rail})`), ...bridgeFeeLines(fee, {}, `Bridge ${rail} payout fee`)],
+            lines: [...payoutDebit(p, usd, to), L("10330", "C", "USD", usd, { HOLDER: "OWN" }, `Bridge payout (${rail})`), ...bridgeFeeLines(fee, {}, `Bridge ${rail} payout fee`)],
           },
         ],
         headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
-        memo: { title: "Bridge fee (accrued to 20120, invoiced monthly)", rows: [["Payment rail", rail, ""], ...feeMemo(fee), ["Fee accrued (50130)", fee.total, "USD"]] },
+        memo: { title: "Bridge fee (accrued to 20120, invoiced monthly)", rows: feeRows },
       };
     },
   },
@@ -2018,10 +2107,11 @@ export const RULES = [
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", beneficiary: "Shenzhen Parts Co.", reason: "Beneficiary account closed" },
     build(p, ctx) {
       const usd = r2(num(p.usd_amount));
-      const { rail, documents } = payoutLeg(p, usd, "returned", p.reason ? `Payout returned: ${p.reason}` : "Payout returned", 0, ctx);
+      const { rail, documents, memo } = payoutLeg(p, usd, "returned", p.reason ? `Payout returned: ${p.reason}` : "Payout returned", 0, ctx);
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: rail },
         documents,
+        memo: memo?.length ? { title: "Bridge GBP return: exchange", rows: memo } : null,
         headline: { amount: usd, currency: "USD", counterparty: p.beneficiary || rail },
       };
     },
@@ -2046,7 +2136,7 @@ export const RULES = [
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: rail },
         documents,
-        memo: memo?.length ? { title: "Mercury fee", rows: memo } : null,
+        memo: memo?.length ? { title: isBridgeFx(p) ? "Bridge GBP payout: exchange" : "Mercury fee", rows: memo } : null,
         headline: { amount: usd, currency: "USD", counterparty: payee === "CLIENT" ? p.client_name || p.client_id || "Client" : p.beneficiary },
       };
     },
@@ -3353,7 +3443,7 @@ export const RULES = [
     step: "MJ",
     product: null,
     title: "Manual journal",
-    description: "A journal keyed by finance, for accruals, allocations and corrections. It goes through the same checks as platform events and always needs a checker's approval. document_no (optional, up to 20 characters) posts it under a Document No. you choose, such as a correction filed with its trade (STB-1765843200-FWD). That number can't already be in use.",
+    description: "A journal keyed by finance, for accruals, allocations and corrections. It goes through the same checks as platform events and always needs a checker's approval. document_no (optional, up to 20 characters) posts it under a Document No. you choose, such as a correction filed with its trade (STB-1765843200-FWD). That number can't already be in use.\n\nTax: a line can carry tax_code, one of the company's tax codes. A GST/HST or VAT code treats the line's amount as tax-inclusive and carves the tax out to the tax account; null leaves the account's default code off (revenue accounts default to the company's exempt code). A line on a WHT account carries the WHT code and wht_base, the gross it was deducted from.",
     entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
     required: ["company", "lines"],
     sample: {
@@ -3374,7 +3464,13 @@ export const RULES = [
           num(l.debit) > 0 ? num(l.debit) : num(l.credit),
           l.dims || {},
           l.description || p.narration || "",
-          l.lcy != null ? { lcy: num(l.lcy) } : {},
+          {
+            ...(l.lcy != null ? { lcy: num(l.lcy) } : {}),
+            // A line's tax code (domain.js TAX_CODES): a GST/HST or VAT code carves the tax out of
+            // the line; null leaves the account's default off; a WHT code needs wht_base, the gross
+            ...(l.tax_code !== undefined ? { tax_code: l.tax_code || null } : {}),
+            ...(l.wht_base != null ? { wht_base: num(l.wht_base) } : {}),
+          },
         ),
       );
       return {

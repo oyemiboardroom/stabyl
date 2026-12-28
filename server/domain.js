@@ -83,6 +83,10 @@ export const ACCOUNTS = [
   A("11650", "cNGN Redemption Receivable", SP, "NGN"),
   A("11710", "Credit Trade Receivable", SP, null, ["ASSET"]),
   A("11810", "Conversion Provider Receivable", SP, null, ["ASSET", "RAIL"]),
+  // Tax (tax framework): input tax and WHT suffered, per company (TAX_CODES)
+  A("11950", "Sales Tax Receivable (GST/HST ITC)", ["STABYL-PAY", "STABYL-INC"], null, [], { purpose: "Input tax credits on purchases (purchase tax codes)" }),
+  A("11960", "VAT Input", ST, "NGN", [], { purpose: "Nigerian input VAT on purchases (purchase tax codes)" }),
+  A("11970", "WHT Receivable", ST, "NGN", [], { purpose: "WHT deducted from Settyl's income by its payers, until credit notes are used" }),
   A("11910", "FX Forward Contracts – Fair Value", SP, null, [], { purpose: "Month-end mark-to-market of open rate locks settling later than T+2 (not regular-way); reverses on the 1st" }),
   // Intercompany: 13010 totals one Due From and one Due To account per counterparty entity.
   // Each company holds the four accounts for its two counterparties (also used by MEM Intercompany Setup).
@@ -96,7 +100,10 @@ export const ACCOUNTS = [
   // Liabilities
   A("20110", "Accounts Payable – Trade", ALL, null),
   A("20130", "Agent Commissions Payable", SP, "NGN", ["AGENT"], { purpose: "OTC agent commission accrued at each conversion (C3), per agent, until the trade's commission is paid (AC)" }),
-  A("20140", "Withholding Tax Payable", SP, "NGN", [], { purpose: "WHT deducted from agent commission (AC), until it is remitted to FIRS" }),
+  A("20140", "Withholding Tax Payable", SP, "NGN", [], { purpose: "No longer posted: agent WHT is deducted by Settyl (20170), which pays the agents. Kept for history" }),
+  A("20150", "Sales Tax Payable (GST/HST)", ["STABYL-PAY", "STABYL-INC"], null, [], { purpose: "Output GST/HST (sales tax codes), until filed and paid" }),
+  A("20160", "VAT Output", ST, "NGN", [], { purpose: "Nigerian output VAT (sales tax codes), until remitted to FIRS" }),
+  A("20170", "WHT Payable", ST, "NGN", [], { purpose: "WHT Settyl deducts from payments (agent commission, AC), until remitted to FIRS" }),
   A("20120", "Accrued Bridge Fees", SP, "USD", [], { purpose: "Bridge fees accrued per transaction and the monthly minimum, until Bridge's monthly invoice moves them to 20110" }),
   A("21010", "Customer Funds Payable – NGN", SP, "NGN"),
   A("21011", "Customer Funds Payable – USD", SP, null, ["ASSET"], { purpose: "No longer posted: the USD-NGN OTC corridor (C2 at Bridge, U1–U4) is retired; client USD comes in as a Stabyl Pro on-ramp (D6). Kept for history" }),
@@ -189,10 +196,11 @@ export const STATEMENT_LINES = [
   { parent: ["Assets", "Current Assets"], name: "Client Money Accounts", after: "Exchange and Partner Balances", cashFlow: "operating", accounts: ["10410", "10450"] },
   { parent: ["Assets", "Current Assets"], name: "Digital Assets (Stablecoins)", after: "Client Money Accounts", cashFlow: "operating", accounts: ["10321", "10322", "10323", "10324", "10325", "10326", "10340", "10411"] },
   { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11011", "11110", "11510", "11511", "11512", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
-  { parent: ["Assets", "Current Assets"], name: "Derivative Assets", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11910"] },
+  { parent: ["Assets", "Current Assets"], name: "Tax Receivables", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11950", "11960", "11970"] },
+  { parent: ["Assets", "Current Assets"], name: "Derivative Assets", after: "Tax Receivables", cashFlow: "operating", accounts: ["11910"] },
   { parent: ["Assets", "Current Assets"], name: "Intercompany Receivables", after: "Derivative Assets", cashFlow: "operating", accounts: ["13011", "13013", "13015"] },
   // Balance sheet: liabilities
-  { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "20130", "20140", "21510", "25020"] },
+  { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "20130", "20140", "20150", "20160", "20170", "21510", "25020"] },
   { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21022", "21023", "21110", "21120"] },
   { parent: ["Liabilities"], name: "Intercompany Payables", after: "Client Funds Payable", cashFlow: "operating", accounts: ["13012", "13014", "13016"] },
   { parent: ["Liabilities"], name: "Related-Party Borrowings", after: "Intercompany Payables", cashFlow: "financing", accounts: ["25010"] },
@@ -220,6 +228,137 @@ export const STATEMENT_LINES = [
 ];
 
 export const statementLineOf = (no) => STATEMENT_LINES.find((l) => l.accounts.includes(no));
+
+// ── Statutory consolidation (BC consolidation company) ──────────────────────────────────────
+// MEM stays the day-to-day group view and the console's group trial balance the management view
+// at one closing rate. The statutory group accounts come from a BC consolidation company in the
+// same environment: each Stabyl company is a business unit, translated by BC's Consolidate run
+// (P&L at the month's average rate, balance sheet at the closing rate, equity at historical rates).
+export const GROUP_COMPANY = { id: "STABYL-GROUP", name: "Stabyl Group", lcy: "USD" };
+
+// One business unit per Stabyl company (code = company id). A company whose LCY is the group's has
+// no currency on its business unit. The UK entity becomes a business unit once it is in COMPANIES.
+export const BUSINESS_UNITS = COMPANIES.map((c) => ({ code: c.id, company: c.id, currency: c.lcy === GROUP_COMPANY.lcy ? "" : c.lcy }));
+
+// Intercompany balances eliminate per pair of companies: both sides' Due From / Due To accounts
+// consolidate into one account for the pair, which nets to zero once consolidated. A balance left
+// on it is an intercompany mismatch (the otc.intercompany control finds which journal).
+export const IC_ELIMINATIONS = [
+  { account: "13091", pair: ["STABYL-PAY", "SETTYL"] },
+  { account: "13092", pair: ["STABYL-PAY", "STABYL-INC"] },
+  { account: "13093", pair: ["SETTYL", "STABYL-INC"] },
+];
+// Intercompany recharges: Settyl's income (40510, 40520) against Stabyl Payments' cost (50150,
+// 50160) consolidate into one account, as the management view eliminates them. These accounts take
+// only intercompany recharges (rules C5 and P7). What's left on 49900 is the translation difference
+// between Settyl's income at the average rate and Stabyl Payments' cost at its daily rates.
+export const IC_RECHARGE_ACCOUNTS = ["40510", "40520", "50150", "50160"];
+export const IC_RECHARGE_ELIMINATION = "49900";
+// Where BC posts translation differences (every exch. rate gains/losses account on a business
+// unit) and consolidation rounding (the business unit's Residual Account)
+export const CTA_ACCOUNT = "30050";
+export const CONSOLIDATION_RESIDUAL = "30090";
+
+// Accounts only the consolidation company holds
+export const GROUP_ACCOUNTS = [
+  { no: "13090", name: "Intercompany Eliminations", type: "Total", totaling: "13091..13099", category: "asset" },
+  { no: "13091", name: "IC Elimination – Stabyl Payments / Settyl", type: "Posting", category: "asset", indentation: 1 },
+  { no: "13092", name: "IC Elimination – Stabyl Payments / Stabyl, Inc.", type: "Posting", category: "asset", indentation: 1 },
+  { no: "13093", name: "IC Elimination – Settyl / Stabyl, Inc.", type: "Posting", category: "asset", indentation: 1 },
+  { no: CTA_ACCOUNT, name: "Cumulative Translation Adjustment", type: "Posting", category: "equity" },
+  { no: CONSOLIDATION_RESIDUAL, name: "Consolidation Residual", type: "Posting", category: "equity" },
+  { no: IC_RECHARGE_ELIMINATION, name: "Intercompany Recharges – Eliminations", type: "Posting", category: "revenue" },
+];
+
+/** The consolidation company's account a company's account consolidates into. */
+export function consolidationAccountOf(companyId, no) {
+  const a = accountByNo(no);
+  if (a?.intercompany && a.counterparty) {
+    const hit = IC_ELIMINATIONS.find((e) => e.pair.includes(companyId) && e.pair.includes(a.counterparty) && companyId !== a.counterparty);
+    return hit ? hit.account : null;
+  }
+  if (IC_RECHARGE_ACCOUNTS.includes(no)) return IC_RECHARGE_ELIMINATION;
+  return no;
+}
+
+/**
+ * How BC translates an account in the Consolidate run: income statement at the month's average
+ * rate (set by hand on the business unit), balance sheet at the closing rate, equity at the
+ * historical rate of each entry. Values as the Stabyl G/L account API takes them.
+ */
+export function translationMethodOf(no) {
+  const a = accountByNo(no);
+  const cat = a?.category || categoryOf(no);
+  if (cat === "revenue" || cat === "expense") return "averageRate";
+  if (cat === "equity") return "historicalRate";
+  return "closingRate";
+}
+
+/** The consolidation company's chart: every account something consolidates into, plus its own. */
+export function groupChart() {
+  const out = new Map();
+  for (const c of COMPANIES)
+    for (const a of ACCOUNTS.filter((x) => x.type === "Posting" && x.companies.includes(c.id))) {
+      const to = consolidationAccountOf(c.id, a.no);
+      if (to === a.no && !out.has(to)) out.set(to, { no: a.no, name: a.name, type: "Posting", category: a.category });
+    }
+  for (const a of GROUP_ACCOUNTS) out.set(a.no, a);
+  return [...out.values()].sort((x, y) => x.no.localeCompare(y.no));
+}
+
+// Statement lines of the consolidation company: the Stabyl lines (a line is only created where
+// the company holds one of its accounts, so the intercompany lines drop out) plus its own.
+export const GROUP_STATEMENT_LINES = [
+  ...STATEMENT_LINES,
+  { parent: ["Assets", "Current Assets"], name: "Intercompany Eliminations", after: "Intercompany Receivables", cashFlow: "operating", accounts: ["13091", "13092", "13093"] },
+  { parent: ["Equity"], name: "Cumulative Translation Adjustment", after: "Common Stock", accounts: [CTA_ACCOUNT, CONSOLIDATION_RESIDUAL] },
+  { parent: ["Income"], name: "Intercompany Recharge Eliminations", after: "Intercompany Service Income", accounts: [IC_RECHARGE_ELIMINATION] },
+];
+
+// ── Tax framework ────────────────────────────────────────────────────────────────────────────
+// One BC environment (Canadian localization) holds every company, so each company maps its tax
+// codes onto the same North American sales-tax objects: a tax jurisdiction, tax area and tax group
+// per code, with a tax detail for the rate. The engine works out the tax and posts explicit tax
+// lines (engine.js); BC gets the tax fields on the base line and writes its own tax entries, which
+// the tax control (controls/tax.js) compares with the engine's lines. Amounts are tax-inclusive:
+// the engine carves the tax out of a line, so cash and client lines never change.
+//   kind: tax (GST/HST, VAT, sales tax: output tax to `payable` on a revenue line, input tax to
+//         `receivable` on any other line, see taxDirection), or wht (withholding tax: rules post it
+//         as an explicit deduction line; BC has no WHT, so no tax fields go)
+//   rate: a fraction (0.13 = 13%). exempt: a zero-rated or exempt supply, reported as such
+// Codes are at most 10 characters: BC's Tax Group and Tax Area codes are Code[20], jurisdiction Code[10].
+const TX = (code, kind, rate, extra) => ({ code, kind, rate, exempt: rate === 0, taxGroup: code, taxArea: code, jurisdiction: code, ...extra });
+export const TAX_CODES = {
+  "STABYL-PAY": [
+    TX("CA-EXEMPT", "tax", 0, { name: "Canada – exempt financial service", payable: "20150", receivable: "11950", country: "CA" }),
+    TX("CA-GST5", "tax", 0.05, { name: "Canada – GST 5%", payable: "20150", receivable: "11950", country: "CA" }),
+    TX("CA-HST13", "tax", 0.13, { name: "Canada – HST 13% (Ontario)", payable: "20150", receivable: "11950", country: "CA" }),
+  ],
+  SETTYL: [
+    TX("NG-VAT7.5", "tax", 0.075, { name: "Nigeria – VAT 7.5%", payable: "20160", receivable: "11960", country: "NG" }),
+    TX("NG-EXEMPT", "tax", 0, { name: "Nigeria – VAT exempt", payable: "20160", receivable: "11960", country: "NG" }),
+    TX("NG-WHT5", "wht", 0.05, { name: "Nigeria – WHT 5%", payable: "20170", receivable: "11970", country: "NG" }),
+    TX("NG-WHT10", "wht", 0.1, { name: "Nigeria – WHT 10%", payable: "20170", receivable: "11970", country: "NG" }),
+  ],
+  "STABYL-INC": [TX("US-NONTAX", "tax", 0, { name: "United States – non-taxable", payable: "20150", receivable: "11950", country: "US" })],
+};
+// Output tax on a supply (revenue line, BC Gen. Posting Type Sale), input tax on anything else (Purchase)
+export const taxDirection = (account) => (account?.category === "revenue" ? "output" : "input");
+export const taxCodesFor = (companyId) => TAX_CODES[companyId] || [];
+export const taxCodeOf = (companyId, code) => taxCodesFor(companyId).find((t) => t.code === code) || null;
+// The WHT code for a percentage (AC's wht_pct): NG-WHT5 for 5
+export const whtCodeFor = (companyId, pct) => taxCodesFor(companyId).find((t) => t.kind === "wht" && Math.abs(t.rate * 100 - Number(pct)) < 1e-9) || null;
+
+// Default tax code per company and account: the code a line on that account carries unless the
+// rule line sets tax_code (null switches the default off). Every revenue account starts on its
+// company's exempt or non-taxable code until the advisors' tax matrix is signed off; swapping one
+// for a taxable code is a one-line change here. Expense accounts get none: input tax applies only
+// where the matrix sets a purchase code.
+const EXEMPT_DEFAULT = { "STABYL-PAY": "CA-EXEMPT", SETTYL: "NG-EXEMPT", "STABYL-INC": "US-NONTAX" };
+export const TAX_DEFAULTS = Object.fromEntries(
+  COMPANIES.map((c) => [c.id, Object.fromEntries(ACCOUNTS.filter((a) => a.type === "Posting" && a.category === "revenue" && a.companies.includes(c.id)).map((a) => [a.no, EXEMPT_DEFAULT[c.id]]))]),
+);
+export const TAX_ACCOUNTS = [...new Set(Object.values(TAX_CODES).flat().flatMap((t) => [t.payable, t.receivable]))];
 
 export const COMPANY_DIM = "COMPANY"; // Global Dimension 1 in BC
 

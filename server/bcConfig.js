@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { COMPANIES } from "./domain.js";
+import { COMPANIES, GROUP_COMPANY } from "./domain.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ENV_FILE = path.join(ROOT, ".env");
@@ -31,7 +31,27 @@ export const bcConfig = {
   requireMem: env("BC_REQUIRE_MEM", "false").toLowerCase() === "true",
   // Stabyl company id -> BC company name or GUID (defaults to the legal name in domain.js)
   companies: Object.fromEntries(COMPANIES.map((c) => [c.id, env(companyEnvKey(c.id), c.name)])),
+  // Tax (domain.js TAX_CODES). How BC reads the Amount of a journal line that carries tax fields:
+  // "gross" (tax-inclusive: BC carves the tax out to the jurisdiction's tax account) or "net" (BC
+  // adds the tax on top). Settled by posting one taxed line by hand (docs/BC-SETUP.md, step 2d).
+  // Send BC the tax fields (extension 1.0.0.14+ and bc:setup's tax objects needed). Off: the
+  // engine's tax lines go as plain G/L lines and BC writes no tax entries.
+  sendTax: env("BC_SEND_TAX", "false").toLowerCase() === "true",
+  taxAmountBasis: env("BC_TAX_AMOUNT_BASIS", "gross").toLowerCase() === "net" ? "net" : "gross",
+  // Posting groups sent with every taxed line, if the localization needs them (blank: not sent)
+  taxPostingGroups: {
+    genBusPostingGroup: env("BC_TAX_GEN_BUS_POSTING_GROUP"),
+    genProdPostingGroup: env("BC_TAX_GEN_PROD_POSTING_GROUP"),
+    vatBusPostingGroup: env("BC_TAX_VAT_BUS_POSTING_GROUP"),
+    vatProdPostingGroup: env("BC_TAX_VAT_PROD_POSTING_GROUP"),
+  },
+  // Send the engine's tax amount (vatAmount) so BC posts exactly that, within Max. VAT Difference
+  sendTaxAmount: env("BC_TAX_SEND_AMOUNT", "false").toLowerCase() === "true",
+  // BC consolidation company (statutory group accounts), name or GUID; "off" leaves consolidation out
+  groupCompany: env(companyEnvKey(GROUP_COMPANY.id), GROUP_COMPANY.name),
 };
+
+export const consolidationOn = () => !!bcConfig.groupCompany && bcConfig.groupCompany.toLowerCase() !== "off";
 
 export const isLive = () => bcConfig.mode === "live";
 

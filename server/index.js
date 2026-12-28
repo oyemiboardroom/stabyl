@@ -13,6 +13,7 @@ import { seed } from "./seed.js";
 import { oxrConfigured } from "./oxr.js";
 import { RATE_HISTORY_FROM, setManualRates, syncRateHistory } from "./rateHistory.js";
 import { loadClosedRatesIntoBc } from "./bcRates.js";
+import { consolidationEliminations, getConsolidationRates, setConsolidationRates } from "./consolidation.js";
 import { waitUntil } from "@vercel/functions";
 
 const PORT = Number(process.env.PORT || 8787);
@@ -234,10 +235,20 @@ route("GET", "/api/v1/trial-balance", ({ query }) => svc.trialBalance(query.comp
 // Management accounts: ?company=STABYL-PAY|SETTYL|STABYL-INC|GROUP&from=YYYY-MM-DD&to=YYYY-MM-DD
 route("GET", "/api/v1/management-accounts", ({ query }) => svc.managementAccounts(query));
 route("GET", "/api/v1/client-profitability", ({ query }) => svc.clientProfitability(query));
+// Tax report: ?company=STABYL-PAY|SETTYL|STABYL-INC&from=YYYY-MM-DD&to=YYYY-MM-DD (default year to date)
+route("GET", "/api/v1/tax/report", ({ query }) => svc.taxReport(query));
 route("GET", "/api/v1/controls/client-funds", () => svc.clientFunds());
 route("GET", "/api/v1/controls/intercompany", () => svc.intercompany());
 route("GET", "/api/v1/controls/fx-residuals", () => svc.fxResiduals());
 route("GET", "/api/v1/controls/bc-fx-reconciliation", ({ query }) => svc.bcFxReconciliation(query.as_of));
+// Statutory consolidation (BC consolidation company Stabyl Group): the business units' average and
+// closing rates for a month from the rate history, set on the business units in BC; and after the
+// Consolidate run, the intercompany elimination accounts 13091–13093 must net to zero
+route("GET", "/api/v1/consolidation/rates", ({ query }) => getConsolidationRates(store.get(), query.month));
+route("POST", "/api/v1/consolidation/rates", ({ body }) => setConsolidationRates(store.get(), body?.month, { force: body?.force === true }), { perm: "settings" });
+route("GET", "/api/v1/controls/consolidation-eliminations", ({ query }) => consolidationEliminations(query.as_of));
+// Tax: the engine's tax lines against BC's tax entries (GST/HST, VAT) and WHT balances, ?month=YYYY-MM
+route("GET", "/api/v1/controls/tax-reconciliation", ({ query }) => svc.taxReconciliation(query.month));
 route("GET", "/api/v1/controls/locked-quotes", ({ query }) => svc.lockedQuotes(query?.as_of || undefined));
 route("GET", "/api/v1/controls/treasury", ({ query }) => svc.treasury(query?.as_of || undefined));
 route("GET", "/api/v1/controls/cngn", ({ query }) => svc.cngn(query?.as_of || undefined));

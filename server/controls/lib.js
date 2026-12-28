@@ -24,7 +24,7 @@ export const DEFAULT_CONTROL_SETTINGS = {
   usd_tolerance: 0.01, // USD: payouts, LPs, Bridge
   asset_tolerance: 0.01, // stablecoin units: wallets
   execution_variance_alert_bps: 25, // 40190 ÷ USD volume, by route, rail and day
-  route_margin_target_bps: {}, // { A: 60, "B-DIRECT": 45, … }: the pricing model, per route
+  route_margin_target_bps: { A: 60, "B-DIRECT": 45 }, // the pricing model, per route (B-VIA, B-INC: none yet); null drops a route's target
   fx_sanity_tolerance_usd: 100, // |79010| with PRODUCT = OTC, per company in USD
   payout_ageing_business_days: 2, // 21020 items older than T+2
   recon_item_alert_days: 5, // an unmatched line, or an item under investigation, older than this alerts
@@ -35,7 +35,9 @@ export function controlSettings(state) {
   const { bridge_fee, ...s } = state.settings?.controls || {}; // bridge_fee: the flat schedule before the dated order form
   // The Bridge order form is set with the OTC charges (Accounts → Rates & BC), which the postings use too
   const sched = state.settings?.otcCharges?.bridgeFeeSchedule;
-  return { ...DEFAULT_CONTROL_SETTINGS, ...s, bridge_fee_schedule: Array.isArray(sched) && sched.length ? sched : BRIDGE_FEE_SCHEDULE };
+  // Route targets merge by route over the defaults, so a saved {} doesn't hide them
+  const targets = Object.fromEntries(Object.entries({ ...DEFAULT_CONTROL_SETTINGS.route_margin_target_bps, ...(s.route_margin_target_bps || {}) }).filter(([, v]) => v !== null && v !== ""));
+  return { ...DEFAULT_CONTROL_SETTINGS, ...s, route_margin_target_bps: targets, bridge_fee_schedule: Array.isArray(sched) && sched.length ? sched : BRIDGE_FEE_SCHEDULE };
 }
 
 /**

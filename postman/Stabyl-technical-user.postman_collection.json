@@ -2,7 +2,7 @@
   "info": {
     "name": "Stabyl GL – technical user",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Tests the technical user (stabyl-platform) against the Stabyl GL staging API.\n\nSet up: an admin issues the key in the console (Users → stabyl-platform → Issue key). In Postman, create an environment with a variable `apiKey` (type: secret) holding it, and select that environment. Don't save the key in this collection.\n\nRun the folders in order. Folders 1–3 change nothing in Business Central. Folder 4 posts to Business Central on whatever environment `baseUrl` points at: 4a records a rate lock (C1, no G/L entry); 4b posts the client's deposit (C2) for that trade to BC.\n\nFolder 7 posts the full treasury cycle (BR1, BR3, OS2–OS6) to Business Central and reconciles it: run it against a local server with BC_MODE=live (postman/environments/local)."
+    "description": "Tests the technical user (stabyl-platform) against the Stabyl GL staging API.\n\nSet up: an admin issues the key in the console (Users → stabyl-platform → Issue key). In Postman, create an environment with a variable `apiKey` (type: secret) holding it, and select that environment. Don't save the key in this collection.\n\nRun the folders in order. Folders 1–3 change nothing in Business Central. Folder 4 posts to Business Central on whatever environment `baseUrl` points at: 4a records a rate lock (C1, no G/L entry); 4b posts the client's deposit (C2) for that trade to BC.\n\nFolder 7 posts the full treasury cycle (BR1, BR3, OS2–OS6) to Business Central and reconciles it: run it against a local server with BC_MODE=live (postman/environments/local).\n\nFolder 9 is the month-end consolidation in Stabyl Group: the month's translation rates (read, then set on the business units in BC) and the elimination check after the run."
   },
   "auth": {
     "type": "bearer",
@@ -64,6 +64,26 @@
     },
     {
       "key": "treasuryReconBefore",
+      "value": ""
+    },
+    {
+      "key": "consolMonth",
+      "value": ""
+    },
+    {
+      "key": "consolMonthEnd",
+      "value": ""
+    },
+    {
+      "key": "taxMonth",
+      "value": ""
+    },
+    {
+      "key": "taxFrom",
+      "value": ""
+    },
+    {
+      "key": "taxTo",
       "value": ""
     }
   ],
@@ -1488,6 +1508,349 @@
                   "language": "json"
                 }
               }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "9 Consolidation (month-end, Stabyl Group)",
+      "description": "Statutory consolidation in the BC consolidation company Stabyl Group (docs/BC-SETUP.md step 2c), for the month just closed. Run it after that month's revaluation is posted (and its reversal staged).\n\n1. Read the month's translation rates from the console's rate history: each business unit's average rate (Income Currency Factor) and closing rate (Balance Currency Factor), in units of its currency per USD. USD business units aren't translated.\n2. Set them on the business units in BC (live mode; simulated returns applied: false). Refused with 409 while a day of the month isn't closed in the rate history; send force: true to average the days there are.\n3. Run consolidation in BC (a person, in Stabyl Group), then check the eliminations: 13091–13093 must net to zero. A balance is an intercompany mismatch between that pair; reconcile it with the Intercompany control.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// the month just closed, and its last day",
+              "const d = new Date();",
+              "const first = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1));",
+              "const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 0));",
+              "pm.collectionVariables.set(\"consolMonth\", first.toISOString().slice(0, 7));",
+              "pm.collectionVariables.set(\"consolMonthEnd\", last.toISOString().slice(0, 10));"
+            ]
+          }
+        }
+      ],
+      "item": [
+        {
+          "name": "Translation rates for the month",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"one business unit per Stabyl company\", () => pm.expect(r.business_units.map((u) => u.code)).to.eql([\"STABYL-PAY\", \"SETTYL\", \"STABYL-INC\"]));",
+                  "pm.test(\"USD business units aren't translated\", () => r.business_units.filter((u) => u.currency === \"USD\").forEach((u) => pm.expect([u.translated, u.average_rate, u.closing_rate]).to.eql([false, 1, 1])));",
+                  "const st = r.business_units.find((u) => u.code === \"SETTYL\");",
+                  "pm.test(\"Settyl translated from NGN; rates present once the month has days\", () => { pm.expect(st.currency).to.eql(\"NGN\"); if (st.days_averaged) pm.expect(st.average_rate).to.be.above(0); });",
+                  "pm.test(\"missing_days lists what keeps the month open\", () => pm.expect(r.complete).to.eql(r.missing_days.length === 0));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "The month's average and closing rate per business unit, from the console's rate history (the CBN for NGN, the same source as the daily rates). In live mode each unit also shows what BC holds (bc).",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/consolidation/rates?month={{consolMonth}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "consolidation",
+                "rates"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "{{consolMonth}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Set the rates on the business units",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"set, or refused while the month isn't closed (409)\", () => pm.expect(pm.response.code).to.be.oneOf([200, 409]));",
+                  "if (pm.response.code === 200) {",
+                  "  const r = pm.response.json();",
+                  "  const st = r.business_units.find((u) => u.code === \"SETTYL\");",
+                  "  pm.test(\"Settyl has an average and a closing rate\", () => { pm.expect(st.average_rate).to.be.above(0); pm.expect(st.closing_rate).to.be.above(0); });",
+                  "  if (r.applied) pm.test(\"BC holds them as Income / Balance Currency Factor\", () => pm.expect([st.bc.income_currency_factor, st.bc.balance_currency_factor]).to.eql([st.average_rate, st.closing_rate]));",
+                  "} else pm.test(\"says which days are missing\", () => pm.expect(pm.response.json().error.message).to.match(/closed|closing rate/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "description": "Writes the month's average rate (Income Currency Factor) and closing rate (Balance Currency Factor) to each foreign-currency business unit in Stabyl Group. Needs the settings permission. Simulated mode computes them and returns applied: false.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"month\": \"{{consolMonth}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/consolidation/rates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "consolidation",
+                "rates"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Eliminations after consolidation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "if (r.skipped) pm.test(\"simulated: nothing to check in BC\", () => pm.expect(r.pass).to.eql(true));",
+                  "else {",
+                  "  pm.test(\"one row per company pair\", () => pm.expect(r.rows.map((x) => x.account_no)).to.eql([\"13091\", \"13092\", \"13093\"]));",
+                  "  pm.test(\"13091–13093 net to zero\", () => pm.expect(r.rows.filter((x) => !x.pass).map((x) => `${x.account_no} ${x.balance}: ${x.explain}`)).to.eql([]));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Balances of the elimination accounts in Stabyl Group up to as_of, per business unit. 13091 (Stabyl Payments / Settyl), 13092 (Stabyl Payments / Stabyl, Inc.) and 13093 (Settyl / Stabyl, Inc.) must be zero within 1 USD. 49900 (intercompany recharges) keeps the translation difference and is only reported.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/consolidation-eliminations?as_of={{consolMonthEnd}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "consolidation-eliminations"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{consolMonthEnd}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "10 Tax (month-end)",
+      "description": "The tax framework (README, Tax): every revenue line carries its company's tax code, a GST/HST or VAT code carves the tax out onto the tax account, and Settyl deducts WHT from the agent commission it pays (20170). For the month just closed:\n\n1. The tax report per company: supplies, output and input tax and WHT by tax code, in LCY, and in CAD for Stabyl Payments (its GST/HST return is filed in CAD).\n2. The tax.lines control: the console's tax lines still match their rates, and nothing posts to a tax account without a tax code.\n3. Reconcile with BC (live): GST/HST and VAT against BC's tax entries, WHT against BC's WHT accounts. Needs extension 1.0.0.15, bc:setup's tax objects and BC_SEND_TAX=true for the tax entries.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// the month just closed: first and last day",
+              "const d = new Date();",
+              "const first = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1));",
+              "const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 0));",
+              "pm.collectionVariables.set(\"taxMonth\", first.toISOString().slice(0, 7));",
+              "pm.collectionVariables.set(\"taxFrom\", first.toISOString().slice(0, 10));",
+              "pm.collectionVariables.set(\"taxTo\", last.toISOString().slice(0, 10));"
+            ]
+          }
+        }
+      ],
+      "item": [
+        {
+          "name": "Tax report: Stabyl Payments (USD and CAD)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test(\"USD LCY, CAD return\", () => pm.expect([t.lcy, t.return_currency]).to.eql([\"USD\", \"CAD\"]));",
+                  "pm.test(\"only Stabyl Payments' codes\", () => (t.codes || []).forEach((c) => pm.expect(c.code).to.match(/^CA-/)));",
+                  "pm.test(\"net tax payable = output − input\", () => pm.expect(Math.abs(t.totals.lcy.net_tax_payable - (t.totals.lcy.output_tax - t.totals.lcy.input_tax))).to.be.below(0.011));",
+                  "pm.test(\"every line has a CAD amount\", () => (t.lines || []).forEach((l) => pm.expect(l.return_amount, l.document_no).to.be.a(\"number\")));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Stabyl Payments' tax by code for the month, in USD and in CAD at each line's posting-date rate. Revenue is CA-EXEMPT until the tax matrix sets taxable codes.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tax/report?company=STABYL-PAY&from={{taxFrom}}&to={{taxTo}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tax",
+                "report"
+              ],
+              "query": [
+                {
+                  "key": "company",
+                  "value": "STABYL-PAY"
+                },
+                {
+                  "key": "from",
+                  "value": "{{taxFrom}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{taxTo}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Tax report: Settyl (NGN, VAT and WHT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test(\"NGN, no conversion\", () => pm.expect([t.lcy, t.return_currency]).to.eql([\"NGN\", null]));",
+                  "pm.test(\"only Settyl's codes\", () => (t.codes || []).forEach((c) => pm.expect(c.code).to.match(/^NG-/)));",
+                  "const w = (t.codes || []).filter((c) => c.kind === \"wht\");",
+                  "pm.test(\"WHT deducted is its rate of the gross it was deducted from\", () => w.forEach((c) => pm.expect(Math.abs(c.lcy.wht_deducted - c.lcy.wht_base * c.rate)).to.be.below(0.01 * c.lines + 0.01)));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Settyl's VAT and WHT by code for the month, in NGN: the source for the Nigerian VAT return and the WHT remittance to FIRS (20170).",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tax/report?company=SETTYL&from={{taxFrom}}&to={{taxTo}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tax",
+                "report"
+              ],
+              "query": [
+                {
+                  "key": "company",
+                  "value": "SETTYL"
+                },
+                {
+                  "key": "from",
+                  "value": "{{taxFrom}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{taxTo}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Tax lines control (tax.lines)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"tax lines hold\", () => pm.expect(r.rows.map((x) => `${x.company} ${x.kind}: ${x.issue}`)).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "The console's own tax lines for the month of as_of: no drift from the code's rate, and no line on a tax account (11950–11970, 20150–20170) without a tax code.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/run/tax.lines?as_of={{taxTo}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "run",
+                "tax.lines"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{taxTo}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Reconcile tax with BC",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "if (r.skipped) pm.test(\"simulated: nothing to check in BC\", () => pm.expect(r.pass).to.eql(true));",
+                  "else pm.test(\"console and BC agree\", () => pm.expect(r.rows.filter((x) => !x.pass).map((x) => `${x.company} ${x.code}: ${x.issues.join('; ')}`)).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "Live mode: per company and tax code, the console's supplies and tax against BC's tax entries (by document), and WHT against BC's net change on 20170 / 11970. Simulated mode returns skipped.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/tax-reconciliation?month={{taxMonth}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "tax-reconciliation"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "{{taxMonth}}"
+                }
+              ]
             }
           }
         }

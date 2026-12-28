@@ -13,7 +13,7 @@
 | # | Time | Scene | On-screen text | Sound |
 |---|---|---|---|---|
 | 1 Hook | 0.0–3.2 | Deep green field. ₦ counter rolls 0 → 275,862 in mono, then a serif line settles. | "₦275,862 left on the desk." / "Same dollars delivered." | Pad swells in; soft tick roll under the counter |
-| 2 Reveal | 3.2–6.6 | Trade tracker: Kanem Agro Exports · TRD-20261210-0072, fill 1 on Route A · STABYLPRO, steps C2 C3 A1 A2 posted. Cursor glides to **Arbitrage**, clicks. | Caption: "A Route A fill, coin bought at A2." | Beat enters; click |
+| 2 Reveal | 3.2–6.6 | OTC tracker: Kanem Agro Exports · TRD-20261210-0072, fill 1 on Route A · STABYLPRO, steps C2 C3 A1 A2 posted. Cursor glides to **Arbitrage**, clicks. | Caption: "A Route A fill, coin bought at A2." | Beat enters; click |
 | 3 Record | 6.6–11.4 | Arbitrage modal scales in. Naira received types 20,137,926; LP rate types 1440; route B-DIRECT, LP01. | Caption: "Sold on Stabyl Pro at 1460. LP01 sells at 1440." | Soft key ticks |
 | 4 Figures | 11.4–15.6 | Camera pushes into the dry-run table; rows land one by one; gain row lights up green. Cursor clicks **Stage A2X + C3R**. | Caption: "Dry run before anything is staged." | Bell on the gain row; click |
 | 5 Booked | 15.6–18.4 | Fill row now reads A → B-DIRECT · LP01 with A2X, C3R chips (staged); C3R journal card: Dr 11510 / Cr 10310 / Cr 40130, toast "waiting for a checker". | Caption: "Two journals. Balanced. Waiting for a checker." | Whoosh in, soft chime |

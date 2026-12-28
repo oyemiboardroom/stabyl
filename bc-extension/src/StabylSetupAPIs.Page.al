@@ -42,12 +42,40 @@ page 50103 "Stabyl G/L Account API"
                 field(accountCategory; Rec."Account Category") { Caption = 'Account Category'; Editable = false; }
                 field(accountSubcategoryEntryNo; Rec."Account Subcategory Entry No.") { Caption = 'Account Subcategory Entry No.'; }
                 field(accountSubcategory; Rec."Account Subcategory Descript.") { Caption = 'Account Subcategory'; Editable = false; }
+                // Consolidation (from 1.0.0.14): the Stabyl Group account this one consolidates into,
+                // and how BC's Consolidate run translates it
+                field(consolDebitAccount; Rec."Consol. Debit Acc.") { Caption = 'Consol. Debit Acc.'; }
+                field(consolCreditAccount; Rec."Consol. Credit Acc.") { Caption = 'Consol. Credit Acc.'; }
+                field(consolTranslationMethod; TranslationMethod)
+                {
+                    Caption = 'Consol. Translation Method (averageRate | closingRate | historicalRate | compositeRate | equityRate)';
+
+                    trigger OnValidate()
+                    begin
+                        case TranslationMethod of
+                            'averageRate':
+                                Rec."Consol. Translation Method" := Rec."Consol. Translation Method"::"Average Rate (Manual)";
+                            'closingRate':
+                                Rec."Consol. Translation Method" := Rec."Consol. Translation Method"::"Closing Rate";
+                            'historicalRate':
+                                Rec."Consol. Translation Method" := Rec."Consol. Translation Method"::"Historical Rate";
+                            'compositeRate':
+                                Rec."Consol. Translation Method" := Rec."Consol. Translation Method"::"Composite Rate";
+                            'equityRate':
+                                Rec."Consol. Translation Method" := Rec."Consol. Translation Method"::"Equity Rate";
+                            else
+                                Error('consolTranslationMethod must be averageRate, closingRate, historicalRate, compositeRate or equityRate, not "%1"', TranslationMethod);
+                        end;
+                    end;
+                }
+                field(excludeFromConsolidation; Rec."Exclude From Consolidation") { Caption = 'Exclude From Consolidation'; Editable = false; }
             }
         }
     }
 
     var
         IncomeBalance: Text[30];
+        TranslationMethod: Text[30];
 
     trigger OnAfterGetRecord()
     begin
@@ -55,6 +83,18 @@ page 50103 "Stabyl G/L Account API"
             IncomeBalance := 'incomeStatement'
         else
             IncomeBalance := 'balanceSheet';
+        case Rec."Consol. Translation Method" of
+            Rec."Consol. Translation Method"::"Average Rate (Manual)":
+                TranslationMethod := 'averageRate';
+            Rec."Consol. Translation Method"::"Closing Rate":
+                TranslationMethod := 'closingRate';
+            Rec."Consol. Translation Method"::"Historical Rate":
+                TranslationMethod := 'historicalRate';
+            Rec."Consol. Translation Method"::"Composite Rate":
+                TranslationMethod := 'compositeRate';
+            Rec."Consol. Translation Method"::"Equity Rate":
+                TranslationMethod := 'equityRate';
+        end;
     end;
 
     trigger OnInsertRecord(BelowxRec: Boolean): Boolean

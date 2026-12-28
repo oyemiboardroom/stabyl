@@ -1,5 +1,6 @@
 // Read-only G/L entries for the duplicate-post check (bc.js), bc:setup's "has entries" and
-// Exch. Rate Adjustment checks, and the month-end FX reconciliation (service.js).
+// Exch. Rate Adjustment checks, the month-end FX reconciliation (service.js) and, in the
+// consolidation company, the elimination check per business unit (consolidation.js).
 // The standard v2.0 generalLedgerEntries page sits in a separate Microsoft app that a permission
 // set in this extension can't reference, so the extension exposes its own.
 
@@ -42,6 +43,8 @@ page 50109 "Stabyl G/L Entry API"
                 field(sourceCode; Rec."Source Code") { Caption = 'Source Code'; }
                 field(sourceCurrencyCode; Rec."Source Currency Code") { Caption = 'Source Currency Code'; }
                 field(sourceCurrencyAmount; Rec."Source Currency Amount") { Caption = 'Source Currency Amount'; }
+                // Consolidation company: the business unit an entry was consolidated from (1.0.0.14)
+                field(businessUnitCode; Rec."Business Unit Code") { Caption = 'Business Unit Code'; }
             }
         }
     }

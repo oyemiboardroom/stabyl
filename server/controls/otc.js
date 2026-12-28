@@ -50,7 +50,8 @@ const payoutSource = (route, rail, variant) => (route === "A" ? (variant === "BA
 // 21020 open by trade: C3 credits it, payouts (A4–A5, B2, R2) debit it, R1 credits it again
 // A route A trade re-routed to a Route B LP after an arbitrage sale (C3R): its LP pays the USD out
 const reroutesOf = (cx) => new Map(cx.posted.filter((j) => j.event_type === "otc.conversion_rerouted").map((j) => [j.payload?.trade_id || j.id, j]));
-// EUR / GBP corridors owe on 21022 / 21023 in that currency: each payable is its own set of items
+// EUR / GBP corridors owe on 21022 / 21023 in that currency: each payable is its own set of items.
+// GBP is paid by an LP (B-direct) or by Bridge (route A), so 21023 has a row per payer
 const PAYABLES = Object.entries(PAYOUT_PAYABLE).map(([currency, account]) => ({ currency, account }));
 function openPayouts(cx, account = "21020") {
   const trades = tradesOf(cx);
@@ -192,7 +193,7 @@ export function intercompany(cx, def, { partialAlertMinutes = 15, now = Date.now
 
 // ── 4. Payout liability ──────────────────────────────────────────────────────────────────────
 // One block per payable: 21020 (USD), and 21022 / 21023 for EUR / GBP trades. A EUR or GBP
-// pending-payout list is keyed in under source "<LP>:EUR" / "<LP>:GBP".
+// pending-payout list is keyed in under source "<LP>:EUR" / "<LP>:GBP" (Bridge's GBP list: "BRIDGE:GBP").
 export function payoutLiability(cx, def) {
   const tol = cx.settings.usd_tolerance;
   const rows = [];
@@ -245,7 +246,7 @@ export function lp(cx, def) {
     const match = found.statement && (found.statement.items?.length || tickets.length) ? matchItems(tickets, found.statement.items || [], tol) : null;
     return recRow(cx, { rec: `LP_STATEMENT:${code}`, label, currency, ledger, statement: found.statement ? r2(num(found.statement.balance)) : null, found, missingLabel: `${label} confirmation`, tol, external_label: `${label} statement`, ok: "Matched by ticket", diff: "a funding (B1), confirmation (B2) or fee not posted, or not on the LP's statement", tickets: match, by_account: byAccount, items: tickets });
   });
-  return result(def, cx, rows, { accounts: accts, note: accountByNo("11520") ? null : "11520 is not in the chart of accounts yet: only 11510 and 21510 are reconciled" });
+  return result(def, cx, rows, { accounts: accts, note: accountByNo("11520") ? null : "11520 LP Prefunding is not in the chart of accounts and no entry posts to it yet: 11510–11512 and 21510 are reconciled" });
 }
 
 // ── 6. Desk and wallets ──────────────────────────────────────────────────────────────────────

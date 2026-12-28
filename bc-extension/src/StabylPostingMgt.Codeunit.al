@@ -6,6 +6,60 @@ codeunit 50100 "Stabyl Posting Mgt."
         CustomerDimTok: Label 'CUSTOMER', Locked = true;
         UnknownDimValueErr: Label 'Dimension value %1 does not exist for dimension %2.', Comment = '%1 = value code, %2 = dimension code';
         OnlyGLAccountErr: Label 'accountType must be "G/L Account" (got "%1").', Comment = '%1 = account type sent';
+        GenPostingTypeErr: Label 'genPostingType must be "Sale", "Purchase" or blank (got "%1").', Comment = '%1 = value sent';
+        PendingGenPostingType: Text[30];
+        PendingGenBusPostingGroup: Code[20];
+        PendingGenProdPostingGroup: Code[20];
+        PendingVATBusPostingGroup: Code[20];
+        PendingVATProdPostingGroup: Code[20];
+        PendingTaxAreaCode: Code[20];
+        PendingTaxGroupCode: Code[20];
+        PendingTaxLiable: Boolean;
+        PendingVATAmount: Decimal;
+
+    /// <summary>The tax fields of the next InitJournalLine (blank: the G/L account's own).</summary>
+    procedure SetTax(GenPostingType: Text[30]; GenBusPostingGroup: Code[20]; GenProdPostingGroup: Code[20]; VATBusPostingGroup: Code[20]; VATProdPostingGroup: Code[20];
+        TaxAreaCode: Code[20]; TaxGroupCode: Code[20]; TaxLiable: Boolean; VATAmount: Decimal)
+    begin
+        PendingGenPostingType := GenPostingType;
+        PendingGenBusPostingGroup := GenBusPostingGroup;
+        PendingGenProdPostingGroup := GenProdPostingGroup;
+        PendingVATBusPostingGroup := VATBusPostingGroup;
+        PendingVATProdPostingGroup := VATProdPostingGroup;
+        PendingTaxAreaCode := TaxAreaCode;
+        PendingTaxGroupCode := TaxGroupCode;
+        PendingTaxLiable := TaxLiable;
+        PendingVATAmount := VATAmount;
+    end;
+
+    // After the account (which copies the G/L account card's posting groups) and before Amount, so
+    // BC works the tax out from these when the amount is validated.
+    local procedure ApplyTax(var GenJnlLine: Record "Gen. Journal Line")
+    begin
+        if (PendingGenPostingType = '') and (PendingTaxAreaCode = '') and (PendingTaxGroupCode = '') then
+            exit;
+        case PendingGenPostingType of
+            '':
+                ;
+            'Sale':
+                GenJnlLine.Validate("Gen. Posting Type", GenJnlLine."Gen. Posting Type"::Sale);
+            'Purchase':
+                GenJnlLine.Validate("Gen. Posting Type", GenJnlLine."Gen. Posting Type"::Purchase);
+            else
+                Error(GenPostingTypeErr, PendingGenPostingType);
+        end;
+        if PendingGenBusPostingGroup <> '' then
+            GenJnlLine.Validate("Gen. Bus. Posting Group", PendingGenBusPostingGroup);
+        if PendingGenProdPostingGroup <> '' then
+            GenJnlLine.Validate("Gen. Prod. Posting Group", PendingGenProdPostingGroup);
+        if PendingVATBusPostingGroup <> '' then
+            GenJnlLine.Validate("VAT Bus. Posting Group", PendingVATBusPostingGroup);
+        if PendingVATProdPostingGroup <> '' then
+            GenJnlLine.Validate("VAT Prod. Posting Group", PendingVATProdPostingGroup);
+        GenJnlLine.Validate("Tax Area Code", PendingTaxAreaCode);
+        GenJnlLine.Validate("Tax Group Code", PendingTaxGroupCode);
+        GenJnlLine.Validate("Tax Liable", PendingTaxLiable);
+    end;
 
     /// <summary>Builds a journal line the way the Stabyl service sends it. Called before Insert.</summary>
     procedure InitJournalLine(var GenJnlLine: Record "Gen. Journal Line"; TemplateName: Code[10]; BatchName: Code[10]; LineNo: Integer;
@@ -32,13 +86,17 @@ codeunit 50100 "Stabyl Posting Mgt."
         // Post at the deal rate: currency factor = FCY per 1 LCY for this line
         if (CurrencyCode <> '') and (Amount <> 0) and (AmountLCY <> 0) then
             GenJnlLine.Validate("Currency Factor", Amount / AmountLCY);
+        ApplyTax(GenJnlLine);
         GenJnlLine.Validate(Amount, Amount);
+        if PendingVATAmount <> 0 then
+            GenJnlLine.Validate("VAT Amount", PendingVATAmount); // within Max. VAT Difference Allowed
         if (CurrencyCode <> '') and (AmountLCY <> 0) and (GenJnlLine."Amount (LCY)" <> AmountLCY) then
             GenJnlLine."Amount (LCY)" := AmountLCY; // absorb factor rounding; the Stabyl engine already balanced the document in LCY
         if Description <> '' then
             GenJnlLine.Description := Description;
         if ICPartnerCode <> '' then
             GenJnlLine.Validate("IC Partner Code", ICPartnerCode);
+        SetTax('', '', '', '', '', '', '', false, 0); // one line's tax never carries over to the next
     end;
 
     /// <summary>Adds or replaces one dimension on an inserted journal line.</summary>

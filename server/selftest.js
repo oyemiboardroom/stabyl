@@ -1,10 +1,13 @@
 // Checks the engine against the worked figures in the posting guides.
 // Run: npm run test:engine
 import assert from "node:assert/strict";
-import { ACCOUNTS, DEFAULT_RATES, STATEMENT_LINES } from "./domain.js";
+import { ACCOUNTS, BUSINESS_UNITS, COMPANIES, companyById, consolidationAccountOf, DEFAULT_RATES, GROUP_STATEMENT_LINES, groupChart, IC_ELIMINATIONS, IC_RECHARGE_ELIMINATION, STATEMENT_LINES, TAX_DEFAULTS, taxCodeOf, taxCodesFor, translationMethodOf } from "./domain.js";
+import { consolidationRates, eliminationRows, monthDays, ratesMonthOf } from "./consolidation.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode, stbDocumentNo } from "./engine.js";
 import { makeDocNoFactory, nextStamp } from "./docno.js";
-import { buildBcRequest, sameDocument } from "./bc.js";
+import { buildBcRequest, sameDocument, simulatePost } from "./bc.js";
+import { bcConfig } from "./bcConfig.js";
+import { taxReport } from "./tax.js";
 import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
@@ -73,6 +76,105 @@ check("every posting account is on exactly one financial statement line, on the 
       assert.equal(incomeLine, Number(no[0]) >= 4, `${no} (${a.name}) is on the wrong statement for ${l.name}`);
     }
   for (const a of ACCOUNTS.filter((x) => x.type === "Posting")) assert.ok(seen.has(a.no), `${a.no} ${a.name} is on no statement line`);
+});
+
+check("consolidation: every posting account has a consolidation account in the group chart; 13011–13016 go to their pair's elimination account", () => {
+  const chart = new Map(groupChart().map((a) => [a.no, a]));
+  for (const c of COMPANIES)
+    for (const a of ACCOUNTS.filter((x) => x.type === "Posting" && x.companies.includes(c.id))) {
+      const to = consolidationAccountOf(c.id, a.no);
+      assert.ok(to, `${c.id} ${a.no} has no consolidation account`);
+      assert.equal(chart.get(to)?.type, "Posting", `${c.id} ${a.no} consolidates into ${to}, not a posting account of the group`);
+      assert.equal(Number(to[0]) >= 4, Number(a.no[0]) >= 4, `${a.no} → ${to} changes statement`);
+    }
+  // each pair's account takes exactly the Due From and Due To of both companies of the pair
+  for (const e of IC_ELIMINATIONS) {
+    const into = COMPANIES.flatMap((c) => ACCOUNTS.filter((a) => a.intercompany && a.type === "Posting" && a.companies.includes(c.id) && consolidationAccountOf(c.id, a.no) === e.account).map((a) => `${c.id}:${a.no}`));
+    assert.equal(into.length, 4, `${e.account}: ${into.join(", ")}`);
+    for (const id of e.pair) assert.equal(into.filter((x) => x.startsWith(id)).length, 2, `${e.account} from ${id}`);
+  }
+  for (const no of ["13010", "13011", "13016", "40510", "50150"]) assert.ok(!chart.has(no), `${no} is eliminated, not in the group chart`);
+  assert.equal(consolidationAccountOf("SETTYL", "13012"), "13091");
+  assert.equal(consolidationAccountOf("STABYL-PAY", "13013"), "13091");
+  assert.equal(consolidationAccountOf("STABYL-INC", "13011"), "13092");
+  assert.equal(consolidationAccountOf("STABYL-PAY", "50160"), IC_RECHARGE_ELIMINATION);
+  assert.deepEqual(["40110", "50110", "79010", "10220", "13013", "21010", "30010"].map(translationMethodOf), ["averageRate", "averageRate", "averageRate", "closingRate", "closingRate", "closingRate", "historicalRate"]);
+  assert.deepEqual(BUSINESS_UNITS.map((b) => [b.code, b.currency]), [["STABYL-PAY", ""], ["SETTYL", "NGN"], ["STABYL-INC", ""]]);
+});
+
+check("consolidation: every group posting account is on exactly one of the group's statement lines, on the right side", () => {
+  const posting = groupChart().filter((a) => a.type === "Posting");
+  for (const a of posting) {
+    const lines = GROUP_STATEMENT_LINES.filter((l) => l.accounts.includes(a.no));
+    assert.equal(lines.length, 1, `${a.no} ${a.name} is on ${lines.length} group statement lines`);
+    assert.equal(["Income", "Cost of Goods Sold", "Expense"].includes(lines[0].parent[0]), Number(a.no[0]) >= 4, `${a.no} on ${lines[0].name}`);
+  }
+});
+
+check("consolidation: every rule's sample, consolidated at one closing rate, eliminates on 13091–13093", () => {
+  const rate = DEFAULT_RATES.NGN;
+  const net = {};
+  // fx.revaluation's sample is a lone LCY adjustment to Stabyl Payments' 13013 with no balance behind
+  // it; in a ledger it moves 13013 to the closing rate, which is what lets it meet Settyl's side
+  for (const r of RULES.filter((x) => x.code !== "fx.revaluation"))
+    for (const d of build(r.code, r.sample, r.sampleDate).documents)
+      for (const l of d.lines) {
+        const to = consolidationAccountOf(d.company, l.account_no);
+        const usd = (l.debit - l.credit) / (companyById(d.company).lcy === "NGN" ? rate : 1);
+        net[to] = (net[to] || 0) + usd;
+      }
+  const total = Object.values(net).reduce((s, v) => s + v, 0);
+  assert.ok(Math.abs(total) < 0.5, `the group balances (${total})`);
+  for (const e of IC_ELIMINATIONS) assert.ok(Math.abs(net[e.account] || 0) < 0.5, `${e.account} (${e.pair.join("/")}) left ${net[e.account]}`);
+});
+
+check("consolidation rates: average over the month's closed days, closing on its last day; USD business units untranslated", () => {
+  const days = monthDays("2026-11");
+  assert.equal(days.length, 30);
+  const state = { rateHistory: {}, rateHistoryMeta: {} };
+  days.forEach((d, i) => {
+    state.rateHistory[d] = { NGN: 1400 + i, GBP: 0.8 };
+    state.rateHistoryMeta[d] = { source: "historical" };
+  });
+  const r = consolidationRates(state, "2026-11");
+  const st = r.business_units.find((u) => u.code === "SETTYL");
+  assert.equal(st.average_rate, 1414.5);
+  assert.equal(st.closing_rate, 1429);
+  assert.equal(st.days_averaged, 30);
+  assert.ok(r.complete);
+  assert.deepEqual(r.business_units.find((u) => u.code === "STABYL-PAY"), { code: "STABYL-PAY", company: "STABYL-PAY", company_name: "Stabyl Payments Ltd", currency: "USD", translated: false, average_rate: 1, closing_rate: 1, days_averaged: 0 });
+  // the last day still on intraday rates: no closing rate, the month isn't complete
+  state.rateHistoryMeta["2026-11-30"] = { source: "latest" };
+  const open = consolidationRates(state, "2026-11");
+  assert.equal(open.business_units.find((u) => u.code === "SETTYL").closing_rate, null);
+  assert.deepEqual(open.missing_days, ["2026-11-30"]);
+  assert.throws(() => consolidationRates(state, "2026-13"), /YYYY-MM/);
+});
+
+check("consolidation rates in BC: a business unit's rates are matched to the month they belong to; BC's placeholder matches none", () => {
+  const rate = (startingDate, ngn) => ({ startingDate, exchangeRateAmount: ngn, relationalExchangeRateAmount: 1 });
+  const rows = [rate("2026-01-01", 1435), ...monthDays("2026-11").map((d, i) => rate(d, 1400 + i)), ...monthDays("2026-12").slice(0, 27).map((d, i) => rate(d, 1450 + i))];
+  // the same figures the console works out from the same history
+  const state = { rateHistory: {}, rateHistoryMeta: {} };
+  for (const r of rows) {
+    state.rateHistory[r.startingDate] = { NGN: r.exchangeRateAmount };
+    state.rateHistoryMeta[r.startingDate] = { source: "historical" };
+  }
+  const nov = consolidationRates(state, "2026-11").business_units.find((u) => u.code === "SETTYL");
+  assert.deepEqual(ratesMonthOf(rows, nov.average_rate, nov.closing_rate), { month: "2026-11", average: 1414.5, closing: 1429 });
+  assert.equal(ratesMonthOf(rows, 1435, 1435), null, "the starting rate BC fills in is no month's");
+  assert.equal(ratesMonthOf(rows, 1414.5, 1430), null, "both rates must match");
+  assert.equal(ratesMonthOf(rows, 1463, 1476), null, "December has no closing rate until its last day is loaded");
+});
+
+check("consolidation eliminations: equal and opposite sides pass; a mismatch names the pair", () => {
+  const e = (bu, amt) => ({ businessUnitCode: bu, debitAmount: amt > 0 ? amt : 0, creditAmount: amt < 0 ? -amt : 0 });
+  const { rows, recharges } = eliminationRows({ 13091: [e("STABYL-PAY", 6972.13), e("SETTYL", -6972.4)], 13092: [e("STABYL-PAY", 500), e("STABYL-INC", -480)], 49900: [e("SETTYL", -100), e("STABYL-PAY", 101.2)] });
+  const by = Object.fromEntries(rows.map((r) => [r.account_no, r]));
+  assert.ok(by["13091"].pass, "0.27 is translation rounding");
+  assert.ok(!by["13092"].pass && by["13092"].balance === 20 && /STABYL-PAY and STABYL-INC/.test(by["13092"].explain));
+  assert.ok(by["13093"].pass && by["13093"].entries === 0);
+  assert.equal(recharges.balance, 1.2);
 });
 
 check("client profitability: every rule's sample, posted, splits net profit into clients and the rest", () => {
@@ -442,12 +544,53 @@ check("NGN-EUR and NGN-GBP: owed in that currency on 21022 / 21023 and 11511 / 1
     // B2 a day later at a different EUR / GBP rate: both clear at their book rate, nothing to 79010 (same book rate)
     step("otc.lp_confirmed", { usd_amount: owed.amount_fcy, lp_code: "LP01", route: "B-DIRECT", corridor }, later);
     for (const acct of [payable, recv, "21010"]) assert.deepEqual(netOf(done, "STABYL-PAY", acct), [0, 0], `${corridor} ${acct}`);
-    // Route A and B-via can't pay EUR / GBP
-    for (const route of ["A", "B-VIA"]) {
-      const bad = buildJournal({ event_type: "otc.conversion_executed", external_id: "T", value_date: "2026-12-09", payload: { principal_ngn: 8500000, fee_ngn: 0, client_sell_rate: dealRate, quoted_buy_rate: dealRate, actual_buy_rate: dealRate, route, rail: route === "A" ? "BRIDGE" : "IFX", corridor } }, ctx);
-      assert.ok(bad.errors.some((e) => /route must be B-DIRECT/.test(e)), `${corridor} ${route}: ${bad.errors}`);
+    // B-via, and route A's Augustus and LP variants, can't pay EUR / GBP; route A's Bridge pays GBP only
+    const tryC3 = (route, variant, rail) => buildJournal({ event_type: "otc.conversion_executed", external_id: "T", value_date: "2026-12-09", payload: { principal_ngn: 8500000, fee_ngn: 0, client_sell_rate: dealRate, quoted_buy_rate: dealRate, actual_buy_rate: dealRate, route, variant, rail, corridor } }, ctx);
+    for (const [route, variant, rail] of [["B-VIA", undefined, "IFX"], ["A", "BANK", "AUGUSTUS"], ["A", "LP", "LP01"]]) {
+      const bad = tryC3(route, variant, rail);
+      assert.ok(bad.errors.some((e) => /route must be B-DIRECT/.test(e)), `${corridor} ${route} ${variant || ""}: ${bad.errors}`);
     }
+    const viaBridge = tryC3("A", undefined, "BRIDGE");
+    if (ccy === "GBP") assert.deepEqual(viaBridge.errors, [], `GBP on route A Bridge: ${viaBridge.errors}`);
+    else assert.ok(viaBridge.errors.some((e) => /route must be B-DIRECT, not A/.test(e)), `EUR on route A: ${viaBridge.errors}`);
   }
+});
+
+check("NGN-GBP on route A: Bridge pays GBP; 21023 clears at book, the rate move to 79010, Bridge's exchange charge to 50135", () => {
+  const done = [];
+  const step = (event_type, payload, gbpPerUsd, ngnPerUsd = 1435) => {
+    const rates = { ...DEFAULT_RATES, NGN: ngnPerUsd, CNGN: ngnPerUsd, GBP: gbpPerUsd };
+    const j = buildJournal({ event_type, external_id: "T", value_date: "2026-12-09", payload }, { rates, docNoFactory: DOCNO, book: ledgerFrom(done) });
+    assert.deepEqual(j.errors, [], `${event_type}: ${j.errors?.join("; ")}`);
+    done.push(j);
+    return j.documents.find((d) => d.company === "STABYL-PAY");
+  };
+  const corridor = "NGN-GBP";
+  step("otc.client_deposit", { amount_ngn: 9755000, corridor }, 0.787, 1400);
+  const c3 = step("otc.conversion_executed", { principal_ngn: 9750000, fee_ngn: 5000, client_sell_rate: 1950, quoted_buy_rate: 1935, actual_buy_rate: 1935, route: "A", rail: "BRIDGE", corridor }, 0.787);
+  const owed = line(c3, "21023");
+  assert.equal(owed.currency, "GBP");
+  assert.equal(owed.amount_fcy, 5000);
+  // A4–A5 a day later, GBP at 0.8 per USD: GBP 5,000 = USD 6,250 at mid; Bridge spends 25 bps more
+  const mid = 6250, usd = Math.round(mid * 1.0025 * 100) / 100;
+  const a4 = step("otc.bridge_payout", { gbp_amount: 5000, usd_amount: usd, route: "A", corridor, beneficiary: "Leeds Tools Ltd" }, 0.8);
+  assert.equal(line(a4, "10330").credit, usd, "10330 gives the USD Bridge spent");
+  assert.equal(line(a4, "50135").debit, Math.round((usd - mid) * 100) / 100, "exchange charge to 50135");
+  assert.equal(line(a4, "50135").dims.RAIL, "BRIDGE");
+  assert.equal(line(a4, "79010").credit, Math.round((owed.credit - mid) * 100) / 100, "the GBP rate move from C3 to 79010 (a gain: GBP got cheaper)");
+  assert.ok(line(a4, "50130"), "Faster Payments fee accrued");
+  assert.ok(/FPS/.test(line(a4, "50130").description), line(a4, "50130").description);
+  assert.deepEqual(netOf(done, "STABYL-PAY", "21023"), [0, 0], "21023 clears");
+  // Wire isn't a GBP rail; EUR can't go through Bridge
+  const bad = buildJournal({ event_type: "otc.bridge_payout", external_id: "T", value_date: "2026-12-09", payload: { gbp_amount: 5000, usd_amount: usd, payment_rail: "WIRE", route: "A", corridor } }, { rates: { ...DEFAULT_RATES, GBP: 0.8 }, docNoFactory: DOCNO, book: ledgerFrom([]) });
+  assert.ok(bad.errors.some((e) => /FPS or SWIFT/.test(e)), bad.errors);
+  const noGbp = buildJournal({ event_type: "otc.bridge_payout", external_id: "T", value_date: "2026-12-09", payload: { usd_amount: usd, route: "A", corridor } }, { rates: { ...DEFAULT_RATES, GBP: 0.8 }, docNoFactory: DOCNO, book: ledgerFrom([]) });
+  assert.ok(noGbp.errors.some((e) => /gbp_amount/.test(e)), noGbp.errors);
+  // R1: the payout comes back as USD into 10330; 21023 opens again in GBP
+  const r1 = step("otc.payout_returned", { gbp_amount: 5000, usd_amount: mid, route: "A", corridor, reason: "Account closed" }, 0.8);
+  assert.equal(line(r1, "21023").credit != null && line(r1, "21023").amount_fcy, 5000);
+  assert.equal(line(r1, "10330").debit, mid);
+  assert.ok(!line(r1, "50135"), "returned at mid: no exchange gap");
 });
 
 check("B2-via and B2-Inc clear 11510, 10350, 10510 and the Stabyl Payments ⇄ Stabyl, Inc. accounts", () => {
@@ -2214,7 +2357,7 @@ check("a run with an unexplained difference can't be signed off without a note",
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: " " }), /exception/);
 });
 
-check("agent commission: C3 accrues PERCENT of spread + fee or NGN per USD (50180 / 20130 AGENT); AC pays it net of WHT", () => {
+check("agent commission: C3 accrues PERCENT of spread + fee or NGN per USD (50180 / 20130 AGENT); Settyl pays it at AC net of WHT (20170)", () => {
   const c3 = { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", client_id: "CL-1" };
   const sp = (j) => j.documents.find((d) => d.company === "STABYL-PAY");
   // Spread NGN 137,933.50 (10,000,000 − 6,896.55 × 1,430) + fee 5,000 = 142,933.50; 10% = 14,293.35
@@ -2229,14 +2372,26 @@ check("agent commission: C3 accrues PERCENT of spread + fee or NGN per USD (5018
   assert.ok(!line(sp(build("otc.conversion_executed", c3)), "50180"), "no agent: no commission");
   // A loss-making trade earns a PERCENT agent nothing
   assert.ok(!line(sp(build("otc.conversion_executed", { ...c3, fee_ngn: 0, quoted_buy_rate: 1460, agent: { agent_id: "AG-001", basis: "PERCENT", rate: 10 } })), "50180"));
-  // AC: 5% WHT to 20140, the rest from 10210; 20130 at the accrual's rate (lcy 6.97 for NGN 10,000), FX to 79010
+  // AC: Settyl pays the agent: 5% WHT to its 20170 (NG-WHT5), the rest from 10131, the gross due
+  // from Stabyl Payments (13011). Stabyl Payments: 20130 at the accrual's rate (lcy 6.97 for
+  // NGN 10,000) against 13014 Due To – Settyl, FX to 79010
   const ac = build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AG-001", amount_ngn: 10000, wht_pct: 5, corridor: "NGN-USD", route: "B-DIRECT", accrual: { ngn: 10000, lcy: 6.97 } });
   assert.deepEqual(ac.errors, []);
   const d = sp(ac);
+  const st = ac.documents.find((x) => x.company === "SETTYL");
   assert.equal(line(d, "20130").debit, 6.97, "20130 relieved at its accrual rate");
-  assert.equal(line(d, "20140").amount_fcy, 500);
-  assert.equal(line(d, "10210").amount_fcy, 9500);
+  assert.equal(line(d, "13014").amount_fcy, 10000);
+  assert.ok(!line(d, "20140") && !line(d, "10210"), "Stabyl Payments no longer pays or withholds");
+  assert.equal(line(st, "20170").amount_fcy, 500);
+  assert.equal(line(st, "20170").tax_code, "NG-WHT5");
+  assert.equal(line(st, "20170").tax_kind, "wht");
+  assert.equal(line(st, "10131").amount_fcy, 9500);
+  assert.equal(line(st, "13011").amount_fcy, 10000);
   assert.equal(d.totals.debit, d.totals.credit);
+  assert.equal(st.totals.debit, st.totals.credit);
+  assert.equal(build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AG-001", amount_ngn: 10000, wht_pct: 10 }).documents.find((x) => x.company === "SETTYL").lines.find((l) => l.account_no === "20170").tax_code, "NG-WHT10");
+  assert.ok(build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AG-001", amount_ngn: 10000, wht_pct: 7 }).errors.some((e) => /no Settyl WHT code/.test(e)), "a WHT rate with no code is refused");
+  assert.ok(!build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AG-001", amount_ngn: 10000, wht_pct: 0 }).documents.find((x) => x.company === "SETTYL").lines.some((l) => l.account_no === "20170"), "0% withholds nothing");
   assert.ok(build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AGENT1", amount_ngn: 10, wht_pct: 5 }).errors.some((e) => /AG-nnn/.test(e)));
 });
 
@@ -2298,6 +2453,182 @@ check("management accounts: statements tie out per company and for the group, in
   assert.ok(g.balance_sheet.balanced && g.cash_flow.reconciles);
   assert.equal(g.balance_sheet.total_assets, 2700, "Stabyl Payments 1,700 + Settyl NGN 1,500,000 at 1,500");
   assert.throws(() => managementAccounts(s, { company: "NOPE" }), /Unknown company/);
+});
+
+// ── Tax framework ────────────────────────────────────────────────────────────────────────────
+console.log("\nTax");
+const carve = (amount, rate) => Math.round(((amount * rate) / (1 + rate) + Number.EPSILON) * 100) / 100;
+const mj = (company, lines) => build("manual.journal", { company, product: "OTC", narration: "tax test", lines });
+const OTC_DIMS = { PRODUCT: "OTC", CORRIDOR: "NGN-USD", ROUTE: "A" };
+const hst = () => mj("STABYL-PAY", [
+  { account_no: "10220", debit: 113, currency: "USD", dims: { HOLDER: "OWN" } },
+  { account_no: "40120", credit: 113, currency: "USD", dims: OTC_DIMS, tax_code: "CA-HST13" },
+]);
+// A default switched to a taxable code for one test, as the advisors' matrix will switch them
+const withDefault = (company, account, code, fn) => {
+  const was = TAX_DEFAULTS[company][account];
+  TAX_DEFAULTS[company][account] = code;
+  try {
+    return fn();
+  } finally {
+    TAX_DEFAULTS[company][account] = was;
+  }
+};
+const postedJ = (j, id, value_date = "2026-12-09") => ({ ...j, id, status: "posted", value_date, event_type: j.rule.code, documents: j.documents });
+
+check("tax codes: every company has a list, its accounts are in that company, every revenue account has a valid default", () => {
+  for (const c of COMPANIES) {
+    assert.ok(taxCodesFor(c.id).length, `${c.id} has no tax codes`);
+    for (const t of taxCodesFor(c.id)) {
+      for (const no of [t.payable, t.receivable]) assert.ok(ACCOUNTS.find((a) => a.no === no)?.companies.includes(c.id), `${t.code}: ${no} is not in ${c.id}`);
+      assert.ok(t.jurisdiction.length <= 10, `${t.code}: BC's Tax Jurisdiction code is Code[10]`);
+    }
+    for (const a of ACCOUNTS.filter((x) => x.type === "Posting" && x.category === "revenue" && x.companies.includes(c.id)))
+      assert.ok(taxCodeOf(c.id, TAX_DEFAULTS[c.id][a.no]), `${c.id} ${a.no} has no valid default tax code`);
+  }
+});
+
+check("tax carve-out: USD 113.00 at CA-HST13 is 100.00 to 40120 and 13.00 to 20150, the document balanced to the cent", () => {
+  const j = hst();
+  assert.deepEqual(j.errors, []);
+  const d = j.documents[0];
+  assert.equal(line(d, "40120").credit, 100);
+  assert.equal(line(d, "40120").amount_fcy, 100);
+  assert.equal(line(d, "40120").tax_code, "CA-HST13");
+  assert.equal(line(d, "40120").tax_direction, "output");
+  assert.equal(line(d, "20150").credit, 13);
+  assert.equal(line(d, "20150").tax_of, line(d, "40120").line_no);
+  assert.equal(line(d, "10220").debit, 113, "the cash line is unchanged");
+  assert.equal(d.totals.debit, d.totals.credit);
+  assert.ok(!line(d, "79030"), "no rounding line");
+});
+
+check("tax carve-out: Settyl's NGN service fee (C5) at NG-VAT7.5, and a foreign-currency line taxed at the line's rate", () => {
+  const j = withDefault("SETTYL", "40510", "NG-VAT7.5", () => build("otc.settlement_service_fee", RULES.find((r) => r.code === "otc.settlement_service_fee").sample));
+  assert.deepEqual(j.errors, []);
+  const st = j.documents.find((x) => x.company === "SETTYL");
+  const gross = line(st, "40510").amount_fcy + line(st, "20160").amount_fcy;
+  assert.equal(line(st, "20160").amount_fcy, carve(gross, 0.075));
+  assert.equal(st.totals.debit, st.totals.credit);
+  assert.ok(!line(j.documents.find((x) => x.company === "STABYL-PAY"), "11950"), "no input tax without a purchase code on 50150");
+  // NGN revenue in Stabyl Payments (USD LCY) at CA-GST5: the tax line is in NGN at the same rate
+  const f = mj("STABYL-PAY", [
+    { account_no: "10210", debit: 107500, currency: "NGN", dims: { HOLDER: "OWN" } },
+    { account_no: "40120", credit: 107500, currency: "NGN", dims: OTC_DIMS, tax_code: "CA-GST5" },
+  ]);
+  assert.deepEqual(f.errors, []);
+  const d = f.documents[0];
+  const lcy = line(d, "10210").debit;
+  assert.equal(line(d, "20150").currency, "NGN");
+  assert.equal(line(d, "20150").amount_fcy, carve(107500, 0.05));
+  assert.equal(line(d, "20150").credit, carve(lcy, 0.05));
+  assert.equal(line(d, "20150").exchange_rate, line(d, "40120").exchange_rate);
+  assert.equal(d.totals.debit, d.totals.credit);
+});
+
+check("tax codes on lines: the exempt default only tags, null switches it off, a code from another company is refused", () => {
+  const c5 = build("otc.settlement_service_fee", RULES.find((r) => r.code === "otc.settlement_service_fee").sample);
+  const st = c5.documents.find((x) => x.company === "SETTYL");
+  assert.equal(line(st, "40510").tax_code, "NG-EXEMPT");
+  assert.ok(!line(st, "20160"), "exempt: no tax line");
+  const off = mj("STABYL-PAY", [
+    { account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } },
+    { account_no: "40120", credit: 50, currency: "USD", dims: OTC_DIMS, tax_code: null },
+  ]);
+  assert.equal(line(off.documents[0], "40120").tax_code, undefined);
+  const wrong = mj("STABYL-PAY", [
+    { account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } },
+    { account_no: "40120", credit: 50, currency: "USD", dims: OTC_DIMS, tax_code: "NG-VAT7.5" },
+  ]);
+  assert.ok(wrong.errors.some((e) => /NG-VAT7\.5 is not one of Stabyl Payments/.test(e)), wrong.errors.join("; "));
+  // WHT: checked against the gross it names, and only on a WHT account
+  const wht = (account, amount) => mj("SETTYL", [
+    { account_no: "13011", debit: 10000, currency: "NGN" },
+    { account_no: "10131", credit: 10000 - amount, currency: "NGN", dims: { HOLDER: "OWN" } },
+    { account_no: account, credit: amount, currency: "NGN", tax_code: "NG-WHT5", wht_base: 10000 },
+  ]);
+  assert.deepEqual(wht("20170", 500).errors, []);
+  assert.ok(wht("20170", 600).errors.some((e) => /NG-WHT5 on 10000 is 500, not 600/.test(e)));
+  assert.ok(wht("20110", 500).errors.some((e) => /NG-WHT5 lines post to 20170 or 11970/.test(e)));
+});
+
+check("BC request: with BC_SEND_TAX the tax line folds into its base line (gross or net) with tax area, group and Sale; off, it goes as a plain line", () => {
+  const j = { ...hst(), id: "J1", external_id: "T", value_date: "2026-12-09", event_type: "manual.journal" };
+  const sent = () => buildBcRequest(j, { tenant: "t" }).body.requests.filter((r) => r.url.endsWith("/journalLines")).map((r) => r.body);
+  const saved = { sendTax: bcConfig.sendTax, taxAmountBasis: bcConfig.taxAmountBasis };
+  try {
+    bcConfig.sendTax = false;
+    let lines = sent();
+    assert.equal(lines.length, 3);
+    assert.ok(lines.every((l) => !l.taxAreaCode && !l.genPostingType));
+    bcConfig.sendTax = true;
+    bcConfig.taxAmountBasis = "gross";
+    lines = sent();
+    assert.equal(lines.length, 2, "the 20150 tax line isn't sent: BC posts it");
+    const rev = lines.find((l) => l.accountNumber === "40120");
+    assert.equal(rev.amount, -113);
+    assert.equal(rev.amountLCY, -113);
+    assert.equal(rev.taxAreaCode, "CA-HST13");
+    assert.equal(rev.taxGroupCode, "CA-HST13");
+    assert.equal(rev.taxLiable, true);
+    assert.equal(rev.genPostingType, "Sale");
+    assert.ok(!lines.find((l) => l.accountNumber === "10220").taxAreaCode, "untagged lines carry no tax fields");
+    bcConfig.taxAmountBasis = "net";
+    assert.equal(sent().find((l) => l.accountNumber === "40120").amount, -100);
+  } finally {
+    Object.assign(bcConfig, saved);
+  }
+});
+
+check("simulated posting refuses a tax line that no longer matches its base at the code's rate", () => {
+  const j = { ...hst(), id: "J1", value_date: "2026-12-09", event_type: "manual.journal" };
+  const state = () => ({ settings: { allowPostingFrom: "2026-01-01", allowPostingTo: "2026-12-31" }, seq: { gl: { "STABYL-PAY": 0, SETTYL: 0, "STABYL-INC": 0 } } });
+  assert.equal(simulatePost(j, state()).ok, true);
+  const bad = { ...j, documents: structuredClone(j.documents) };
+  const t = bad.documents[0].lines.find((l) => l.account_no === "20150");
+  t.credit += 1;
+  bad.documents[0].lines.find((l) => l.account_no === "10220").debit += 1;
+  const res = simulatePost(bad, state());
+  assert.equal(res.ok, false);
+  assert.equal(res.body.error.code, "Stabyl_TaxMismatch");
+});
+
+check("tax report: supplies, output tax, exempt supplies and WHT by code, in LCY and (Stabyl Payments) CAD", () => {
+  const vat = withDefault("SETTYL", "40510", "NG-VAT7.5", () => build("otc.settlement_service_fee", RULES.find((r) => r.code === "otc.settlement_service_fee").sample));
+  const ac = build("otc.agent_commission_paid", { trade_id: "STB-1", agent_id: "AG-001", amount_ngn: 10000, wht_pct: 5 });
+  const s = { rates: DEFAULT_RATES, rateHistory: { "2026-12-09": { ...DEFAULT_RATES, CAD: 1.4 } }, journals: [postedJ(hst(), "J1"), postedJ(vat, "J2"), postedJ(ac, "J3"), { ...postedJ(hst(), "J4"), status: "draft" }] };
+  const sp = taxReport(s, { company: "STABYL-PAY", from: "2026-12-01", to: "2026-12-31" });
+  const h = sp.codes.find((c) => c.code === "CA-HST13");
+  assert.deepEqual([h.lcy.supplies, h.lcy.output_tax], [100, 13]);
+  assert.deepEqual([h.cad.supplies, h.cad.output_tax], [140, 18.2], "CAD at the posting date's rate");
+  assert.equal(sp.totals.lcy.taxable_supplies, 100);
+  assert.equal(sp.totals.lcy.net_tax_payable, 13);
+  assert.equal(sp.unposted, 1);
+  const st = taxReport(s, { company: "SETTYL", from: "2026-12-01", to: "2026-12-31" });
+  const v = st.codes.find((c) => c.code === "NG-VAT7.5");
+  assert.equal(v.lcy.output_tax, carve(v.lcy.supplies + v.lcy.output_tax, 0.075));
+  const w = st.codes.find((c) => c.code === "NG-WHT5");
+  assert.deepEqual([w.lcy.wht_deducted, w.lcy.wht_base], [500, 10000]);
+  assert.equal(st.totals.lcy.wht_deducted, 500);
+  assert.equal(st.return_currency, null);
+  assert.throws(() => taxReport(s, { company: "NOPE" }), /company must be/);
+});
+
+check("tax.lines control: clean when every tax line holds; flags drift and a line on a tax account without a tax code", () => {
+  const untagged = mj("SETTYL", [
+    { account_no: "13011", debit: 7500, currency: "NGN" },
+    { account_no: "20160", credit: 7500, currency: "NGN" },
+  ]);
+  const base = { statements: [], settings: {}, rates: DEFAULT_RATES };
+  const clean = ctl.runOne({ ...base, journals: [postedJ(hst(), "J1")] }, "tax.lines", { asOf: "2026-12-31" });
+  assert.equal(clean.pass, true, JSON.stringify(clean.rows));
+  const h2 = hst();
+  const drifted = postedJ({ ...h2, documents: structuredClone(h2.documents) }, "J2");
+  drifted.documents[0].lines.find((l) => l.account_no === "20150").credit = 14;
+  const out = ctl.runOne({ ...base, journals: [drifted, postedJ(untagged, "J3")] }, "tax.lines", { asOf: "2026-12-31" });
+  assert.equal(out.pass, false);
+  assert.deepEqual(out.rows.map((r) => r.kind).sort(), ["rate", "untagged"]);
+  assert.equal(ctl.runOne({ ...base, journals: [postedJ(hst(), "J1", "2026-11-09")] }, "tax.lines", { asOf: "2026-12-31" }).rows.length, 0, "only the month of as_of");
 });
 
 console.log(`\n${passed} checks passed`);

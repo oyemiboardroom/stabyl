@@ -7,6 +7,7 @@ This guide takes the console from simulated posting to a real Microsoft Dynamics
 | 1. Sign up for a Business Central trial | dynamics.microsoft.com | 10 min |
 | 2. Create a sandbox and the three companies | BC admin center, BC | 15 min |
 | 2b. Install and configure Binary Stream MEM | BC | 30 min |
+| 2c. Consolidation company Stabyl Group | BC, this repo | 20 min, then monthly |
 | 3. Register the Entra app and trust it in BC | Azure portal, BC | 15 min |
 | 4. Publish the AL extension | VS Code | 10 min |
 | 5. `npm run bc:check` then `npm run bc:setup` | this repo | 5 min |
@@ -68,6 +69,95 @@ Menu and page names differ between MEM versions. Check them against Binary Strea
 6. Set `BC_REQUIRE_MEM=true` in `.env` and run `npm run bc:check`. It should report the Binary Stream extension as installed and `Global Dimension 1 is COMPANY` in all three companies. With the flag set, a company without COMPANY as Global Dimension 1 counts as a problem and the check exits with an error.
 7. Post one intercompany journal live (for example the cNGN C2 sample) and confirm that MEM's posting validations accept the API-created lines, and that the consolidated view eliminates the 13011–13016 balances.
 
+## 2c. Consolidation company (Stabyl Group)
+
+MEM stays the day-to-day group view, and the console's group trial balance and management accounts stay the management view at one closing rate. The statutory group accounts come from a BC consolidation company, **Stabyl Group**, in the same environment. BC's Consolidate run translates each company's balances into USD: the income statement at the month's average rate, the balance sheet at the closing rate, equity at historical rates. It eliminates the intercompany balances as it goes.
+
+| Layer | What it does | Set-up |
+| --- | --- | --- |
+| MEM (step 2b) | Entity reporting by the COMPANY dimension; due-to/due-from on 13011–13016 | COMPANY as Global Dimension 1 in each company; MEM assisted set-up. Unchanged |
+| Console group trial balance and management accounts | Management view at one closing rate | Unchanged |
+| Consolidation company **Stabyl Group** (USD) | Statutory consolidation: P&L at average rates, balance sheet at closing rates, equity at historical rates, eliminations | Business units Stabyl Payments (USD), Settyl (NGN) and Stabyl, Inc. (USD); the UK entity (GBP) once it exists |
+
+### Set-up (once)
+
+1. **Create the company.** In the environment, **Companies → New**: `Stabyl Group`, **no sample data**. Open **General Journals** once, as for the other companies (step 2.3). If you use another name, set `BC_COMPANY_STABYL_GROUP` in `.env`. To leave consolidation out entirely, set it to `off`.
+2. **Publish extension 1.0.0.14 or later** (`npm run bc:publish`). It adds the consolidation fields on G/L accounts, the `businessUnits` entity and the business unit code on G/L entries. It also extends the STABYL POSTING permission set to the Business Unit table.
+3. **Run the set-up.**
+
+   ```bash
+   npm run bc:setup -- --set-lcy                          # every company, Stabyl Group included
+   npm run bc:setup -- --company STABYL-GROUP --set-lcy   # ...or only Stabyl Group
+   npm run bc:setup -- --rates oxr:2026-12-01..2026-12-31 # daily rates, Stabyl Group included
+   npm run bc:check                                       # should end with "ready"
+   ```
+
+   In **each Stabyl company**, every posting account gets its **Consol. Debit Acc.** and **Consol. Credit Acc.** and its **Consol. Translation Method** (`consolidationAccountOf` and `translationMethodOf` in `server/domain.js`):
+
+   | Accounts | Consolidates into | Translation method |
+   | --- | --- | --- |
+   | Income statement (4xxxx–7xxxx) | The same number | Average Rate (Manual) |
+   | Balance sheet (1xxxx–2xxxx) | The same number | Closing Rate |
+   | Equity (3xxxx) | The same number | Historical Rate |
+   | 13011–13016 Due From / Due To | The elimination account of the company pair: **13091** Stabyl Payments / Settyl, **13092** Stabyl Payments / Stabyl, Inc., **13093** Settyl / Stabyl, Inc. | Closing Rate |
+   | 40510, 40520 (Settyl's recharge income), 50150, 50160 (Stabyl Payments' recharge cost) | **49900** Intercompany Recharges – Eliminations | Average Rate (Manual) |
+
+   In **Stabyl Group** it creates:
+   - the group chart: every account that something consolidates into, plus 13090 Intercompany Eliminations (Total 13091..13099), 13091–13093, 30050 Cumulative Translation Adjustment, 30090 Consolidation Residual and 49900. It doesn't create 13010–13016, 40510, 40520, 50150 or 50160: they are eliminated.
+   - the statement lines and the four financial reports, as in the other companies, with three lines of its own: Intercompany Eliminations, Cumulative Translation Adjustment and Intercompany Recharge Eliminations.
+   - accounting periods, dimensions (so the run can copy them), currencies, and exchange rates. Stabyl Group needs NGN's daily rates because BC translates equity at historical rates from its own Currency Exchange Rates. In live mode the API server loads each closed day into Stabyl Group as it does into the three companies. Days loaded before Stabyl Group existed need `--rates`.
+   - one **business unit** per Stabyl company: code = the company id (`STABYL-PAY`, `SETTYL`, `STABYL-INC`), Company Name = that BC company, Currency Code `NGN` for Settyl and blank for the USD companies, Consolidate on at 100%. All exchange rate gains and losses accounts point to 30050 (translation differences, the CTA) and the Residual Account to 30090.
+
+   `bc:check` fails while Stabyl Group is missing, while a business unit doesn't point to its company, or while an account has no consolidation account. A new intercompany counterparty, such as the UK entity, needs its company pairs in `IC_ELIMINATIONS` (`server/domain.js`) first.
+4. MEM's set-up isn't needed in Stabyl Group.
+
+### Each month
+
+Run this after the month's revaluation is posted and its reversal is staged (step 6 and "Not covered yet: FX residuals and revaluation").
+
+1. **Load the translation rates.** Call `POST /api/v1/consolidation/rates` with `{ "month": "2026-12" }` (technical user or admin; Postman folder *9 Consolidation*). It takes Settyl's rates from the console's rate history, which uses the CBN source of the daily rates. The **average** is the mean NGN per USD over the month's calendar days. A weekend takes the last business day's rate. The **closing** rate is the rate on the month's last day. They go on the SETTYL business unit as **Income Currency Factor** (average) and **Balance Currency Factor** (closing). The call is refused while a day of the month isn't closed in the rate history (CBN not yet published). Send `"force": true` to average the closed days only. `GET /api/v1/consolidation/rates?month=2026-12` shows the rates and what BC holds.
+2. **Run consolidation** in Stabyl Group: search for **Consolidate** (BC's consolidation wizard, or *Import Consolidation from DB* in older versions). Use the month's first and last day, all three business units, and a document number such as `CONS-2612`. Check that the exchange rates the wizard shows for SETTYL are the ones from step 1. Copy dimensions only if you need them in the group reports. CUSTOMER and AGENT values are created on first use in each company, so don't copy those two.
+3. **Check the eliminations.** Call `GET /api/v1/controls/consolidation-eliminations?as_of=2026-12-31`. 13091–13093 must each net to zero (within 1 USD of translation rounding). The response shows each account's balance per business unit. A balance on one of them is an intercompany mismatch between that pair. Reconcile it with the **Intercompany** control (`otc.intercompany`): look for a journal posted on one side only or at another amount, or a revaluation missing on one side. 49900 keeps the difference between Settyl's recharge income at the average rate and Stabyl Payments' cost at its daily rates. That difference is translation, so it is reported but doesn't fail the check.
+4. **Produce the group statements** from Stabyl Group's financial reports: Balance Sheet `M-BALANCE`, Income Statement `M-INCOME`, Cash Flow `M-CASHFLOW` and Retained Earnings `M-RETAIND`.
+
+## 2d. Tax set-up (Canadian localization)
+
+All three companies are in one environment, so they share its localization. Create the environment with the **Canada (CA)** localization: BC then produces Stabyl Payments' GST/HST return itself. Every company maps its tax codes (`TAX_CODES` in `server/domain.js`) onto the same North American sales tax objects. Settyl's Nigerian VAT and Stabyl, Inc.'s US non-taxable code use them too.
+
+| Company | Codes | Tax accounts |
+| --- | --- | --- |
+| Stabyl Payments Ltd | CA-EXEMPT, CA-GST5, CA-HST13 | 20150 Sales Tax Payable (GST/HST), 11950 Sales Tax Receivable (ITC) |
+| Settyl Limited | NG-VAT7.5, NG-EXEMPT, NG-WHT5, NG-WHT10 | 20160 VAT Output, 11960 VAT Input, 20170 WHT Payable, 11970 WHT Receivable |
+| Stabyl, Inc. | US-NONTAX | 20150, 11950 |
+
+The engine works out the tax. A GST/HST or VAT code treats a line's amount as tax-inclusive: the line keeps the base and a tax line goes to the payable account (revenue) or the receivable account (anything else). Every revenue account carries its company's exempt or non-taxable code by default (`TAX_DEFAULTS`) until the advisors' tax matrix makes it taxable. WHT is an explicit deduction line that a rule posts (AC: Settyl's 20170). BC has no WHT, so nothing about it goes to BC.
+
+### Set-up (once)
+
+1. **Publish extension 1.0.0.15 or later** (`npm run bc:publish`). It adds the tax fields on `journalLines` (`genPostingType`, `taxAreaCode`, `taxGroupCode`, `taxLiable`, the posting groups and `vatAmount`), the tax set-up entities and the read-only `taxEntries`. It also extends the STABYL POSTING permission set to the tax tables.
+2. **Try one taxed line by hand** in a Stabyl company before turning tax on. In a General Journal, post a line to 40120 with Gen. Posting Type Sale, Tax Area and Tax Group `CA-HST13` and Tax Liable, against 10220. Note three things:
+   - **How BC reads Amount.** If it carves 13 out of 113 (13 to 20150), keep `BC_TAX_AMOUNT_BASIS=gross`, the default. If it adds 13 on top of 113, set `net`.
+   - **Which VAT Posting Setup row it asks for.** `bc:setup` creates blank / blank with VAT Calculation Type *Sales Tax*. If BC wants posting groups on the line, set `BC_TAX_GEN_BUS_POSTING_GROUP`, `BC_TAX_GEN_PROD_POSTING_GROUP`, `BC_TAX_VAT_BUS_POSTING_GROUP` and `BC_TAX_VAT_PROD_POSTING_GROUP`.
+   - **Whether VAT Amount can be overridden on the line** (General Ledger Setup → Max. VAT Difference Allowed). If it can, `BC_TAX_SEND_AMOUNT=true` makes BC post exactly the engine's tax.
+   Reverse the test line afterwards.
+3. **Run `npm run bc:setup`.** For each GST/HST, VAT or sales tax code it creates:
+   - a tax jurisdiction: Tax Account (Sales) is the code's payable account, Tax Account (Purchases) its receivable account
+   - a tax area with one line
+   - a tax group
+   - a tax detail at the code's rate, from 2026-01-01
+
+   It also creates the Sales Tax VAT Posting Setup row. `bc:check` reports a jurisdiction posting to the wrong accounts, which `bc:setup` repairs, and a rate that differs from `TAX_CODES`. It never changes a rate: a new rate is a new tax detail with a later effective date.
+4. **Turn tax on: `BC_SEND_TAX=true`**, then restart the API server. Taxed lines then carry their tax area and group, and the engine's tax line folds into its base line: BC works the tax out itself and posts it to the same tax account, so the G/L entries still match the console's document. While `BC_SEND_TAX` is off, the tax lines post as plain G/L lines and BC writes no tax entries.
+
+### Each month
+
+1. **Tax report** (console → Tax, or `GET /api/v1/tax/report?company=&from=&to=`): supplies, output tax, purchases, input tax and WHT by code, in each company's LCY.
+   - **Stabyl Payments:** compare with BC's GST/HST report. The return is filed in **CAD**, and the report converts each line at its posting date's rate from the rate history.
+   - **Settyl:** the Nigerian VAT return and the WHT remittance to FIRS (20170) come from this report.
+2. **Controls.** `tax.lines` (OTC controls, monthly) checks that the console's tax lines still match their rates, and that nothing posts to a tax account without a tax code. **Reconcile with BC** on the Tax page (`GET /api/v1/controls/tax-reconciliation?month=YYYY-MM`) compares, per company and code:
+   - GST/HST and VAT with BC's tax entries, by document
+   - WHT with BC's net change on 20170 and 11970
+
 ## 3. Entra app (client credentials)
 
 1. In the [Azure portal](https://portal.azure.com), go to **Microsoft Entra ID → App registrations → New registration**. Name it `Stabyl GL Posting`, choose single tenant, and leave the redirect URI empty. Copy the **Application (client) ID** (`BC_CLIENT_ID`).
@@ -85,6 +175,8 @@ The extension adds `api/stabyl/posting/v1.0`, which includes:
 - `journalLines` with `currencyCode`, `amountLCY` (sets the currency factor so lines post at the deal rate) and deep-inserted `dimensionSetLines`
 - `journalBatches` with the `Microsoft.NAV.post` action
 - set-up entities used by `bc:setup`: `glAccounts`, `dimensions`, `dimensionValues`, `currencies`, `exchangeRates` and `generalLedgerSetups`
+- consolidation set-up (from 1.0.0.14): `businessUnits`, the account's `consolDebitAccount`, `consolCreditAccount` and `consolTranslationMethod` (`averageRate`, `closingRate`, `historicalRate`, `compositeRate` or `equityRate`), and `businessUnitCode` on `generalLedgerEntries` (step 2c)
+- tax (from 1.0.0.15): `journalLines` tax fields (`genPostingType`, `genBusPostingGroup`, `genProdPostingGroup`, `vatBusPostingGroup`, `vatProdPostingGroup`, `taxAreaCode`, `taxGroupCode`, `taxLiable`, `vatAmount`), `taxJurisdictions`, `taxAreas`, `taxAreaLines`, `taxGroups`, `taxDetails`, `vatPostingSetups` and the read-only `taxEntries` (VAT Entry) (step 2d)
 - financial statement set-up (from 1.0.0.13): `accountCategories` (G/L Account Categories), `financialReports` (read-only, with status), the account's `accountSubcategoryEntryNo`, and the `generalLedgerSetups` actions `Microsoft.NAV.initializeAccountCategories`, `Microsoft.NAV.generateFinancialReports` and `Microsoft.NAV.createFiscalYears`, and the editable `financialReportPeriodType`
 
 To publish to a sandbox:
@@ -156,8 +248,8 @@ Use this to wipe everything posted to BC and start from empty companies. The con
 
 | Level | Survives deleting the companies | Lost, so it has to be redone |
 | --- | --- | --- |
-| BC environment | The Stabyl posting extension, MEM (if installed), the Entra app record on *Microsoft Entra Applications* and its permission sets | |
-| BC company | | G/L accounts and entries, dimensions and values, journal batches, statement lines and financial reports, accounting periods, local currency, allowed posting dates, Global Dimension 1, MEM entity setup, currencies and exchange rates |
+| BC environment | The Stabyl posting extension, MEM (if installed), the Entra app record on *Microsoft Entra Applications* and its permission sets, and Stabyl Group if you don't delete it | |
+| BC company | | G/L accounts and entries, dimensions and values, journal batches, tax jurisdictions, areas, groups, details and VAT posting setup, statement lines and financial reports, accounting periods, local currency, allowed posting dates, Global Dimension 1, MEM entity setup, currencies and exchange rates |
 | Console (after Clear data) | Clients, rates and rate history, settings, users, number sequences | Journals, statements, control runs, reconciling items, openings, and the record of which days' rates are in BC |
 
 Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001). With empty companies, that does no harm.
@@ -179,6 +271,7 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
 
    `--set-lcy` works only now, while the companies have no entries.
 5. **Redo MEM in each company** (step 2b, items 3–6): Global Dimension 1 = COMPANY, then the Multi-Entity Management assisted setup.
+   Stabyl Group holds consolidated entries of the deleted companies. Delete and recreate it as well (step 2c). Its business units point to the companies by name, so with the same names a `bc:setup` run is enough to restore them.
 6. **Start the API server** (`npm start`). It looks up the new company IDs when it starts.
 7. **Clear the console.** On Overview, choose **Clear data**. Do this on each console that points at this BC environment: the local server and the production API (stacc.loyacc.com) keep separate state.
 8. **Reload exchange rates.** Clear data dropped the record of which days are in BC, so the next rate load fills the new companies. To start it straight away, call `POST /api/v1/rates/refresh`, or run `npm run bc:setup -- --rates oxr:<from>..<to>`. Then check *Currency Exchange Rates* in each company.
@@ -205,6 +298,15 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
 | `company not found` right after recreating the companies | The server cached the old company IDs. Restart it |
 | `Journal Template Name ... (GENERAL) that cannot be found` | The company has no GENERAL template. Open General Journals once in that company (step 2.3), then run setup again |
 | `createFiscalYears → 400: The Accounting Period table is empty` | BC's Create Fiscal Year report creates nothing through the API. Create the periods in BC (step 2.3), then run setup again |
+| `no company "Stabyl Group" in ...` | Create the consolidation company (step 2c), set `BC_COMPANY_STABYL_GROUP` to its name, or set it to `off` |
+| `consolidation accounts need extension 1.0.0.14` / `business units need extension 1.0.0.14` | Publish the current extension: `npm run bc:publish` |
+| `tax set-up needs extension 1.0.0.15` / `The tax entries API needs extension 1.0.0.15` | Publish the current extension: `npm run bc:publish` |
+| Posting fails on `genPostingType`, `taxAreaCode` or another tax field | `BC_SEND_TAX=true` with an older extension: publish 1.0.0.15, or turn `BC_SEND_TAX` off |
+| Posting fails: VAT Posting Setup or tax area/group doesn't exist | Run `npm run bc:setup` (step 2d), or set the posting groups BC asks for (`BC_TAX_*_POSTING_GROUP`) |
+| `no consolidation account for 13017, ...` | A new intercompany counterparty: add its company pairs to `IC_ELIMINATIONS` in `server/domain.js` |
+| `SETTYL has no average / closing rate yet` | `POST /api/v1/consolidation/rates` with the month before you run consolidation (step 2c) |
+| `POST /api/v1/consolidation/rates` → 409 `... aren't closed in the rate history` | The CBN hasn't published a day yet. Wait, refresh the rates, or send `"force": true` |
+| `13092 ... STABYL-PAY and STABYL-INC disagree by ...` | An intercompany mismatch: reconcile it with the Intercompany control, then run consolidation again |
 | `Posting Date ... not within your range of allowed posting dates` | Expected for out-of-window journals; change the window in General Ledger Setup or with `--posting-window` |
 
 ## Not covered yet
@@ -214,7 +316,7 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
   2. Post the revaluation.
   3. Run **Reconcile with BC** (`GET /api/v1/controls/bc-fx-reconciliation?as_of=…`): every foreign-currency account's LCY and currency balance in BC must equal the console's. Entries keyed directly in BC and opening balances loaded outside the console show up here as differences.
   4. The reversal posts on the 1st.
-- **Consolidation.** The console's group trial balance is a management view at one closing rate. Statutory consolidation (P&L at average rates, equity at historical rates, eliminations) belongs in a BC consolidation company.
+- **Running consolidation from the API.** The Consolidate run itself is done by a person in Stabyl Group (step 2c). The console sets its rates and checks its eliminations, but doesn't start it.
 - **Intercompany partners.** Due To / Due From lines (13011–13016) post as ordinary G/L lines. To send `icPartnerCode`, set up IC partners in each company and set `BC_SEND_IC_PARTNER=true`.
 - **Binary Stream MEM configuration.** `bc:check` confirms that MEM is installed and that COMPANY is Global Dimension 1. It can't read or change MEM's own entity set-up, which is done by hand (step 2b).
 - **Mandatory-dimension rules in BC** (Default Dimensions with *Code Mandatory*). The Stabyl engine enforces them before staging. Add them in BC as well if journals keyed by hand should follow the same rules.

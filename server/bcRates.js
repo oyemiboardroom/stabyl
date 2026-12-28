@@ -7,9 +7,12 @@
 // replace a rate that differs from the console's history (a day re-sourced, e.g. NGN moved to
 // the CBN rate), so BC holds the same rate as the console for every date. Posted entries are not
 // affected: each Stabyl line carries its own LCY amount.
-import { COMPANIES, DEFAULT_RATES } from "./domain.js";
+//
+// The consolidation company (Stabyl Group) gets the same daily rates when it exists: BC translates
+// equity at historical rates from its Currency Exchange Rates (docs/BC-SETUP.md step 2c).
+import { COMPANIES, DEFAULT_RATES, GROUP_COMPANY } from "./domain.js";
 import { customApiPath, isLive } from "./bcConfig.js";
-import { bcCall, resolveCompanies } from "./bcClient.js";
+import { bcCall, resolveCompanies, resolveGroupCompany } from "./bcClient.js";
 
 /**
  * Exchange rates a company is missing for the given days. `days` is { date: { ccy: perUsd } }
@@ -87,7 +90,7 @@ let running = null;
 
 /**
  * Load every closed day not yet in BC (live mode only). A day counts as loaded once all three
- * companies have it. Concurrent callers share one run.
+ * companies (and Stabyl Group, when it exists) have it. Concurrent callers share one run.
  * @returns {Promise<{ loaded: string[], added: number, error?: string }>}
  */
 export function loadClosedRatesIntoBc(store) {
@@ -101,8 +104,11 @@ export function loadClosedRatesIntoBc(store) {
     let replaced = 0;
     try {
       const ids = await resolveCompanies();
-      for (const c of COMPANIES) {
-        const base = `${customApiPath()}/companies(${ids[c.id]})`;
+      const targets = COMPANIES.map((c) => ({ lcy: c.lcy, guid: ids[c.id] }));
+      const group = await resolveGroupCompany();
+      if (group) targets.push({ lcy: GROUP_COMPANY.lcy, guid: group.id });
+      for (const c of targets) {
+        const base = `${customApiPath()}/companies(${c.guid})`;
         const have = await existingRates(base, dates[0]);
         for (const body of ratesToAdd(c.lcy, have, days)) {
           await bcCall(`${base}/exchangeRates`, { method: "POST", body });

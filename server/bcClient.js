@@ -1,6 +1,6 @@
 // Minimal Business Central REST client: Entra ID client-credentials token, retry on
 // throttling (429 / 503 / 504), company and journal-batch lookups.
-import { bcConfig, customApiPath, missingLiveSettings, serviceRoot, standardApiPath } from "./bcConfig.js";
+import { bcConfig, consolidationOn, customApiPath, missingLiveSettings, serviceRoot, standardApiPath } from "./bcConfig.js";
 
 export class BcError extends Error {
   constructor(message, status = 0, body = null) {
@@ -123,6 +123,21 @@ export async function resolveCompanies({ refresh = false } = {}) {
   }
   companyCache = out;
   return out;
+}
+
+let groupCache;
+
+/**
+ * The BC consolidation company (BC_COMPANY_STABYL_GROUP, default "Stabyl Group"):
+ * { id, name }, or null when consolidation is off or the company isn't in the environment.
+ */
+export async function resolveGroupCompany({ refresh = false } = {}) {
+  if (!consolidationOn()) return null;
+  if (groupCache !== undefined && !refresh) return groupCache;
+  const w = bcConfig.groupCompany.toLowerCase();
+  const hit = (await listCompanies()).find((c) => c.id.toLowerCase() === w || c.name.toLowerCase() === w || (c.displayName || "").toLowerCase() === w);
+  groupCache = hit ? { id: hit.id, name: hit.name } : null;
+  return groupCache;
 }
 
 const batchCache = new Map();

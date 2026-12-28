@@ -1241,7 +1241,7 @@
     },
     {
       "name": "03b OTC agent commission",
-      "description": "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade, less 5% WHT (20140), from 10210; a part payment leaves the rest for ACB, and paying again with nothing open is refused.",
+      "description": "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade: Settyl pays the agent from 10131 less 5% WHT (20170, tax code NG-WHT5) and Stabyl Payments owes Settyl the gross (Dr 20130 / Cr 13014; Settyl Dr 13011). A part payment leaves the rest for ACB, and paying again with nothing open is refused.",
       "item": [
         {
           "name": "Agents: 10% of spread + fee",
@@ -1528,9 +1528,12 @@
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
-                  "pm.test(\"Dr 20130 the gross\", () => pm.expect(dr('20130')).to.eql(14293.35));",
-                  "pm.test(\"Cr 20140 WHT 714.67\", () => pm.expect(cr('20140')).to.eql(714.67));",
-                  "pm.test(\"Cr 10210 net 13,578.68\", () => pm.expect(cr('10210')).to.eql(13578.68));",
+                  "pm.test(\"Dr 20130 the gross\", () => pm.expect(dr('20130','STABYL-PAY')).to.eql(14293.35));",
+                  "pm.test(\"Cr 13014 owed to Settyl\", () => pm.expect(cr('13014','STABYL-PAY')).to.eql(14293.35));",
+                  "pm.test(\"Settyl Dr 13011 the gross\", () => pm.expect(dr('13011','SETTYL')).to.eql(14293.35));",
+                  "pm.test(\"Settyl Cr 20170 WHT 714.67\", () => pm.expect(cr('20170','SETTYL')).to.eql(714.67));",
+                  "pm.test(\"WHT tagged NG-WHT5\", () => pm.expect(lines('20170','SETTYL')[0].tax_code).to.eql(\"NG-WHT5\"));",
+                  "pm.test(\"Settyl Cr 10131 net 13,578.68\", () => pm.expect(cr('10131','SETTYL')).to.eql(13578.68));",
                   "pm.test(\"document AC\", () => pm.expect(/-1AC$/.test(r.document_no)).to.eql(true));"
                 ]
               }
@@ -1727,7 +1730,7 @@
                   "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
-                  "pm.test(\"Cr 20140 WHT 50\", () => pm.expect(cr('20140')).to.eql(50));",
+                  "pm.test(\"Settyl Cr 20170 WHT 50\", () => pm.expect(cr('20170','SETTYL')).to.eql(50));",
                   "pm.test(\"warned: rest stays open\", () => pm.expect((r.warnings || []).some((w) => /stays open on 20130/.test(w))).to.eql(true));"
                 ]
               }
@@ -8525,7 +8528,7 @@
     },
     {
       "name": "16 Other corridors (NGN-GBP, NGN-EUR)",
-      "description": "Naira in, paid out in GBP and EUR through LP01 (route B-direct only). What is owed sits on 21023 / 21022 and the LP's debt on 11512 / 11511, in that currency; the naira is translated to USD through the day's GBP / EUR rate.",
+      "description": "Naira in, paid out in GBP and EUR. EUR goes through an LP (route B-direct only); GBP through an LP or through Bridge (route A, Faster Payments). What is owed sits on 21023 / 21022 and the LP's debt on 11512 / 11511, in that currency; the naira is converted to USD at the deal rate × the day's GBP / EUR per USD rate. On the Bridge leg, Bridge's exchange charge (the USD it spent over the GBP at mid) goes to 50135.",
       "item": [
         {
           "name": "GBP C1 Rate locked (GBP 5,000)",
@@ -8797,6 +8800,483 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.margin_remitted\",\n  \"external_id\": \"PM-SC-16-GBP-6-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16g}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.margin_remitted — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge C1 Rate locked (GBP 5,000)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "if (r && r.payload?.trade_id) pm.collectionVariables.set(\"t16b\", r.payload.trade_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.rate_agreed\",\n  \"external_id\": \"PM-SC-16-GBP-7-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-1042\",\n    \"client_name\": \"Adeyemi Imports Ltd\",\n    \"corridor\": \"NGN-GBP\",\n    \"destination_amount\": 5000,\n    \"fee_ngn\": 5000,\n    \"client_sell_rate\": 1950,\n    \"quoted_buy_rate\": 1930,\n    \"expected_settlement_date\": \"{{d0}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.rate_agreed — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge C2 Client deposit",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.client_deposit\",\n  \"external_id\": \"PM-SC-16-GBP-8-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\",\n    \"amount_ngn\": 9755000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.client_deposit — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge C3 Conversion (A, Bridge)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Cr 21023 GBP 5,000 owed\", () => pm.expect(cr('21023')).to.eql(5000));",
+                  "pm.test(\"Nothing on 21020\", () => pm.expect(has('21020')).to.eql(false));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.conversion_executed\",\n  \"external_id\": \"PM-SC-16-GBP-9-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\",\n    \"principal_ngn\": 9750000,\n    \"fee_ngn\": 5000,\n    \"actual_buy_rate\": 1935,\n    \"route\": \"A\",\n    \"rail\": \"STABYLPRO\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.conversion_executed — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge A1 Desk funded",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.desk_funded\",\n  \"external_id\": \"PM-SC-16-GBP-10-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.desk_funded — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge A2 Desk buys USDT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.desk_purchase\",\n  \"external_id\": \"PM-SC-16-GBP-11-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\",\n    \"amount_ngn\": 9675000,\n    \"asset\": \"USDT\",\n    \"amount_received\": 6370,\n    \"route\": \"A\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.desk_purchase — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge A3a USDT → USDC",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.stablecoin_conversion\",\n  \"external_id\": \"PM-SC-16-GBP-12-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\",\n    \"from_asset\": \"USDT\",\n    \"to_asset\": \"USDC\",\n    \"amount_sent\": 6370,\n    \"amount_received\": 6369.5,\n    \"gas_usd\": 1.2,\n    \"rail\": \"CODEX\",\n    \"route\": \"A\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.stablecoin_conversion — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge A3b USDC → OUSD",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.stablecoin_conversion\",\n  \"external_id\": \"PM-SC-16-GBP-13-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\",\n    \"from_asset\": \"USDC\",\n    \"to_asset\": \"OUSD\",\n    \"amount_sent\": 6369.5,\n    \"amount_received\": 6369.5,\n    \"gas_usd\": 0.85,\n    \"rail\": \"OPENFX\",\n    \"route\": \"A\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.stablecoin_conversion — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge A3c Bridge off-ramp",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_offramp\",\n  \"external_id\": \"PM-SC-16-GBP-14-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\",\n    \"ousd_sent\": 6369.5,\n    \"usd_received\": 6369.5,\n    \"gas_usd\": 0.9,\n    \"route\": \"A\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.bridge_offramp — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge A4–A5 Faster Payments payout",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Dr 21023 GBP 5,000\", () => pm.expect(dr('21023')).to.eql(5000));",
+                  "pm.test(\"Cr 10330 the USD Bridge spent\", () => pm.expect(cr('10330')).to.eql(6369.5));",
+                  "pm.test(\"Exchange charge on 50135\", () => pm.expect(has('50135')).to.eql(true));",
+                  "pm.test(\"FPS fee accrued to 50130\", () => pm.expect(has('50130')).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_payout\",\n  \"external_id\": \"PM-SC-16-GBP-15-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\",\n    \"gbp_amount\": 5000,\n    \"usd_amount\": 6369.5,\n    \"source_asset\": \"OUSD\",\n    \"beneficiary\": \"Leeds Tools Ltd\",\n    \"route\": \"A\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "otc.bridge_payout — posts to Business Central."
+          }
+        },
+        {
+          "name": "GBP via Bridge C4 Margin remitted",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.margin_remitted\",\n  \"external_id\": \"PM-SC-16-GBP-16-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t16b}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -9113,7 +9593,7 @@
                 "exec": [
                   "const r = pm.response.json();",
                   "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
-                  "pm.test(\"refused: EUR pays out through an LP, route B-DIRECT only\", () => pm.expect(errs).to.match(/route must be B-DIRECT/));"
+                  "pm.test(\"refused: EUR pays out through an LP, route B-DIRECT only\", () => pm.expect(errs).to.match(/route must be B-DIRECT, not A/));"
                 ]
               }
             }
@@ -12947,6 +13427,206 @@
               ]
             },
             "description": "cngn.polytope_payment — posts to Business Central."
+          }
+        }
+      ]
+    },
+    {
+      "name": "TX Tax lines and the tax report",
+      "description": "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments is tagged CA-EXEMPT with no tax line; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows both by code.",
+      "item": [
+        {
+          "name": "MJ Stabyl Payments fee, exempt by default",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"40120 tagged CA-EXEMPT\", () => pm.expect(lines('40120')[0].tax_code).to.eql(\"CA-EXEMPT\"));",
+                  "pm.test(\"Cr 40120 the whole fee\", () => pm.expect(cr('40120')).to.eql(50));",
+                  "pm.test(\"no tax line\", () => pm.expect(has('20150')).to.eql(false));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"manual.journal\",\n  \"external_id\": \"PM-SC-TX-MJ-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"company\": \"STABYL-PAY\",\n    \"product\": \"OTC\",\n    \"narration\": \"PM tax: exempt fee\",\n    \"lines\": [\n      {\n        \"account_no\": \"10220\",\n        \"debit\": 50,\n        \"currency\": \"USD\",\n        \"dims\": {\n          \"HOLDER\": \"OWN\"\n        }\n      },\n      {\n        \"account_no\": \"40120\",\n        \"credit\": 50,\n        \"currency\": \"USD\",\n        \"dims\": {\n          \"CORRIDOR\": \"NGN-USD\",\n          \"ROUTE\": \"A\"\n        }\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "manual.journal — posts to Business Central."
+          }
+        },
+        {
+          "name": "MJ Settyl fee at NG-VAT7.5 (VAT carved out)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;",
+                  "const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Cr 40510 the base 100,000\", () => pm.expect(cr('40510')).to.eql(100000));",
+                  "pm.test(\"Cr 20160 VAT 7,500\", () => pm.expect(cr('20160')).to.eql(7500));",
+                  "pm.test(\"Dr 10131 unchanged 107,500\", () => pm.expect(dr('10131')).to.eql(107500));",
+                  "pm.test(\"tax line tagged\", () => pm.expect(lines('20160')[0].tax_code).to.eql(\"NG-VAT7.5\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"manual.journal\",\n  \"external_id\": \"PM-SC-TX-MJ-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"company\": \"SETTYL\",\n    \"product\": \"OTC\",\n    \"narration\": \"PM tax: VAT-able fee\",\n    \"lines\": [\n      {\n        \"account_no\": \"10131\",\n        \"debit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"HOLDER\": \"OWN\"\n        }\n      },\n      {\n        \"account_no\": \"40510\",\n        \"credit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"CORRIDOR\": \"NGN-USD\"\n        },\n        \"tax_code\": \"NG-VAT7.5\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "manual.journal — posts to Business Central."
+          }
+        },
+        {
+          "name": "Tax report: Settyl",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "const v = (t.codes || []).find((c) => c.code === \"NG-VAT7.5\");",
+                  "pm.test(\"NG-VAT7.5 on the report\", () => pm.expect(v, JSON.stringify(t.codes)).to.be.an(\"object\"));",
+                  "pm.test(\"output tax at least the 7,500 just posted\", () => pm.expect(v.lcy.output_tax).to.be.at.least(7500));",
+                  "pm.test(\"output tax is 7.5% of supplies\", () => pm.expect(Math.abs(v.lcy.output_tax - v.lcy.supplies * 0.075)).to.be.below(0.01 * (t.lines || []).length + 0.01));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tax/report?company=SETTYL&from={{d0}}&to={{d0}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tax",
+                "report"
+              ],
+              "query": [
+                {
+                  "key": "company",
+                  "value": "SETTYL"
+                },
+                {
+                  "key": "from",
+                  "value": "{{d0}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{d0}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Tax report: Stabyl Payments in CAD",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test(\"return currency CAD\", () => pm.expect(t.return_currency).to.eql(\"CAD\"));",
+                  "pm.test(\"exempt supplies include the 50 just posted\", () => pm.expect(t.totals.lcy.exempt_supplies).to.be.at.least(50));",
+                  "pm.test(\"every line has a CAD amount\", () => (t.lines || []).forEach((l) => pm.expect(l.return_amount, l.document_no).to.be.a(\"number\")));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tax/report?company=STABYL-PAY&from={{d0}}&to={{d0}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tax",
+                "report"
+              ],
+              "query": [
+                {
+                  "key": "company",
+                  "value": "STABYL-PAY"
+                },
+                {
+                  "key": "from",
+                  "value": "{{d0}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{d0}}"
+                }
+              ]
+            }
           }
         }
       ]

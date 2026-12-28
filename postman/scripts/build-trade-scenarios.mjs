@@ -78,7 +78,7 @@ pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row
   {
     id: "03b",
     name: "03b OTC agent commission",
-    description: "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade, less 5% WHT (20140), from 10210; a part payment leaves the rest for ACB, and paying again with nothing open is refused.",
+    description: "Two agents: one paid 10% of the C3's spread + fee, one a flat NGN 0.50 per USD. Each C3 for a client attached to an agent accrues the commission (Dr 50180 / Cr 20130, AGENT). AC pays it per trade: Settyl pays the agent from 10131 less 5% WHT (20170, tax code NG-WHT5) and Stabyl Payments owes Settyl the gross (Dr 20130 / Cr 13014; Settyl Dr 13011). A part payment leaves the rest for ACB, and paying again with nothing open is refused.",
     steps: [
       call("Agents: 10% of spread + fee", "POST", "/agents", { body: { name: "PM agent pct {{runTag}}", basis: "PERCENT", rate: 10 }, save: { pmAgentPct: "id" }, script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));\npm.test("AG- ID", () => pm.expect(pm.response.json().id).to.match(/^AG-\\d{3,}$/));` }),
       call("Agents: NGN 0.50 per USD", "POST", "/agents", { body: { name: "PM agent per USD {{runTag}}", basis: "PER_USD", rate: 0.5 }, save: { pmAgentUsd: "id" }, script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));` }),
@@ -86,11 +86,11 @@ pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row
       call("Clients: introduced by the per-USD agent", "POST", "/clients", { body: { name: "PM agent client usd {{runTag}}", agent_id: "{{pmAgentUsd}}" }, save: { pmAgentClientUsd: "id" }, script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));` }),
       step("C2 Deposit (10% agent's client)", "otc.client_deposit", "d0", { client_id: "{{pmAgentClientPct}}", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t03b: "payload.trade_id" } }),
       step("C3 Conversion: 10% of spread + fee accrued", "otc.conversion_executed", "d0", { trade_id: "{{t03b}}", ...TEN_M, ...OTC, route: "B-DIRECT", rail: "LP01" }, { checks: [["Dr 50180 NGN 14,293.35 (10% of 142,933.50)", "dr('50180')", 14293.35], ["Cr 20130 owed to the agent", "cr('20130')", 14293.35]] }),
-      step("AC Agent paid, 5% WHT withheld", "otc.agent_commission_paid", "d0", { trade_id: "{{t03b}}", wht_pct: 5 }, { checks: [["Dr 20130 the gross", "dr('20130')", 14293.35], ["Cr 20140 WHT 714.67", "cr('20140')", 714.67], ["Cr 10210 net 13,578.68", "cr('10210')", 13578.68], ["document AC", "/-1AC$/.test(r.document_no)", true]] }),
+      step("AC Agent paid, 5% WHT withheld", "otc.agent_commission_paid", "d0", { trade_id: "{{t03b}}", wht_pct: 5 }, { checks: [["Dr 20130 the gross", "dr('20130','STABYL-PAY')", 14293.35], ["Cr 13014 owed to Settyl", "cr('13014','STABYL-PAY')", 14293.35], ["Settyl Dr 13011 the gross", "dr('13011','SETTYL')", 14293.35], ["Settyl Cr 20170 WHT 714.67", "cr('20170','SETTYL')", 714.67], ["WHT tagged NG-WHT5", "lines('20170','SETTYL')[0].tax_code", "NG-WHT5"], ["Settyl Cr 10131 net 13,578.68", "cr('10131','SETTYL')", 13578.68], ["document AC", "/-1AC$/.test(r.document_no)", true]] }),
       step("AC again: refused (nothing open)", "otc.agent_commission_paid", "d0", { trade_id: "{{t03b}}" }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /no agent commission open/.test(e))", true]] }),
       step("C2 Deposit (per-USD agent's client)", "otc.client_deposit", "d0", { client_id: "{{pmAgentClientUsd}}", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t03c: "payload.trade_id" } }),
       step("C3 Conversion: NGN 0.50 × USD 6,896.55 accrued", "otc.conversion_executed", "d0", { trade_id: "{{t03c}}", ...TEN_M, ...OTC, route: "B-DIRECT", rail: "LP01" }, { checks: [["Cr 20130 NGN 3,448.28", "cr('20130')", 3448.28]] }),
-      step("AC Part payment (NGN 1,000)", "otc.agent_commission_paid", "d0", { trade_id: "{{t03c}}", amount_ngn: 1000, wht_pct: 5 }, { checks: [["Cr 20140 WHT 50", "cr('20140')", 50], ["warned: rest stays open", "(r.warnings || []).some((w) => /stays open on 20130/.test(w))", true]] }),
+      step("AC Part payment (NGN 1,000)", "otc.agent_commission_paid", "d0", { trade_id: "{{t03c}}", amount_ngn: 1000, wht_pct: 5 }, { checks: [["Settyl Cr 20170 WHT 50", "cr('20170','SETTYL')", 50], ["warned: rest stays open", "(r.warnings || []).some((w) => /stays open on 20130/.test(w))", true]] }),
       step("ACB The rest", "otc.agent_commission_paid", "d0", { trade_id: "{{t03c}}", wht_pct: 5 }, { checks: [["document ACB", "/-1ACB$/.test(r.document_no)", true], ["Dr 20130 the rest, 2,448.28", "dr('20130')", 2448.28]] }),
     ],
   },
@@ -396,7 +396,7 @@ console.log("P6", p6.length, "days, NGN", total);`,
   {
     id: "16",
     name: "16 Other corridors (NGN-GBP, NGN-EUR)",
-    description: "Naira in, paid out in GBP and EUR through LP01 (route B-direct only). What is owed sits on 21023 / 21022 and the LP's debt on 11512 / 11511, in that currency; the naira is translated to USD through the day's GBP / EUR rate.",
+    description: "Naira in, paid out in GBP and EUR. EUR goes through an LP (route B-direct only); GBP through an LP or through Bridge (route A, Faster Payments). What is owed sits on 21023 / 21022 and the LP's debt on 11512 / 11511, in that currency; the naira is converted to USD at the deal rate × the day's GBP / EUR per USD rate. On the Bridge leg, Bridge's exchange charge (the USD it spent over the GBP at mid) goes to 50135.",
     steps: [
       step("GBP C1 Rate locked (GBP 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", corridor: "NGN-GBP", destination_amount: 5000, fee_ngn: 5000, client_sell_rate: 1950, quoted_buy_rate: 1930, expected_settlement_date: "{{d0}}" }, { save: { t16g: "payload.trade_id" } }),
       step("GBP C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t16g}}", amount_ngn: 9755000 }),
@@ -404,6 +404,18 @@ console.log("P6", p6.length, "days, NGN", total);`,
       step("GBP B1 LP01 paid", "otc.lp_funded", "d0", { trade_id: "{{t16g}}", lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 11512 GBP due from LP01", "dr('11512')", 5000]] }),
       step("GBP B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t16g}}", usd_amount: 5000, lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 21023 GBP 5,000", "dr('21023')", 5000], ["Cr 11512 GBP 5,000", "cr('11512')", 5000]] }),
       step("GBP C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t16g}}" }),
+      step("GBP via Bridge C1 Rate locked (GBP 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", corridor: "NGN-GBP", destination_amount: 5000, fee_ngn: 5000, client_sell_rate: 1950, quoted_buy_rate: 1930, expected_settlement_date: "{{d0}}" }, { save: { t16b: "payload.trade_id" } }),
+      step("GBP via Bridge C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t16b}}", amount_ngn: 9755000 }),
+      step("GBP via Bridge C3 Conversion (A, Bridge)", "otc.conversion_executed", "d0", { trade_id: "{{t16b}}", principal_ngn: 9750000, fee_ngn: 5000, actual_buy_rate: 1935, route: "A", rail: "STABYLPRO" }, { checks: [["Cr 21023 GBP 5,000 owed", "cr('21023')", 5000], ["Nothing on 21020", "has('21020')", false]] }),
+      step("GBP via Bridge A1 Desk funded", "otc.desk_funded", "d0", { trade_id: "{{t16b}}" }),
+      step("GBP via Bridge A2 Desk buys USDT", "otc.desk_purchase", "d0", { trade_id: "{{t16b}}", amount_ngn: 9675000, asset: "USDT", amount_received: 6370, route: "A" }),
+      step("GBP via Bridge A3a USDT → USDC", "otc.stablecoin_conversion", "d0", { trade_id: "{{t16b}}", from_asset: "USDT", to_asset: "USDC", amount_sent: 6370, amount_received: 6369.5, gas_usd: 1.2, rail: "CODEX", route: "A" }),
+      step("GBP via Bridge A3b USDC → OUSD", "otc.stablecoin_conversion", "d0", { trade_id: "{{t16b}}", from_asset: "USDC", to_asset: "OUSD", amount_sent: 6369.5, amount_received: 6369.5, gas_usd: 0.85, rail: "OPENFX", route: "A" }),
+      step("GBP via Bridge A3c Bridge off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t16b}}", ousd_sent: 6369.5, usd_received: 6369.5, gas_usd: 0.9, route: "A" }),
+      step("GBP via Bridge A4–A5 Faster Payments payout", "otc.bridge_payout", "d0", { trade_id: "{{t16b}}", gbp_amount: 5000, usd_amount: 6369.5, source_asset: "OUSD", beneficiary: "Leeds Tools Ltd", route: "A" }, {
+        checks: [["Dr 21023 GBP 5,000", "dr('21023')", 5000], ["Cr 10330 the USD Bridge spent", "cr('10330')", 6369.5], ["Exchange charge on 50135", "has('50135')", true], ["FPS fee accrued to 50130", "has('50130')", true]],
+      }),
+      step("GBP via Bridge C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t16b}}" }),
       step("EUR C1 Rate locked (EUR 5,000)", "otc.rate_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", corridor: "NGN-EUR", destination_amount: 5000, fee_ngn: 5000, client_sell_rate: 1700, quoted_buy_rate: 1680, expected_settlement_date: "{{d0}}" }, { save: { t16e: "payload.trade_id" } }),
       step("EUR C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t16e}}", amount_ngn: 8505000 }),
       step("EUR C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t16e}}", principal_ngn: 8500000, fee_ngn: 5000, actual_buy_rate: 1685, route: "B-DIRECT", rail: "LP01" }, { checks: [["Cr 21022 EUR 5,000 owed", "cr('21022')", 5000], ["Nothing on 21020", "has('21020')", false]] }),
@@ -414,7 +426,7 @@ console.log("P6", p6.length, "days, NGN", total);`,
         body: { event_type: "otc.conversion_executed", external_id: "PM-SC-16-RA-{{runTag}}", value_date: "{{d0}}", payload: { client_id: "CL-1077", client_name: "Kanem Agro Exports", corridor: "NGN-EUR", principal_ngn: 8500000, fee_ngn: 5000, client_sell_rate: 1700, quoted_buy_rate: 1680, actual_buy_rate: 1685, route: "A", rail: "BRIDGE" } },
         script: `const r = pm.response.json();
 const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
-pm.test("refused: EUR pays out through an LP, route B-DIRECT only", () => pm.expect(errs).to.match(/route must be B-DIRECT/));`,
+pm.test("refused: EUR pays out through an LP, route B-DIRECT only", () => pm.expect(errs).to.match(/route must be B-DIRECT, not A/));`,
       }),
       call("Payout liability: EUR and GBP payables in their own currency", "GET", "/controls/run/otc.payout_liability?as_of={{d0}}", {
         script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
@@ -719,6 +731,30 @@ const cngn = [
 
 // ── wrap-up ───────────────────────────────────────────────────────────────────────────────────
 const wrapup = [
+  {
+    id: "TX",
+    name: "TX Tax lines and the tax report",
+    description: "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments is tagged CA-EXEMPT with no tax line; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows both by code.",
+    steps: [
+      step("MJ Stabyl Payments fee, exempt by default", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: exempt fee", lines: [{ account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 50, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" } }] }, { checks: [["40120 tagged CA-EXEMPT", "lines('40120')[0].tax_code", "CA-EXEMPT"], ["Cr 40120 the whole fee", "cr('40120')", 50], ["no tax line", "has('20150')", false]] }),
+      step("MJ Settyl fee at NG-VAT7.5 (VAT carved out)", "manual.journal", "d0", { company: "SETTYL", product: "OTC", narration: "PM tax: VAT-able fee", lines: [{ account_no: "10131", debit: 107500, currency: "NGN", dims: { HOLDER: "OWN" } }, { account_no: "40510", credit: 107500, currency: "NGN", dims: { CORRIDOR: "NGN-USD" }, tax_code: "NG-VAT7.5" }] }, { checks: [["Cr 40510 the base 100,000", "cr('40510')", 100000], ["Cr 20160 VAT 7,500", "cr('20160')", 7500], ["Dr 10131 unchanged 107,500", "dr('10131')", 107500], ["tax line tagged", "lines('20160')[0].tax_code", "NG-VAT7.5"]] }),
+      call("Tax report: Settyl", "GET", "/tax/report?company=SETTYL&from={{d0}}&to={{d0}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const t = pm.response.json();
+const v = (t.codes || []).find((c) => c.code === "NG-VAT7.5");
+pm.test("NG-VAT7.5 on the report", () => pm.expect(v, JSON.stringify(t.codes)).to.be.an("object"));
+pm.test("output tax at least the 7,500 just posted", () => pm.expect(v.lcy.output_tax).to.be.at.least(7500));
+pm.test("output tax is 7.5% of supplies", () => pm.expect(Math.abs(v.lcy.output_tax - v.lcy.supplies * 0.075)).to.be.below(0.01 * (t.lines || []).length + 0.01));`,
+      }),
+      call("Tax report: Stabyl Payments in CAD", "GET", "/tax/report?company=STABYL-PAY&from={{d0}}&to={{d0}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const t = pm.response.json();
+pm.test("return currency CAD", () => pm.expect(t.return_currency).to.eql("CAD"));
+pm.test("exempt supplies include the 50 just posted", () => pm.expect(t.totals.lcy.exempt_supplies).to.be.at.least(50));
+pm.test("every line has a CAD amount", () => (t.lines || []).forEach((l) => pm.expect(l.return_amount, l.document_no).to.be.a("number")));`,
+      }),
+    ],
+  },
   {
     id: "W1",
     name: "W1 Intercompany settlement",
