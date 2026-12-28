@@ -3,7 +3,7 @@
 // Amounts are in the transaction currency; the engine translates to each
 // company's LCY (BC daily rate unless the line carries a deal rate in `fx`).
 
-import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, OTC_RECEIVING, taxCodesFor, WALLET_BY_ASSET, whtCodeFor } from "./domain.js";
+import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, isValidDimValue, OTC_RECEIVING, taxCodesFor, WALLET_BY_ASSET, whtCodeFor } from "./domain.js";
 import { BRIDGE_FEE_SCHEDULE, BRIDGE_RAILS, bridgeFeeFor, bridgeMinimumFor, bridgeTermsOn, invoiceLineKey, normaliseInvoice } from "./bridgeFees.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -3412,7 +3412,12 @@ export const RULES = [
         if (!amt) continue;
         const lcy = l.lcy || (l.company === "SETTYL" ? "NGN" : "USD");
         const dims = l.dims || {};
-        const pl = { PRODUCT: dims.PRODUCT || "OTC", ...(dims.CORRIDOR ? { CORRIDOR: dims.CORRIDOR } : {}) };
+        // 79020 is OTC P&L, which needs a CORRIDOR: a balance held without one (an intercompany
+        // 13013 in NGN) takes the corridor of its currency into the company's LCY (NGN-USD)
+        const product = dims.PRODUCT || "OTC";
+        const implied = `${l.currency}-${lcy}`;
+        const corridor = dims.CORRIDOR || (product === "OTC" && isValidDimValue("CORRIDOR", implied) ? implied : null);
+        const pl = { PRODUCT: product, ...(corridor ? { CORRIDOR: corridor } : {}) };
         const what = `${reversal ? "Reverse revaluation" : "Revalue"} ${l.currency} ${num(l.balance_fcy).toLocaleString("en-US")}${l.closing_rate ? ` @ ${l.closing_rate}` : ""}`;
         const rows = byCompany.get(l.company) || [];
         if (l.kind === "forward") {

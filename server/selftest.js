@@ -719,6 +719,10 @@ check("FX forward: a C3 on a lock settling later than T+2 moves the market move 
   const m = mtm(-36.36).documents[0], r = mtm(36.36, true).documents[0];
   assert.deepEqual([line(m, "11910").credit, line(m, "79050").debit, line(r, "11910").debit, line(r, "79050").credit], [36.36, 36.36, 36.36, 36.36]);
   assert.ok(!m.lines.some((l) => l.account_no === "79020"));
+  // An OTC balance held without a corridor (Stabyl Payments' 13013 Due To Settyl, in NGN): its 79020 takes NGN-USD
+  const ic = build("fx.revaluation", { as_of: "2026-11-30", lines: [{ company: "STABYL-PAY", lcy: "USD", account_no: "13013", currency: "NGN", balance_fcy: 28442155.37, closing_rate: 1380.7885, amount_lcy: -404.26, dims: { PRODUCT: "OTC" } }] }, "2026-11-30");
+  assert.deepEqual(ic.errors, []);
+  assert.equal(line(ic.documents[0], "79020").dims.CORRIDOR, "NGN-USD");
 });
 
 check("narrations show their formula: C3 fee, spread and variance; realised FX against the book rate; all within BC's 100 characters", () => {
