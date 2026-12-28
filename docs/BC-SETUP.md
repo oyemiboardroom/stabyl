@@ -109,7 +109,7 @@ MEM stays the day-to-day group view, and the console's group trial balance and m
    - one **business unit** per Stabyl company: code = the company id (`STABYL-PAY`, `SETTYL`, `STABYL-INC`), Company Name = that BC company, Currency Code `NGN` for Settyl and blank for the USD companies, Consolidate on at 100%. All exchange rate gains and losses accounts point to 30050 (translation differences, the CTA) and the Residual Account to 30090.
 
    `bc:check` fails while Stabyl Group is missing, while a business unit doesn't point to its company, or while an account has no consolidation account. A new intercompany counterparty, such as the UK entity, needs its company pairs in `IC_ELIMINATIONS` (`server/domain.js`) first.
-4. MEM's set-up isn't needed in Stabyl Group.
+4. MEM's set-up isn't needed in Stabyl Group, but its **global dimensions** are: search for **Change Global Dimensions** in Stabyl Group and set Global Dimension 1 = COMPANY and Global Dimension 2 = PRODUCT, as in the companies (`bc:setup` creates the dimensions; the API can't set them as global). Without them the Consolidate run fails with *The Dimension does not exist. Identification fields and values: Code=''*.
 
 ### Each month
 
@@ -307,6 +307,7 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
 | Posting fails: VAT Posting Setup or tax area/group doesn't exist | Run `npm run bc:setup` (step 2d), or set the posting groups BC asks for (`BC_TAX_*_POSTING_GROUP`) |
 | `no consolidation account for 13017, ...` | A new intercompany counterparty: add its company pairs to `IC_ELIMINATIONS` in `server/domain.js` |
 | `POST /api/v1/consolidation/rates` → 400 `Control 'incomeCurrencyFactor' is read-only` | The extension is older than 1.0.0.16, which sets the business unit's currency factors: publish the current one (`npm run bc:publish`) |
+| Consolidate → *The Dimension does not exist. Identification fields and values: Code=''* | Stabyl Group has no global dimensions: run **Change Global Dimensions** there with COMPANY and PRODUCT (step 2c) |
 | `SETTYL has no average / closing rate yet` | `POST /api/v1/consolidation/rates` with the month before you run consolidation (step 2c) |
 | `POST /api/v1/consolidation/rates` → 409 `... aren't closed in the rate history` | The CBN hasn't published a day yet. Wait, refresh the rates, or send `"force": true` |
 | `POST /api/v1/consolidation/rates` → 409 `No closing rate for ...` | The month's last day isn't closed yet. Wait for it, or send `"provisional": true` for a trial consolidation at the last closed day's rate (step 2c) |

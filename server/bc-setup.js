@@ -214,7 +214,13 @@ async function setUpCompany(company, guid, ctx = {}) {
     ok(`allowed posting dates ${gls.allowPostingFrom === "0001-01-01" ? "any" : gls.allowPostingFrom} → ${gls.allowPostingTo === "0001-01-01" ? "any" : gls.allowPostingTo}`);
   }
   if (group) {
-    // MEM's entity dimension is a matter for the Stabyl companies only
+    // The Consolidate run carries the companies' global dimensions (COMPANY, PRODUCT) and looks
+    // them up in the group: blank ones fail it with "The Dimension does not exist. Code=''"
+    if (gls.globalDimension1Code === "COMPANY" && gls.globalDimension2Code === "PRODUCT") ok("Global Dimensions 1 and 2 are COMPANY and PRODUCT, as in the companies");
+    else {
+      summary.problems++;
+      bad(`Global Dimensions are "${gls.globalDimension1Code || "blank"}" / "${gls.globalDimension2Code || "blank"}"; the Consolidate run needs COMPANY / PRODUCT, as in the companies. Run Change Global Dimensions in Stabyl Group (docs/BC-SETUP.md step 2c).`);
+    }
   } else if (gls.globalDimension1Code === "COMPANY") ok("Global Dimension 1 is COMPANY (MEM entity dimension)");
   else if (bcConfig.requireMem) {
     summary.problems++;
