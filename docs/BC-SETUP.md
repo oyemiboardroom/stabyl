@@ -306,6 +306,7 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
 | Posting fails on `genPostingType`, `taxAreaCode` or another tax field | `BC_SEND_TAX=true` with an older extension: publish 1.0.0.15, or turn `BC_SEND_TAX` off |
 | Posting fails: VAT Posting Setup or tax area/group doesn't exist | Run `npm run bc:setup` (step 2d), or set the posting groups BC asks for (`BC_TAX_*_POSTING_GROUP`) |
 | `no consolidation account for 13017, ...` | A new intercompany counterparty: add its company pairs to `IC_ELIMINATIONS` in `server/domain.js` |
+| `POST /api/v1/consolidation/rates` → 400 `Control 'incomeCurrencyFactor' is read-only` | The extension is older than 1.0.0.16, which sets the business unit's currency factors: publish the current one (`npm run bc:publish`) |
 | `SETTYL has no average / closing rate yet` | `POST /api/v1/consolidation/rates` with the month before you run consolidation (step 2c) |
 | `POST /api/v1/consolidation/rates` → 409 `... aren't closed in the rate history` | The CBN hasn't published a day yet. Wait, refresh the rates, or send `"force": true` |
 | `POST /api/v1/consolidation/rates` → 409 `No closing rate for ...` | The month's last day isn't closed yet. Wait for it, or send `"provisional": true` for a trial consolidation at the last closed day's rate (step 2c) |

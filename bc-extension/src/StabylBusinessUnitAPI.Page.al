@@ -2,6 +2,8 @@
 // `npm run bc:setup` (create and check them) and the API server (each month's average and closing
 // rate as the Income and Balance Currency Factor, server/consolidation.js). From 1.0.0.14.
 // Currency factors are units of the business unit's currency per 1 unit of the group's LCY.
+// The Business Unit table has both factors non-editable (BC's page sets them through its exchange
+// rate dialog), so they are bound to page variables and copied to the record on validate (1.0.0.16).
 
 page 50112 "Stabyl Business Unit API"
 {
@@ -33,8 +35,24 @@ page 50112 "Stabyl Business Unit API"
                 field(consolidationPct; Rec."Consolidation %") { Caption = 'Consolidation %'; }
                 field(startingDate; Rec."Starting Date") { Caption = 'Starting Date'; }
                 field(endingDate; Rec."Ending Date") { Caption = 'Ending Date'; }
-                field(incomeCurrencyFactor; Rec."Income Currency Factor") { Caption = 'Income Currency Factor (average rate)'; }
-                field(balanceCurrencyFactor; Rec."Balance Currency Factor") { Caption = 'Balance Currency Factor (closing rate)'; }
+                field(incomeCurrencyFactor; IncomeCurrencyFactor)
+                {
+                    Caption = 'Income Currency Factor (average rate)';
+                    DecimalPlaces = 0 : 15;
+                    trigger OnValidate()
+                    begin
+                        Rec."Income Currency Factor" := IncomeCurrencyFactor;
+                    end;
+                }
+                field(balanceCurrencyFactor; BalanceCurrencyFactor)
+                {
+                    Caption = 'Balance Currency Factor (closing rate)';
+                    DecimalPlaces = 0 : 15;
+                    trigger OnValidate()
+                    begin
+                        Rec."Balance Currency Factor" := BalanceCurrencyFactor;
+                    end;
+                }
                 field(lastBalanceCurrencyFactor; Rec."Last Balance Currency Factor") { Caption = 'Last Balance Currency Factor'; Editable = false; }
                 field(residualAccount; Rec."Residual Account") { Caption = 'Residual Account'; }
                 field(exchRateGainsAccount; Rec."Exch. Rate Gains Acc.") { Caption = 'Exch. Rate Gains Acc.'; }
@@ -49,4 +67,20 @@ page 50112 "Stabyl Business Unit API"
             }
         }
     }
+
+    var
+        IncomeCurrencyFactor: Decimal;
+        BalanceCurrencyFactor: Decimal;
+
+    trigger OnAfterGetRecord()
+    begin
+        IncomeCurrencyFactor := Rec."Income Currency Factor";
+        BalanceCurrencyFactor := Rec."Balance Currency Factor";
+    end;
+
+    trigger OnNewRecord(BelowxRec: Boolean)
+    begin
+        IncomeCurrencyFactor := 0;
+        BalanceCurrencyFactor := 0;
+    end;
 }
