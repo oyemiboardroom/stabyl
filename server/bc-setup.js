@@ -273,6 +273,7 @@ async function setUpCompany(company, guid, ctx = {}) {
   await checkBcRevaluation(base, accounts, existingAccounts, revalFields, summary);
 
   if (consolidationOn() && !group) await setUpConsolidationAccounts(base, company, accounts, summary);
+  if (group) await setUpGroupTranslationMethods(base, accounts, summary);
 
   await setUpStatements(base, gls.id, accounts, summary, group ? GROUP_STATEMENT_LINES : STATEMENT_LINES);
   await setUpFiscalYears(base, gls.id, guid, summary);
@@ -481,6 +482,52 @@ async function setUpConsolidationAccounts(base, company, accounts, summary) {
     add(`${set} G/L account(s) given their consolidation account and translation method`);
   }
   if (!unmapped.length && !todo) ok(`${posting.length} G/L accounts have a consolidation account in ${GROUP_COMPANY.name} (13011–13016 into the pair's elimination account)`);
+}
+
+// The consolidation company's accounts translate as the accounts that consolidate into them do:
+// BC's Consolidate run refuses a pair with different methods ("Business Unit G/L Account ... must
+// have the same Consol. Translation Method as consolidated G/L Account ..."). An account nothing
+// consolidates into (30050, 30090) takes its own category's method.
+export function groupTranslationMethods() {
+  const want = new Map();
+  for (const c of COMPANIES)
+    for (const a of ACCOUNTS.filter((x) => x.type === "Posting" && x.companies.includes(c.id))) {
+      const to = consolidationAccountOf(c.id, a.no);
+      if (!to) continue;
+      const m = translationMethodOf(a.no);
+      const have = want.get(to);
+      if (have && have !== m) throw new Error(`${to} receives accounts translated at ${have} and ${m}`);
+      want.set(to, m);
+    }
+  return want;
+}
+async function setUpGroupTranslationMethods(base, accounts, summary) {
+  const rows = await all(`${base}/glAccounts?$select=id,number,consolTranslationMethod`);
+  const have = new Map(rows.map((r) => [r.number, r]));
+  const want = groupTranslationMethods();
+  let todo = 0;
+  let set = 0;
+  for (const a of accounts.filter((x) => x.type === "Posting")) {
+    const hit = have.get(a.no);
+    if (!hit) continue; // a missing account is already reported
+    const method = want.get(a.no) || translationMethodOf(a.no);
+    if (hit.consolTranslationMethod === method) continue;
+    if (!write) {
+      todo++;
+      continue;
+    }
+    await bcCall(`${base}/glAccounts(${hit.id})`, { method: "PATCH", body: { consolTranslationMethod: method }, headers: { "If-Match": "*" } });
+    set++;
+  }
+  if (todo) {
+    summary.missing += todo;
+    warn(`${todo} G/L account(s) translated differently from the accounts that consolidate into them (the Consolidate run refuses it): run npm run bc:setup`);
+  }
+  if (set) {
+    summary.added += set;
+    add(`${set} G/L account(s) given the translation method of the accounts that consolidate into them`);
+  }
+  if (!todo && !set) ok("G/L accounts translate as the accounts that consolidate into them");
 }
 
 // One business unit per Stabyl company in the consolidation company, pointing to that company.

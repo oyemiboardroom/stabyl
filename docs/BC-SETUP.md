@@ -308,6 +308,7 @@ Number sequences carry on (for example `OTC-261222-0001` won't restart at 0001).
 | `no consolidation account for 13017, ...` | A new intercompany counterparty: add its company pairs to `IC_ELIMINATIONS` in `server/domain.js` |
 | `POST /api/v1/consolidation/rates` → 400 `Control 'incomeCurrencyFactor' is read-only` | The extension is older than 1.0.0.16, which sets the business unit's currency factors: publish the current one (`npm run bc:publish`) |
 | Consolidate → *The Dimension does not exist. Identification fields and values: Code=''* | Stabyl Group has no global dimensions: run **Change Global Dimensions** there with COMPANY and PRODUCT (step 2c) |
+| Consolidate → *Business Unit G/L Account … must have the same Consol. Translation Method as consolidated G/L Account …* | A Stabyl Group account translates differently from the company accounts that consolidate into it: run `npm run bc:setup`, which gives each group account their method |
 | `SETTYL has no average / closing rate yet` | `POST /api/v1/consolidation/rates` with the month before you run consolidation (step 2c) |
 | `POST /api/v1/consolidation/rates` → 409 `... aren't closed in the rate history` | The CBN hasn't published a day yet. Wait, refresh the rates, or send `"force": true` |
 | `POST /api/v1/consolidation/rates` → 409 `No closing rate for ...` | The month's last day isn't closed yet. Wait for it, or send `"provisional": true` for a trial consolidation at the last closed day's rate (step 2c) |
