@@ -56,7 +56,10 @@ const otc = [
 const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collectionVariables.get("t02"));
 pm.test("complete", () => { pm.expect(row, "tracker row").to.be.ok; pm.expect(row.state).to.eql("complete"); });
 pm.test("nothing unfilled", () => pm.expect(row.unfilled).to.be.below(0.005));
-pm.test("Gross P&L counts the lock's fee (40120 NGN 3,500)", () => pm.expect(row.income_ngn).to.eql(3500));
+// 40120's default tax code (Tax page, read in 00 Setup) may carve GST/HST out of the fee: the P&L counts what is left
+const feeCode = JSON.parse(pm.collectionVariables.get("taxDefaultsPay") || "{}")["40120"];
+const feeRate = JSON.parse(pm.collectionVariables.get("taxRatesPay") || "{}")[feeCode] || 0;
+pm.test("Gross P&L counts the lock's fee (40120 NGN 3,500, less any GST/HST in it)", () => pm.expect(row.income_ngn).to.be.closeTo(Math.round((3500 / (1 + feeRate)) * 100) / 100, 0.011));
 pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row.gross_pnl).to.be.closeTo(row.expected_spread - row.execution_variance + row.income_ngn + (row.fx_forward_ngn || 0) + (row.arbitrage_gain_ngn || 0) - row.charges_ngn, 0.011));`,
       }),
     ],
@@ -284,9 +287,9 @@ pm.test("no shortfall warning", () => pm.expect((r.reroute && r.reroute.warnings
         checks: [
           ["three legs", "(r.payload.legs || []).length", 3],
           ["Cr 21020 USD 10,000", "cr('21020')", 10000],
-          ["client 1 spread at its own lock: 5,000 × (1450 − 1430)", "lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1042').amount_fcy", 100000],
-          ["client 2 spread at its own lock: 3,000 × (1460 − 1425)", "lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1077').amount_fcy", 105000],
-          ["client 3 spread at its own lock: 2,000 × (1440 − 1432)", "lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1090').amount_fcy", 16000],
+          ["client 1 spread at its own lock: 5,000 × (1450 − 1430)", "gross(lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1042'))", 100000],
+          ["client 2 spread at its own lock: 3,000 × (1460 − 1425)", "gross(lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1077'))", 105000],
+          ["client 3 spread at its own lock: 2,000 × (1440 − 1432)", "gross(lines('40110').find((l) => l.dims.CUSTOMER === 'CL-1090'))", 16000],
           ["batch client rate = blend, 14,510,000 ÷ 10,000", "r.payload.client_sell_rate", 1451],
           ["batch quoted rate = blend weighted by USD", "r.payload.quoted_buy_rate", 1428.9],
         ],
@@ -754,11 +757,12 @@ const wrapup = [
   {
     id: "TX",
     name: "TX Tax lines and the tax report",
-    description: "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments is tagged CA-EXEMPT with no tax line; another keyed at CA-HST13 posts USD 100 to 40120 and USD 13 to 20150 Sales Tax Payable out of the 113 received; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows them by code, Stabyl Payments' also in CAD.",
+    description: "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments keyed CA-EXEMPT is tagged with no tax line; one left to 40120's default carries the code set on the Tax page (read in 00 Setup), whole fee booked either way; another keyed at CA-HST13 posts USD 100 to 40120 and USD 13 to 20150 Sales Tax Payable out of the 113 received; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows them by code, Stabyl Payments' also in CAD.",
     steps: [
-      step("MJ Stabyl Payments fee, exempt by default", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: exempt fee", lines: [{ account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 50, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" } }] }, { checks: [["40120 tagged CA-EXEMPT", "lines('40120')[0].tax_code", "CA-EXEMPT"], ["Cr 40120 the whole fee", "cr('40120')", 50], ["no tax line", "has('20150')", false]] }),
-      step("MJ Stabyl Payments fee at CA-HST13 (HST carved out)", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: HST-able fee", lines: [{ account_no: "10220", debit: 113, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 113, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" }, tax_code: "CA-HST13" }] }, { checks: [["Cr 40120 the base 100", "cr('40120')", 100], ["Cr 20150 HST 13", "cr('20150')", 13], ["Dr 10220 unchanged 113", "dr('10220')", 113], ["base tagged CA-HST13", "lines('40120')[0].tax_code", "CA-HST13"], ["tax line tagged", "lines('20150')[0].tax_code", "CA-HST13"]] }),
-      step("MJ Settyl fee at NG-VAT7.5 (VAT carved out)", "manual.journal", "d0", { company: "SETTYL", product: "OTC", narration: "PM tax: VAT-able fee", lines: [{ account_no: "10131", debit: 107500, currency: "NGN", dims: { HOLDER: "OWN" } }, { account_no: "40510", credit: 107500, currency: "NGN", dims: { CORRIDOR: "NGN-USD" }, tax_code: "NG-VAT7.5" }] }, { checks: [["Cr 40510 the base 100,000", "cr('40510')", 100000], ["Cr 20160 VAT 7,500", "cr('20160')", 7500], ["Dr 10131 unchanged 107,500", "dr('10131')", 107500], ["tax line tagged", "lines('20160')[0].tax_code", "NG-VAT7.5"]] }),
+      step("MJ Stabyl Payments fee keyed CA-EXEMPT", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: exempt fee", lines: [{ account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 50, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" }, tax_code: "CA-EXEMPT" }] }, { save: { txExemptDoc: "documents[0].document_no" }, checks: [["40120 tagged CA-EXEMPT", "lines('40120')[0].tax_code", "CA-EXEMPT"], ["Cr 40120 the whole fee", "crNet('40120')", 50], ["no tax line", "has('20150')", false]] }),
+      step("MJ Stabyl Payments fee at 40120's default (Tax page)", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: fee at the default", lines: [{ account_no: "10220", debit: 50, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 50, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" } }] }, { checks: [["40120 tagged with its default", "(lines('40120')[0].tax_code || null) === (JSON.parse(pm.collectionVariables.get('taxDefaultsPay') || '{}')['40120'] || null)", true], ["the whole fee, tax included", "cr('40120')", 50], ["a tax line only if the default taxes it", "has('20150') === Number(lines('40120')[0].tax_fcy || 0) > 0", true], ["Dr 10220 unchanged 50", "dr('10220')", 50]] }),
+      step("MJ Stabyl Payments fee at CA-HST13 (HST carved out)", "manual.journal", "d0", { company: "STABYL-PAY", product: "OTC", narration: "PM tax: HST-able fee", lines: [{ account_no: "10220", debit: 113, currency: "USD", dims: { HOLDER: "OWN" } }, { account_no: "40120", credit: 113, currency: "USD", dims: { CORRIDOR: "NGN-USD", ROUTE: "A" }, tax_code: "CA-HST13" }] }, { checks: [["Cr 40120 the base 100", "crNet('40120')", 100], ["Cr 20150 HST 13", "cr('20150')", 13], ["Dr 10220 unchanged 113", "dr('10220')", 113], ["base tagged CA-HST13", "lines('40120')[0].tax_code", "CA-HST13"], ["tax line tagged", "lines('20150')[0].tax_code", "CA-HST13"]] }),
+      step("MJ Settyl fee at NG-VAT7.5 (VAT carved out)", "manual.journal", "d0", { company: "SETTYL", product: "OTC", narration: "PM tax: VAT-able fee", lines: [{ account_no: "10131", debit: 107500, currency: "NGN", dims: { HOLDER: "OWN" } }, { account_no: "40510", credit: 107500, currency: "NGN", dims: { CORRIDOR: "NGN-USD" }, tax_code: "NG-VAT7.5" }] }, { checks: [["Cr 40510 the base 100,000", "crNet('40510')", 100000], ["Cr 20160 VAT 7,500", "cr('20160')", 7500], ["Dr 10131 unchanged 107,500", "dr('10131')", 107500], ["tax line tagged", "lines('20160')[0].tax_code", "NG-VAT7.5"]] }),
       call("Tax report: Settyl", "GET", "/tax/report?company=SETTYL&from={{d0}}&to={{d0}}", {
         script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
 const t = pm.response.json();
@@ -771,7 +775,10 @@ pm.test("output tax is 7.5% of supplies", () => pm.expect(Math.abs(v.lcy.output_
         script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
 const t = pm.response.json();
 pm.test("return currency CAD", () => pm.expect(t.return_currency).to.eql("CAD"));
-pm.test("exempt supplies include the 50 just posted", () => pm.expect(t.totals.lcy.exempt_supplies).to.be.at.least(50));
+// This run's CA-EXEMPT fee is on the report (the period's exempt total can net below it: other exempt lines may be reversals)
+const exDoc = pm.collectionVariables.get("txExemptDoc");
+pm.test("the CA-EXEMPT fee just posted is an exempt supply of 50", () => pm.expect((t.lines || []).some((l) => l.document_no === exDoc && l.tax_code === "CA-EXEMPT" && l.role === "supply" && Math.abs(Math.abs(l.amount) - 50) < 0.005), exDoc).to.be.true);
+pm.test("CA-EXEMPT is listed as exempt", () => pm.expect(((t.codes || []).find((c) => c.code === "CA-EXEMPT") || {}).exempt).to.be.true);
 const h = (t.codes || []).find((c) => c.code === "CA-HST13");
 pm.test("CA-HST13 on the report", () => pm.expect(h, JSON.stringify(t.codes)).to.be.an("object"));
 pm.test("HST at least the 13 just posted", () => pm.expect(h.lcy.output_tax).to.be.at.least(13));
@@ -907,8 +914,16 @@ if (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath()))
 
 const HELPERS = `const r = pm.response.json();
 const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);
-const dr = (no, co) => Math.round(lines(no, co).filter((l) => l.debit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.debit)), 0) * 100) / 100;
-const cr = (no, co) => Math.round(lines(no, co).filter((l) => l.credit > 0).reduce((s, l) => s + Math.abs(Number(l.amount_fcy ?? l.credit)), 0) * 100) / 100;
+// A line's amount as the rule booked it: with the GST/HST or VAT its account's default tax code
+// carved out of it added back (tax_fcy, in the line's currency), so the checks hold whatever the
+// Tax page's default codes are. drNet / crNet: the amount left on the account after the carve-out.
+const gross = (l) => Math.round((Math.abs(Number(l.amount_fcy ?? (l.debit || l.credit))) + Number(l.tax_fcy || 0)) * 100) / 100;
+const net = (l) => Math.abs(Number(l.amount_fcy ?? (l.debit || l.credit)));
+const sumOf = (ls, f) => Math.round(ls.reduce((s, l) => s + f(l), 0) * 100) / 100;
+const dr = (no, co) => sumOf(lines(no, co).filter((l) => l.debit > 0), gross);
+const cr = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), gross);
+const drNet = (no, co) => sumOf(lines(no, co).filter((l) => l.debit > 0), net);
+const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);
 const has = (no) => lines(no).length > 0;
 const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));`;
 
@@ -993,6 +1008,24 @@ console.log("run", pm.collectionVariables.get("runTag"), "dates", pm.collectionV
         },
       ],
       request: { method: "GET", header: [], url: url("/auth/me") },
+    },
+    {
+      name: "Default tax codes in force (Stabyl Payments)",
+      event: [
+        {
+          listen: "test",
+          script: {
+            type: "text/javascript",
+            exec: exec(`pm.test("HTTP 200", () => pm.response.to.have.status(200));
+// The checks add carved-out tax back (gross), so they hold whatever the defaults are; TX checks a fee left to 40120's default against this
+const map = Object.fromEntries((pm.response.json().accounts || []).map((a) => [a.account_no, a.tax_code]));
+pm.collectionVariables.set("taxDefaultsPay", JSON.stringify(map));
+pm.collectionVariables.set("taxRatesPay", JSON.stringify(Object.fromEntries((pm.response.json().codes || []).map((c) => [c.code, c.rate]))));
+console.log("Stabyl Payments taxable defaults:", JSON.stringify(Object.fromEntries(Object.entries(map).filter(([, c]) => c && !/EXEMPT|NONTAX/.test(c)))));`),
+          },
+        },
+      ],
+      request: { method: "GET", header: [], url: url("/tax/defaults?company=STABYL-PAY") },
     },
   ],
 };
