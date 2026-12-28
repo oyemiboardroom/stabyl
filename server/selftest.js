@@ -2455,6 +2455,32 @@ check("management accounts: statements tie out per company and for the group, in
   assert.throws(() => managementAccounts(s, { company: "NOPE" }), /Unknown company/);
 });
 
+check("management accounts: VAT on an intercompany recharge is the group's cost, not an intercompany difference; recovered VAT nets to nothing", () => {
+  const L = (account_no, amt, extra = {}) => ({ account_no, debit: amt > 0 ? amt : 0, credit: amt < 0 ? -amt : 0, ...extra });
+  const J = (...documents) => ({ value_date: "2026-12-07", status: "posted", documents });
+  const base = { rates: { USD: 1, NGN: 1500 }, openings: {} };
+  // Settyl charges NGN 32,250 with 7.5% VAT carved out (30,000 + 2,250); Stabyl Payments books USD 21.50 gross
+  const charged = J(
+    { company: "SETTYL", lines: [L("13011", 32250), L("40510", -30000, { tax_base: true, tax_code: "NG-VAT7.5", tax_lcy: 2250 }), L("20160", -2250, { tax_of: 20000 })] },
+    { company: "STABYL-PAY", lines: [L("50150", 21.5), L("13014", -21.5)] },
+  );
+  const g = managementAccounts({ ...base, journals: [charged] }, { company: "GROUP", from: "2026-12-01", to: "2026-12-31" });
+  assert.ok(!g.balance_sheet.equity.lines.some((l) => /intercompany difference|rounding/i.test(l.name)), JSON.stringify(g.balance_sheet.equity.lines));
+  assert.equal(g.income_statement.cost_of_sales.total, 1.5, "the VAT, NGN 2,250 at 1,500, is the group's cost");
+  assert.equal(g.income_statement.net_profit, -1.5);
+  assert.ok(!g.income_statement.revenue.lines.length, "the income is eliminated");
+  assert.ok(g.balance_sheet.balanced && g.cash_flow.reconciles);
+  // The payer recovers it (input VAT on its cost): nothing left as cost
+  const recovered = J(
+    { company: "SETTYL", lines: [L("13011", 32250), L("40510", -30000, { tax_base: true, tax_lcy: 2250 }), L("20160", -2250, { tax_of: 20000 })] },
+    { company: "STABYL-PAY", lines: [L("50150", 20, { tax_base: true, tax_lcy: 1.5 }), L("11950", 1.5, { tax_of: 10000 }), L("13014", -21.5)] },
+  );
+  const r = managementAccounts({ ...base, journals: [recovered] }, { company: "GROUP", from: "2026-12-01", to: "2026-12-31" });
+  assert.equal(r.income_statement.net_profit, 0);
+  assert.ok(!r.balance_sheet.equity.lines.some((l) => /intercompany difference|rounding/i.test(l.name)));
+  assert.ok(r.balance_sheet.balanced);
+});
+
 // ── Tax framework ────────────────────────────────────────────────────────────────────────────
 console.log("\nTax");
 const carve = (amount, rate) => Math.round(((amount * rate) / (1 + rate) + Number.EPSILON) * 100) / 100;

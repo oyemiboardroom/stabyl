@@ -15822,7 +15822,7 @@
     },
     {
       "name": "TX Tax lines and the tax report",
-      "description": "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments keyed CA-EXEMPT is tagged with no tax line; one left to 40120's default carries the code set on the Tax page (read in 00 Setup), whole fee booked either way; another keyed at CA-HST13 posts USD 100 to 40120 and USD 13 to 20150 Sales Tax Payable out of the 113 received; a Settyl service fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 40510 and NGN 7,500 to 20160 VAT Output. The tax report then shows them by code, Stabyl Payments' also in CAD.",
+      "description": "Tax framework: every revenue line carries its company's default tax code (exempt or non-taxable until the advisors' matrix is signed off), and a GST/HST or VAT code carves the tax out of the tax-inclusive amount onto the tax account, so cash lines don't change. A fee in Stabyl Payments keyed CA-EXEMPT is tagged with no tax line; one left to 40120's default carries the code set on the Tax page (read in 00 Setup), whole fee booked either way; another keyed at CA-HST13 posts USD 100 to 40120 and USD 13 to 20150 Sales Tax Payable out of the 113 received; a Settyl payout fee keyed at NG-VAT7.5 (a manual journal line's tax_code) posts NGN 100,000 to 50110 and NGN 7,500 to 11960 VAT Input. (Settyl's only revenue accounts, 40510 and 40520, take intercompany recharges alone, so a third-party fee can't test output VAT there.) The tax report then shows them by code, Stabyl Payments' also in CAD.",
       "item": [
         {
           "name": "MJ Stabyl Payments fee keyed CA-EXEMPT",
@@ -16003,7 +16003,7 @@
           }
         },
         {
-          "name": "MJ Settyl fee at NG-VAT7.5 (VAT carved out)",
+          "name": "MJ Settyl payout fee at NG-VAT7.5 (input VAT carved out)",
           "event": [
             {
               "listen": "test",
@@ -16024,10 +16024,11 @@
                   "const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);",
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
-                  "pm.test(\"Cr 40510 the base 100,000\", () => pm.expect(crNet('40510')).to.eql(100000));",
-                  "pm.test(\"Cr 20160 VAT 7,500\", () => pm.expect(cr('20160')).to.eql(7500));",
-                  "pm.test(\"Dr 10131 unchanged 107,500\", () => pm.expect(dr('10131')).to.eql(107500));",
-                  "pm.test(\"tax line tagged\", () => pm.expect(lines('20160')[0].tax_code).to.eql(\"NG-VAT7.5\"));"
+                  "pm.test(\"Dr 50110 the base 100,000\", () => pm.expect(drNet('50110')).to.eql(100000));",
+                  "pm.test(\"Dr 11960 VAT input 7,500\", () => pm.expect(dr('11960')).to.eql(7500));",
+                  "pm.test(\"Cr 10131 unchanged 107,500\", () => pm.expect(cr('10131')).to.eql(107500));",
+                  "pm.test(\"tax line tagged\", () => pm.expect(lines('11960')[0].tax_code).to.eql(\"NG-VAT7.5\"));",
+                  "pm.test(\"nothing on intercompany accounts\", () => pm.expect(['40510', '40520', '13011', '13012'].some((a) => has(a))).to.eql(false));"
                 ]
               }
             }
@@ -16042,7 +16043,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"manual.journal\",\n  \"external_id\": \"PM-SC-TX-MJ-4-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"company\": \"SETTYL\",\n    \"product\": \"OTC\",\n    \"narration\": \"PM tax: VAT-able fee\",\n    \"lines\": [\n      {\n        \"account_no\": \"10131\",\n        \"debit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"HOLDER\": \"OWN\"\n        }\n      },\n      {\n        \"account_no\": \"40510\",\n        \"credit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"CORRIDOR\": \"NGN-USD\"\n        },\n        \"tax_code\": \"NG-VAT7.5\"\n      }\n    ]\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"manual.journal\",\n  \"external_id\": \"PM-SC-TX-MJ-4-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"company\": \"SETTYL\",\n    \"product\": \"OTC\",\n    \"narration\": \"PM tax: payout fee with VAT\",\n    \"lines\": [\n      {\n        \"account_no\": \"50110\",\n        \"debit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"CORRIDOR\": \"NGN-USD\",\n          \"ROUTE\": \"A\",\n          \"RAIL\": \"KONGAPAY\"\n        },\n        \"tax_code\": \"NG-VAT7.5\"\n      },\n      {\n        \"account_no\": \"10131\",\n        \"credit\": 107500,\n        \"currency\": \"NGN\",\n        \"dims\": {\n          \"HOLDER\": \"OWN\"\n        }\n      }\n    ]\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -16073,8 +16074,8 @@
                   "const t = pm.response.json();",
                   "const v = (t.codes || []).find((c) => c.code === \"NG-VAT7.5\");",
                   "pm.test(\"NG-VAT7.5 on the report\", () => pm.expect(v, JSON.stringify(t.codes)).to.be.an(\"object\"));",
-                  "pm.test(\"output tax at least the 7,500 just posted\", () => pm.expect(v.lcy.output_tax).to.be.at.least(7500));",
-                  "pm.test(\"output tax is 7.5% of supplies\", () => pm.expect(Math.abs(v.lcy.output_tax - v.lcy.supplies * 0.075)).to.be.below(0.01 * (t.lines || []).length + 0.01));"
+                  "pm.test(\"input tax at least the 7,500 just posted\", () => pm.expect(v.lcy.input_tax).to.be.at.least(7500));",
+                  "pm.test(\"input tax is 7.5% of purchases\", () => pm.expect(Math.abs(v.lcy.input_tax - v.lcy.purchases * 0.075)).to.be.below(0.01 * (t.lines || []).length + 0.01));"
                 ]
               }
             }

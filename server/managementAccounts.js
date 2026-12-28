@@ -15,6 +15,8 @@ import { accountByNo, COMPANIES, companyById, STATEMENT_LINES } from "./domain.j
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const IC_BALANCE = (no) => !!accountByNo(no)?.intercompany;
 const IC_PNL = ["40510", "40520", "50150", "50160"];
+// The group's cost of a recharge, where VAT on it lands (see collect)
+const RECHARGE_COST = { 40510: "50150", 50150: "50150", 40520: "50160", 50160: "50160" };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const lineOf = new Map(STATEMENT_LINES.flatMap((l) => l.accounts.map((a) => [a, l])));
@@ -53,8 +55,19 @@ function collect(state, { companies, from, to, inLedger, group }) {
       const lcy = companyById(d.company).lcy;
       for (const l of d.lines) {
         const v = (l.debit - l.credit) / rate(lcy);
-        if (group && (IC_BALANCE(l.account_no) || (icJournal && IC_PNL.includes(l.account_no)))) icDiff += v;
-        else add(map, l.account_no, v);
+        if (group && (IC_BALANCE(l.account_no) || (icJournal && IC_PNL.includes(l.account_no)))) {
+          icDiff += v;
+          // VAT carved out of a recharge (its tax line stays on 20160 / 11960, a real balance): the
+          // provider's income is net of it while the payer's cost and both intercompany balances are
+          // gross, so it would be left as an intercompany difference. It is the group's cost
+          // (irrecoverable VAT) when the provider charges it, and none when the payer recovers it.
+          const tax = icJournal && IC_PNL.includes(l.account_no) && l.tax_base ? Number(l.tax_lcy) || 0 : 0;
+          if (tax) {
+            const t = ((l.credit > 0 ? 1 : -1) * tax) / rate(lcy);
+            add(map, RECHARGE_COST[l.account_no], t);
+            icDiff -= t;
+          }
+        } else add(map, l.account_no, v);
       }
     }
   }
@@ -155,14 +168,22 @@ export function managementAccounts(state, { company = "STABYL-PAY", from, to, in
   const cashAt = (map) => r2(cashAccounts.reduce((s, no) => s + (map[no] || 0), 0));
   const cashStart = cashAt(before);
   const cashEnd = cashAt(closing);
-  const netChange = r2(operating.total + investing.total + financing.total);
+  let netChange = r2(operating.total + investing.total + financing.total);
   const cashLines = STATEMENT_LINES.filter((l) => l.cashFlow === "cash").map((l) => ({
     name: l.name,
     start: cashAt(Object.fromEntries(l.accounts.map((a) => [a, before[a] || 0]))),
     end: cashAt(Object.fromEntries(l.accounts.map((a) => [a, closing[a] || 0]))),
   }));
   // In the group, intercompany that doesn't eliminate is outside every line: it explains the rest
-  const cfDifference = r2(cashEnd - cashStart - netChange - (group ? -(icDiff - collectIcBefore(state, { from, inLedger })) : 0));
+  let cfDifference = r2(cashEnd - cashStart - netChange - (group ? -(icDiff - collectIcBefore(state, { from, inLedger })) : 0));
+  // Cents from translating each account at the closing rate (the balance sheet's "Translation
+  // rounding"): shown as an operating line, so the check flags only a real gap
+  if (group && Math.abs(cfDifference) >= 0.005 && Math.abs(cfDifference) <= 0.05) {
+    operating.lines.push({ name: "Translation rounding", amount: cfDifference, accounts: [] });
+    operating.total = r2(operating.total + cfDifference);
+    netChange = r2(netChange + cfDifference);
+    cfDifference = 0;
+  }
 
   return {
     company: group ? "GROUP" : c.id,
