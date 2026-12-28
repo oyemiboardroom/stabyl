@@ -2500,6 +2500,27 @@ check("management accounts: VAT on an intercompany recharge is the group's cost,
   assert.ok(r.balance_sheet.balanced);
 });
 
+check("management accounts: an intercompany balance booked in NGN by a USD company eliminates at the closing rate; the remeasurement (and its revaluation) is unrealised FX", () => {
+  const L = (account_no, amt, extra = {}) => ({ account_no, debit: amt > 0 ? amt : 0, credit: amt < 0 ? -amt : 0, ...extra });
+  const base = { rates: { USD: 1, NGN: 1500 }, openings: {} };
+  // Settyl pays NGN 1,435,000 for Stabyl Payments, which books its 13013 at the deal rate (1435: USD 1,000)
+  const p2 = { value_date: "2026-11-17", status: "posted", event_type: "otc.prefunded_funding", documents: [
+    { company: "SETTYL", lines: [L("13012", 1435000, { currency: "NGN", amount_fcy: 1435000 }), L("10131", -1435000, { currency: "NGN", amount_fcy: 1435000 })] },
+    { company: "STABYL-PAY", lines: [L("11010", 1000), L("13013", -1000, { currency: "NGN", amount_fcy: 1435000 })] },
+  ] };
+  // and revalues it at month-end (LCY only)
+  const reval = { value_date: "2026-11-30", status: "posted", event_type: "fx.revaluation", documents: [
+    { company: "STABYL-PAY", lines: [L("13013", 20, { currency: "USD", amount_fcy: 20 }), L("79020", -20, { currency: "USD", amount_fcy: 20 })] },
+  ] };
+  const g = managementAccounts({ ...base, journals: [p2, reval] }, { company: "GROUP", from: "2026-11-01", to: "2026-11-30" });
+  assert.equal(g.ic_difference, 0);
+  assert.ok(!g.balance_sheet.equity.lines.some((l) => /intercompany difference|rounding/i.test(l.name)), JSON.stringify(g.balance_sheet.equity.lines));
+  assert.equal(g.income_statement.net_profit, 43.33, "USD 1,000 booked against NGN 1,435,000 at 1,500 (956.67): a 43.33 gain, the revaluation replaced");
+  assert.ok(g.balance_sheet.balanced && g.cash_flow.reconciles);
+  // Each entity's own view keeps its books as posted
+  assert.equal(managementAccounts({ ...base, journals: [p2, reval] }, { company: "STABYL-PAY", from: "2026-11-01", to: "2026-11-30" }).income_statement.net_profit, 20);
+});
+
 // ── Tax framework ────────────────────────────────────────────────────────────────────────────
 console.log("\nTax");
 const carve = (amount, rate) => Math.round(((amount * rate) / (1 + rate) + Number.EPSILON) * 100) / 100;

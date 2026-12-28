@@ -15,6 +15,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const IC_PNL = ["40510", "40520", "50150", "50160"];
 const lineOf = new Map(STATEMENT_LINES.flatMap((l) => l.accounts.map((a) => [a, l])));
 // revenue: Income lines; direct: cost of sales; other: expenses (FX, credit losses, interest)
+const RECHARGE_COST = { 40510: "50150", 50150: "50150", 40520: "50160", 50160: "50160" };
 const kindOf = (no) => ({ Income: "revenue", "Cost of Goods Sold": "direct", Expense: "other" })[lineOf.get(no)?.parent?.[0]] || null;
 
 export function clientProfitability(state, { company = "STABYL-PAY", from, to, inLedger = () => true } = {}) {
@@ -61,6 +62,7 @@ export function clientProfitability(state, { company = "STABYL-PAY", from, to, i
     return rows.get(id);
   };
   let unposted = 0;
+  const byAccount = {}; // account -> profit, for totals rounded as the management view rounds them
   for (const j of journals) {
     if (j.value_date < from || j.value_date > to) continue;
     if (j.status !== "posted") {
@@ -73,14 +75,34 @@ export function clientProfitability(state, { company = "STABYL-PAY", from, to, i
       if (!companies.includes(d.company)) continue;
       const lcy = companyById(d.company).lcy;
       for (const l of d.lines) {
-        const kind = kindOf(l.account_no);
-        if (!kind || (icJournal && IC_PNL.includes(l.account_no))) continue;
-        const profit = (l.credit - l.debit) / rate(lcy); // income positive, cost negative
+        let account = l.account_no;
+        let profit = (l.credit - l.debit) / rate(lcy); // income positive, cost negative
+        // As the management view: an intercompany line held in another currency than its company's
+        // LCY is translated from its currency amount at the closing rate, and the rest (with any
+        // revaluation of it) is unrealised FX, 79020
+        const isIc = !!accountByNo(account)?.intercompany || (icJournal && IC_PNL.includes(account));
+        const reval = j.event_type === "fx.revaluation";
+        if (group && isIc && (reval ? !!accountByNo(account)?.intercompany : l.currency && l.currency !== lcy && state.rates?.[l.currency])) {
+          const atClosing = reval ? 0 : (Math.sign(l.credit - l.debit) * Math.abs(Number(l.amount_fcy) || 0)) / rate(l.currency);
+          profit -= atClosing;
+          account = "79020";
+        }
+        else if (icJournal && IC_PNL.includes(account)) {
+          // An eliminated recharge leaves only the VAT carved out of it: the group's cost, on the
+          // recharge cost account (as the management view)
+          const tax = l.tax_base ? Number(l.tax_lcy) || 0 : 0;
+          if (!tax) continue;
+          profit = -((l.credit > 0 ? 1 : -1) * tax) / rate(lcy);
+          account = RECHARGE_COST[account];
+        }
+        const kind = kindOf(account);
+        if (!kind) continue;
+        byAccount[account] = (byAccount[account] || 0) + profit;
         const split = l.dims?.CUSTOMER ? [[l.dims.CUSTOMER, 1]] : owners.length ? owners : [["", 1]];
         for (const [id, w] of split) {
           const r = row(id);
           r[kind] += profit * w;
-          const name = lineOf.get(l.account_no).name;
+          const name = lineOf.get(account).name;
           r.by_line[name] = (r.by_line[name] || 0) + profit * w;
           if (id && j.payload?.trade_id) r.trades.add(j.payload.trade_id);
           r.journals.add(j.id);
@@ -108,9 +130,10 @@ export function clientProfitability(state, { company = "STABYL-PAY", from, to, i
   });
   const clients = out.filter((r) => r.client_id).sort((a, b) => b.contribution - a.contribution);
   const unattributed = out.find((r) => !r.client_id) || null;
-  // Totals from the unrounded amounts, so net income matches the income statement to the cent
-  const raw = [...rows.values()];
-  const tot = (f) => r2(raw.reduce((s, r) => s + f(r), 0));
+  // Totals per account rounded to the cent, then added up, as the income statement does, so net
+  // income matches it to the cent
+  const kindTotal = (kinds) => r2(Object.entries(byAccount).filter(([no]) => kinds.includes(kindOf(no))).reduce((s, [, v]) => s + r2(v), 0));
+  const tot = (f) => r2(f({ revenue: kindTotal(["revenue"]), direct: kindTotal(["direct"]), other: kindTotal(["other"]) }));
   return {
     company: group ? "GROUP" : c.id,
     company_name: group ? "Stabyl group · management view (USD, closing rate)" : c.name,

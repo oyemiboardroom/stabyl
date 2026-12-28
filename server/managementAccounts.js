@@ -55,6 +55,20 @@ function collect(state, { companies, from, to, inLedger, group }) {
       const lcy = companyById(d.company).lcy;
       for (const l of d.lines) {
         const v = (l.debit - l.credit) / rate(lcy);
+        // An intercompany line held in another currency than its company's LCY (Stabyl Payments'
+        // 13013 / 13014 and its recharge cost 50150 / 50160, in NGN at their booking rates; the
+        // month-end revaluations of 13013 / 13014) is translated from its currency amount at the
+        // same closing rate as the partner's side, so the pair eliminates. The rest is
+        // remeasurement: unrealised FX (79020), where a revaluation of it also goes, since this
+        // translation supersedes it.
+        const reval = j.event_type === "fx.revaluation";
+        const icLine = IC_BALANCE(l.account_no) || (icJournal && IC_PNL.includes(l.account_no));
+        if (group && icLine && (reval ? IC_BALANCE(l.account_no) : l.currency && l.currency !== lcy && state.rates?.[l.currency])) {
+          const atClosing = reval ? 0 : (Math.sign(l.debit - l.credit) * Math.abs(Number(l.amount_fcy) || 0)) / rate(l.currency);
+          icDiff += atClosing;
+          add(map, "79020", v - atClosing);
+          continue;
+        }
         if (group && (IC_BALANCE(l.account_no) || (icJournal && IC_PNL.includes(l.account_no)))) {
           icDiff += v;
           // VAT carved out of a recharge (its tax line stays on 20160 / 11960, a real balance): the
@@ -233,4 +247,11 @@ export function managementAccounts(state, { company = "STABYL-PAY", from, to, in
 function collectIcBefore(state, { from, inLedger }) {
   const day = new Date(Date.parse(`${from}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
   return collect(state, { companies: COMPANIES, from: "0000-01-01", to: day, inLedger, group: true }).icDiff;
+}
+
+/** The group's balances up to `to` in USD, as the management view translates and eliminates them
+ *  (the group trial balance): net debit per account, and the intercompany left after elimination. */
+export function groupBalances(state, { to = "9999-12-31", inLedger = () => true } = {}) {
+  const { before, during, icDiff } = collect(state, { companies: COMPANIES, from: "0000-01-01", to, inLedger, group: true });
+  return { net: sumMaps(before, during), icDiff };
 }

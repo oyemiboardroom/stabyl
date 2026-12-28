@@ -28,7 +28,7 @@ Sign in to use the console (see **Users and sign-in** below); platforms call the
 | Staging queue | Filter, select, bulk approve / post / reject |
 | Journal detail | Documents per BC company in LCY with source amounts and dimensions, trade economics, the exact BC `$batch` request and response, audit trail |
 | New entry | Pick any of 55 platform events (or a manual journal). A form is generated from each rule's sample payload, with a live dry-run preview and a curl equivalent |
-| Balances / history / trial balance | Per company in LCY, plus a group management view at the closing rate with the intercompany accounts (13010 total: 13011–13016) eliminated. Any difference shows as IC-DIFF, an exception to investigate |
+| Balances / history / trial balance | Per company in LCY, plus a group management view at the closing rate with the intercompany accounts (13010 total: 13011–13016) eliminated. Stabyl Payments holds its balances with Settyl (13013 / 13014) and its recharge cost in NGN: the group view translates them from their NGN amount at the same closing rate as Settyl's side, so they eliminate, and puts the rest (with their month-end revaluation) on 79020 as unrealised FX. Any difference left shows as IC-DIFF, an exception to investigate |
 | Accounts & rules | Chart of accounts, rule catalog (Dr/Cr per company), dimensions, rates and BC posting-date window |
 | Posting API | Endpoint reference, request console, simulated BC request log |
 

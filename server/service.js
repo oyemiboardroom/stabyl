@@ -10,7 +10,7 @@ import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lo
 import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
-import { managementAccounts as buildManagementAccounts } from "./managementAccounts.js";
+import { groupBalances, managementAccounts as buildManagementAccounts } from "./managementAccounts.js";
 import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport as buildTaxReport } from "./tax.js";
 import { taxReconciliation as buildTaxReconciliation } from "./controls/tax.js";
 import { clientProfitability as buildClientProfitability } from "./clientProfitability.js";
@@ -3439,21 +3439,17 @@ export function clientProfitability({ company, from, to } = {}) {
 }
 
 function groupTrialBalance(asOf) {
-  const rates = S().rates;
+  // The management view's translation (managementAccounts.js): every balance at today's closing
+  // rate, an intercompany balance held in another currency than its company's LCY from its currency
+  // amount (the rest to 79020), intercompany balances and recharges eliminated
+  const { net, icDiff } = groupBalances(S(), { to: asOf || undefined, inLedger: inThisLedger });
   const map = {};
-  let elimination = 0;
-  for (const c of COMPANIES) {
-    for (const b of balances(c.id, asOf)) {
-      if (!b.net) continue;
-      const usd = r2(b.net / rates[c.lcy]);
-      if (accountByNo(b.account_no)?.intercompany) {
-        elimination += usd;
-        continue;
-      }
-      const row = (map[b.account_no] ||= { account_no: b.account_no, name: b.name, category: b.category, net: 0 });
-      row.net = r2(row.net + usd);
-    }
+  for (const [no, v] of Object.entries(net)) {
+    const a = accountByNo(no);
+    const usd = r2(v);
+    if (usd) map[no] = { account_no: no, name: a?.name || no, category: a?.category, net: usd };
   }
+  const elimination = icDiff;
   const rows = Object.values(map)
     .filter((r) => r.net)
     .sort((a, b) => a.account_no.localeCompare(b.account_no))
@@ -3470,7 +3466,7 @@ function groupTrialBalance(asOf) {
   tb.ic_difference_usd = diff;
   tb.view = "management";
   tb.note =
-    "Management view, not the books: every account, P&L and equity included, is translated at today's closing rate and intercompany balances (13011–13016) are eliminated. Statutory consolidation (P&L at average rates, equity at historical rates) is done in the BC consolidation company.";
+    "Management view, not the books: every account, P&L and equity included, is translated at today's closing rate, and intercompany balances (13011–13016) and recharges (40510 / 40520 against 50150 / 50160) are eliminated. Statutory consolidation (P&L at average rates, equity at historical rates) is done in the BC consolidation company.";
   return tb;
 }
 
