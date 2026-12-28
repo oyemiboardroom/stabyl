@@ -53,6 +53,11 @@
           <note from="Developer" annotates="general" priority="2">%1 = value sent</note>
           <note from="Xliff Generator" annotates="general" priority="3">Codeunit Stabyl Fin. Statements - NamedType UnknownCashFlowErr</note>
         </trans-unit>
+        <trans-unit id="Codeunit 799740443 - NamedType 472730699" size-unit="char" translate="yes" xml:space="preserve">
+          <source>genPostingType must be "Sale", "Purchase" or blank (got "%1").</source>
+          <note from="Developer" annotates="general" priority="2">%1 = value sent</note>
+          <note from="Xliff Generator" annotates="general" priority="3">Codeunit Stabyl Posting Mgt. - NamedType GenPostingTypeErr</note>
+        </trans-unit>
         <trans-unit id="Codeunit 799740443 - NamedType 4055040349" size-unit="char" translate="yes" xml:space="preserve">
           <source>accountType must be "G/L Account" (got "%1").</source>
           <note from="Developer" annotates="general" priority="2">%1 = account type sent</note>
@@ -808,6 +813,21 @@
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control externalDocumentNumber - Property Caption</note>
         </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 94388817 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Gen. Bus. Posting Group</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control genBusPostingGroup - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 2116054360 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Gen. Posting Type (Sale, Purchase)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control genPostingType - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 2078902558 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Gen. Prod. Posting Group</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control genProdPostingGroup - Property Caption</note>
+        </trans-unit>
         <trans-unit id="Page 2922655810 - Control 4223785211 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
           <source>IC Partner Code</source>
           <note from="Developer" annotates="general" priority="2"></note>
@@ -837,6 +857,321 @@
           <source>Posting Date</source>
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control postingDate - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 3218101617 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Area Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control taxAreaCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 675388913 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Group Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control taxGroupCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 2795513406 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Liable</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control taxLiable - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 2061133889 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Amount (the engine's tax, within Max. VAT Difference)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control vatAmount - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 1892977100 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Bus. Posting Group</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control vatBusPostingGroup - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 3165707847 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Prod. Posting Group</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control vatProdPostingGroup - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 651882757 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Area</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 651882757 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Areas</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 651882757 - Control 707985127 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area API - Control code - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 651882757 - Control 4232699882 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Description</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area API - Control description - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 651882757 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2782162711 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Area Line</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area Line API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2782162711 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Area Lines</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area Line API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2782162711 - Control 96223185 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Calculation Order</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area Line API - Control calculationOrder - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2782162711 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area Line API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2782162711 - Control 446298718 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Area</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area Line API - Control taxArea - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2782162711 - Control 3158250327 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Jurisdiction Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Area Line API - Control taxJurisdictionCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Detail</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Details</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 3401300307 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Effective Date</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control effectiveDate - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 1930530068 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Maximum Amount/Qty.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control maximumAmountQty - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 3303493022 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Above Maximum (%)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control taxAboveMaximum - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 1625926210 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Below Maximum (%)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control taxBelowMaximum - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 675388913 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Group Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control taxGroupCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 3158250327 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Jurisdiction Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control taxJurisdictionCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2351129319 - Control 3088269895 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Type</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Detail API - Control taxType - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Entry</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Entries</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 1121446808 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Amount</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control amount - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 3184961887 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Base</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control base - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 1150262424 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Document No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control documentNumber - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 2190624577 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Entry No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control entryNumber - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 1260828904 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Posting Date</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control postingDate - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 3218101617 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Area Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control taxAreaCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 675388913 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Group Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control taxGroupCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 3158250327 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Jurisdiction Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control taxJurisdictionCode - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 2795513406 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Liable</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control taxLiable - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 3175374588 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Type</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control type - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 3299476516 - Control 2442441522 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Use Tax</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Entry API - Control useTax - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2350630381 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Group</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Group API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2350630381 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Groups</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Group API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2350630381 - Control 707985127 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Group API - Control code - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2350630381 - Control 4232699882 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Description</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Group API - Control description - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2350630381 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Group API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Jurisdiction</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Jurisdictions</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Control 707985127 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Code</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Control code - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Control 4232699882 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Description</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Control description - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Control 1423058060 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Report-to Jurisdiction</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Control reportToJurisdiction - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Control 1273370696 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Account (Purchases)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Control taxAccountPurchases - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 468920235 - Control 2864024904 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Tax Account (Sales)</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Tax Jurisdiction API - Control taxAccountSales - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Posting Setup</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Posting Setups</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Control 2686962215 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Id</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Control id - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Control 912857691 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Purchase VAT Account</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Control purchaseVatAccount - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Control 1667225670 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Sales VAT Account</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Control salesVatAccount - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Control 1892977100 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Bus. Posting Group</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Control vatBusPostingGroup - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Control 684241390 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Calculation Type</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Control vatCalculationType - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Control 3294615612 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT %</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Control vatPercent - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 2718845839 - Control 3165707847 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>VAT Prod. Posting Group</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl VAT Posting Setup API - Control vatProdPostingGroup - Property Caption</note>
         </trans-unit>
         <trans-unit id="PermissionSet 97824723 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
           <source>Stabyl posting API</source>

@@ -373,17 +373,29 @@ async function setUpTax(base, company, summary) {
   for (const tc of codes) {
     const name = tc.name.slice(0, 100);
     const j = jur.find((x) => x.code === tc.jurisdiction);
-    const want = { taxAccountSales: tc.payable, taxAccountPurchases: tc.receivable };
-    if (!j) await post("taxJurisdictions", { code: tc.jurisdiction, description: name, ...want, reportToJurisdiction: tc.jurisdiction }, `tax jurisdiction ${tc.jurisdiction} (${tc.payable} / ${tc.receivable})`);
-    else {
+    // Report-to Jurisdiction is the jurisdiction itself; BC checks it exists, so it is set after the
+    // insert. The tax accounts go last: set in the insert, BC left them blank.
+    const want = { taxAccountSales: tc.payable, taxAccountPurchases: tc.receivable, reportToJurisdiction: tc.jurisdiction };
+    if (!j && !write) {
+      summary.missing++;
+      warn(`missing tax jurisdiction ${tc.jurisdiction} (${tc.payable} / ${tc.receivable})`);
+    } else if (!j) {
+      const { reportToJurisdiction, ...accounts } = want;
+      const created = await bcCall(`${base}/taxJurisdictions`, { method: "POST", body: { code: tc.jurisdiction, description: name } });
+      const patch = (body) => bcCall(`${base}/taxJurisdictions(${created.id})`, { method: "PATCH", body, headers: { "If-Match": "*" } });
+      await patch({ reportToJurisdiction });
+      await patch(accounts);
+      summary.added++;
+      add(`tax jurisdiction ${tc.jurisdiction} (${tc.payable} / ${tc.receivable})`);
+    } else {
       const diff = Object.fromEntries(Object.entries(want).filter(([k, v]) => j[k] !== v));
       if (Object.keys(diff).length && write) {
         await bcCall(`${base}/taxJurisdictions(${j.id})`, { method: "PATCH", body: diff, headers: { "If-Match": "*" } });
         summary.added++;
-        add(`tax jurisdiction ${tc.jurisdiction}: tax accounts set to ${tc.payable} / ${tc.receivable}`);
+        add(`tax jurisdiction ${tc.jurisdiction}: ${Object.keys(diff).join(", ")} set (${tc.payable} / ${tc.receivable}, reports to itself)`);
       } else if (Object.keys(diff).length) {
         summary.problems++;
-        bad(`tax jurisdiction ${tc.jurisdiction} posts to ${j.taxAccountSales || "blank"} / ${j.taxAccountPurchases || "blank"}, Stabyl expects ${tc.payable} / ${tc.receivable}: run bc:setup`);
+        bad(`tax jurisdiction ${tc.jurisdiction} posts to ${j.taxAccountSales || "blank"} / ${j.taxAccountPurchases || "blank"} and reports to ${j.reportToJurisdiction || "blank"}, Stabyl expects ${tc.payable} / ${tc.receivable}, reporting to itself: run bc:setup`);
       }
     }
     if (!areas.some((x) => x.code === tc.taxArea)) await post("taxAreas", { code: tc.taxArea, description: name }, `tax area ${tc.taxArea}`);
