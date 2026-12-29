@@ -11,6 +11,7 @@ const Ledger = lazyRouteComponent(() => import("@/pages/Ledger"));
 const AccountHistory = lazyRouteComponent(() => import("@/pages/AccountHistory"));
 const ManagementAccounts = lazyRouteComponent(() => import("@/pages/ManagementAccounts"));
 const Tax = lazyRouteComponent(() => import("@/pages/Tax"));
+const Consolidation = lazyRouteComponent(() => import("@/pages/Consolidation"));
 const Accounts = lazyRouteComponent(() => import("@/pages/Accounts"));
 const ApiReference = lazyRouteComponent(() => import("@/pages/ApiReference"));
 const Clients = lazyRouteComponent(() => import("@/pages/Clients"));
@@ -55,6 +56,7 @@ const routeTree = rootRoute.addChildren([
   // The trial balance is now a tab of the management accounts page; old links land on it
   createRoute({ getParentRoute: () => rootRoute, path: "/trial-balance", beforeLoad: () => { throw redirect({ to: "/management-accounts", search: { view: "trial" } }); } }),
   r("/management-accounts", ManagementAccounts),
+  r("/consolidation", Consolidation),
   r("/tax", Tax),
   r("/trades", TradeTracker),
   r("/pro", ProTracker),

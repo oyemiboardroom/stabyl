@@ -14,6 +14,7 @@ import { oxrConfigured } from "./oxr.js";
 import { RATE_HISTORY_FROM, setManualRates, syncRateHistory } from "./rateHistory.js";
 import { loadClosedRatesIntoBc } from "./bcRates.js";
 import { consolidationEliminations, getConsolidationRates, setConsolidationRates } from "./consolidation.js";
+import { groupStatements } from "./groupStatements.js";
 import { waitUntil } from "@vercel/functions";
 
 const PORT = Number(process.env.PORT || 8787);
@@ -250,6 +251,9 @@ route("GET", "/api/v1/controls/bc-fx-reconciliation", ({ query }) => svc.bcFxRec
 route("GET", "/api/v1/consolidation/rates", ({ query }) => getConsolidationRates(store.get(), query.month, { provisional: query.provisional === "true" }));
 route("POST", "/api/v1/consolidation/rates", ({ body }) => setConsolidationRates(store.get(), body?.month, { force: body?.force === true, provisional: body?.provisional === true }), { perm: "settings" });
 route("GET", "/api/v1/controls/consolidation-eliminations", ({ query }) => consolidationEliminations(query.as_of));
+// The group statements from Stabyl Group's posted entries (trial balance, income statement, balance
+// sheet, cash flow, retained earnings by business unit): ?month=YYYY-MM, or from and to
+route("GET", "/api/v1/consolidation/statements", ({ query }) => groupStatements({ month: query.month, from: query.from, to: query.to }));
 // Tax: the engine's tax lines against BC's tax entries (GST/HST, VAT) and WHT balances, ?month=YYYY-MM
 route("GET", "/api/v1/controls/tax-reconciliation", ({ query }) => svc.taxReconciliation(query.month));
 route("GET", "/api/v1/controls/locked-quotes", ({ query }) => svc.lockedQuotes(query?.as_of || undefined));

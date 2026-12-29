@@ -1,5 +1,5 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import { Activity, ArrowLeftRight, BarChart3, ClipboardCheck, FileText, Link2, Layers, LayoutDashboard, ListChecks, Plus, Receipt, Terminal, UserCog, Users, Wallet } from "lucide-react";
+import { Activity, ArrowLeftRight, BarChart3, Combine, ClipboardCheck, FileText, Link2, Layers, LayoutDashboard, ListChecks, Plus, Receipt, Terminal, UserCog, Users, Wallet } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { cn } from "@/lib/utils";
 import UserBlock from "@/components/layout/UserBlock";
@@ -17,6 +17,7 @@ const NAV = [
   { to: "/matching", label: "Matching", icon: Link2 },
   { to: "/ledger", label: "Balances", icon: Wallet },
   { to: "/management-accounts", label: "Management accounts", icon: BarChart3 },
+  { to: "/consolidation", label: "Consolidation", icon: Combine },
   { to: "/tax", label: "Tax", icon: Receipt },
   { to: "/accounts", label: "Accounts & rules", icon: Layers },
   { to: "/api-reference", label: "Posting API", icon: Terminal },

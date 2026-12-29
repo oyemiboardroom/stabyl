@@ -1523,7 +1523,7 @@
     },
     {
       "name": "9 Consolidation (month-end, Stabyl Group)",
-      "description": "Statutory consolidation in the BC consolidation company Stabyl Group (docs/BC-SETUP.md step 2c), for the month just closed. Run it after that month's revaluation is posted (and its reversal staged).\n\n0. Revalue the month end: read the lines, then stage the revaluation and its reversal (maker-checker: approve and post as in folder 5).\n1. Read the month's translation rates from the console's rate history: each business unit's average rate (Income Currency Factor) and closing rate (Balance Currency Factor), in units of its currency per USD. USD business units aren't translated.\n2. Set them on the business units in BC (live mode; simulated returns applied: false). Refused with 409 while a day of the month isn't closed in the rate history; send force: true to average the days there are.\n3. Run consolidation in BC (a person, in Stabyl Group), then check the eliminations: 13091–13093 must net to zero. A balance is an intercompany mismatch between that pair; reconcile it with the Intercompany control.",
+      "description": "Statutory consolidation in the BC consolidation company Stabyl Group (docs/BC-SETUP.md step 2c), for the month just closed. Run it after that month's revaluation is posted (and its reversal staged).\n\n0. Revalue the month end: read the lines, then stage the revaluation and its reversal (maker-checker: approve and post as in folder 5).\n1. Read the month's translation rates from the console's rate history: each business unit's average rate (Income Currency Factor) and closing rate (Balance Currency Factor), in units of its currency per USD. USD business units aren't translated.\n2. Set them on the business units in BC (live mode; simulated returns applied: false). Refused with 409 while a day of the month isn't closed in the rate history; send force: true to average the days there are.\n3. Run consolidation in BC (a person, in Stabyl Group), then check the eliminations: 13091–13093 must net to zero. A balance is an intercompany mismatch between that pair; reconcile it with the Intercompany control.\n4. Read the group statements from what the run posted (the Consolidation page shows the same).",
       "event": [
         {
           "listen": "prerequest",
@@ -1754,6 +1754,50 @@
                 {
                   "key": "as_of",
                   "value": "{{consolMonthEnd}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Group statements after consolidation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "if (r.skipped) pm.test(\"simulated: nothing to read in BC\", () => pm.expect(r.statements).to.eql([]));",
+                  "else {",
+                  "  pm.test(\"for the month\", () => pm.expect(r.from.slice(0, 7)).to.eql(pm.collectionVariables.get(\"consolMonth\")));",
+                  "  pm.test(\"five statements, by business unit\", () => pm.expect(r.statements.map((s) => s.key)).to.eql([\"trial-balance\", \"income-statement\", \"balance-sheet\", \"cash-flow\", \"retained-earnings\"]));",
+                  "  pm.test(\"the month was consolidated\", () => pm.expect(r.documents.length, \"no consolidation entries in the month\").to.be.above(0));",
+                  "  pm.test(\"trial balance, balance sheet and cash flow tie\", () => pm.expect(r.problems).to.eql([]));",
+                  "  console.log(\"net income\", r.summary.net_income, \"documents\", r.documents.join(\", \"));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "The group statements from Stabyl Group's posted entries for the month (or from and to): trial balance, income statement, balance sheet, cash flow (indirect) and retained earnings, each with a column per business unit and the group total. documents lists the consolidation runs dated in the month (a trial CONS-YYMMT still there shows up). problems names a statement that doesn't tie. The console's Consolidation page shows the same and downloads each statement as CSV; npm run bc:group-statements writes the files.",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/consolidation/statements?month={{consolMonth}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "consolidation",
+                "statements"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "{{consolMonth}}"
                 }
               ]
             }

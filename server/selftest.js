@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { ACCOUNTS, BUSINESS_UNITS, COMPANIES, companyById, consolidationAccountOf, DEFAULT_RATES, GROUP_STATEMENT_LINES, groupChart, IC_ELIMINATIONS, IC_RECHARGE_ELIMINATION, STATEMENT_LINES, TAX_DEFAULTS, taxCodeOf, taxCodesFor, translationMethodOf } from "./domain.js";
 import { consolidationRates, eliminationRows, monthDays, ratesMonthOf } from "./consolidation.js";
+import { buildGroupStatements, periodOf, statementCsv } from "./groupStatements.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode, stbDocumentNo } from "./engine.js";
 import { makeDocNoFactory, nextStamp } from "./docno.js";
 import { buildBcRequest, sameDocument, simulatePost } from "./bc.js";
@@ -190,6 +191,42 @@ check("consolidation eliminations: equal and opposite sides pass; a mismatch nam
   assert.ok(!by["13092"].pass && by["13092"].balance === 20 && /STABYL-PAY and STABYL-INC/.test(by["13092"].explain));
   assert.ok(by["13093"].pass && by["13093"].entries === 0);
   assert.equal(recharges.balance, 1.2);
+});
+
+check("group statements: from Stabyl Group's entries, by business unit, opening balances carried, and they tie", () => {
+  const acct = (number, name, accountCategory, accountSubcategory) => ({ number, name, accountCategory, accountSubcategory });
+  const accounts = [acct("10130", "Bank", "Assets", "Cash"), acct("13091", "IC Elimination", "Assets", "Intercompany Eliminations"), acct("21110", "Client Balances", "Liabilities", "Client Funds Payable"), acct("40110", "OTC FX Spread Revenue", "Income", "OTC Revenue"), acct("50110", "Rail Fees", "Cost_x0020_of_x0020_Goods_x0020_Sold", "Payment Rail and Liquidity Costs"), acct("30050", "CTA", "Equity", "Cumulative Translation Adjustment")];
+  const e = (postingDate, documentNumber, accountNumber, businessUnitCode, amt) => ({ postingDate, documentNumber, accountNumber, businessUnitCode, debitAmount: amt > 0 ? amt : 0, creditAmount: amt < 0 ? -amt : 0 });
+  const entries = [
+    // November: SETTYL earns 100 in cash; STABYL-PAY takes 500 of client money; the IC pair eliminates
+    e("2026-11-30", "CONS-2611", "10130", "SETTYL", 100), e("2026-11-30", "CONS-2611", "40110", "SETTYL", -100),
+    e("2026-11-30", "CONS-2611", "10130", "STABYL-PAY", 500), e("2026-11-30", "CONS-2611", "21110", "STABYL-PAY", -500),
+    e("2026-11-30", "CONS-2611", "13091", "SETTYL", -40), e("2026-11-30", "CONS-2611", "13091", "STABYL-PAY", 40),
+    // December: STABYL-PAY pays a 30 rail fee; SETTYL's translation moves cash by 2 (CTA)
+    e("2026-12-31", "CONS-2612", "50110", "STABYL-PAY", 30), e("2026-12-31", "CONS-2612", "10130", "STABYL-PAY", -30),
+    e("2026-12-31", "CONS-2612", "10130", "SETTYL", 2), e("2026-12-31", "CONS-2612", "30050", "SETTYL", -2),
+    e("2027-01-05", "CONS-2701", "10130", "SETTYL", 999), e("2027-01-05", "CONS-2701", "40110", "SETTYL", -999), // after the period: left out
+  ];
+  const r = buildGroupStatements({ entries, accounts, units: ["STABYL-PAY", "SETTYL", "STABYL-INC"], ...periodOf({ month: "2026-12" }) });
+  assert.deepEqual([r.from, r.to, r.business_units, r.documents, r.entries], ["2026-12-01", "2026-12-31", ["SETTYL", "STABYL-INC", "STABYL-PAY"], ["CONS-2612"], 10]);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.summary.net_income, -30, "December only: the rail fee");
+  assert.equal(r.summary.cost_of_sales, 30, "Cost_x0020_of_x0020_Goods_x0020_Sold is decoded");
+  assert.deepEqual([r.summary.total_assets, r.summary.total_liabilities, r.summary.total_equity], [572, 500, 72], "equity: November's 100 and December's −30 retained, plus CTA 2");
+  assert.deepEqual([r.summary.cash_start, r.summary.cash_end], [600, 572]);
+  const cf = r.statements.find((s) => s.key === "cash-flow");
+  assert.deepEqual(cf.rows.find((x) => x.cells[0] === "Total effect of exchange rates").cells, ["Total effect of exchange rates", 2], "CTA is translation, not financing");
+  const re = r.statements.find((s) => s.key === "retained-earnings");
+  assert.deepEqual(re.rows.map((x) => x.cells[1]), [100, -30, 0, 70]);
+  const is = r.statements.find((s) => s.key === "income-statement");
+  assert.deepEqual(is.rows.find((x) => x.cells[0] === "NET INCOME").cells, ["NET INCOME", "", 0, 0, -30, -30], "a column per business unit, then the group");
+  assert.deepEqual(r.statements.map((s) => s.key), ["trial-balance", "income-statement", "balance-sheet", "cash-flow", "retained-earnings"]);
+  assert.match(statementCsv(r, is), /^Stabyl Group – Income statement\r\n2026-12-01 to 2026-12-31\r\n.*\r\n\r\nLine,Account,SETTYL,STABYL-INC,STABYL-PAY,Group\r\n/);
+  // A one-sided entry (no balancing line) doesn't tie, and says so
+  const broken = buildGroupStatements({ entries: [...entries, e("2026-12-31", "CONS-2612", "10130", "STABYL-PAY", 5)], accounts, units: ["STABYL-PAY", "SETTYL"], from: "2026-12-01", to: "2026-12-31" });
+  assert.ok(!broken.ties && broken.problems.some((p) => /trial balance is out by 5/.test(p)), JSON.stringify(broken.problems));
+  assert.throws(() => periodOf({ month: "2026-13x" }), /YYYY-MM/);
+  assert.throws(() => periodOf({ from: "2026-12-31", to: "2026-12-01" }), /after/);
 });
 
 check("client profitability: every rule's sample, posted, splits net profit into clients and the rest", () => {
