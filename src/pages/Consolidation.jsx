@@ -35,7 +35,9 @@ export default function Consolidation() {
   const rates = useApi(`/consolidation/rates?month=${month}${provisional ? "&provisional=true" : ""}`);
   const elim = useApi(`/controls/consolidation-eliminations?as_of=${to}`);
   const stmts = useApi(`/consolidation/statements?month=${month}`);
-  const reval = useApi(`/journals?event_type=fx.revaluation&limit=200`).data?.data?.find((j) => j.external_id === `FXREVAL-${to}`);
+  const revals = useApi(`/journals?event_type=fx.revaluation&limit=200`);
+  const reval = revals.data?.data?.find((j) => j.external_id === `FXREVAL-${to}`);
+  const reversal = revals.data?.data?.find((j) => j.external_id === `FXREVAL-${to}-REV`);
 
   return (
     <div>
@@ -52,6 +54,7 @@ export default function Consolidation() {
       />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="space-y-6">
+          <Revaluation asOf={to} reval={reval} reversal={reversal} onStaged={revals.reload} />
           <Rates month={month} q={rates} provisional={provisional} setProvisional={setProvisional} />
           <Eliminations q={elim} />
           <Statements q={stmts} />
@@ -90,7 +93,7 @@ function Steps({ month, to, reval, rates, elim, stmts }) {
               </>
             ) : (
               <>
-                None at {formatDate(to)} yet: <Link to="/" className="text-primary">Overview</Link> → Stage month-end revaluation, then approve and post both journals.
+                None at {formatDate(to)} yet: stage it below, then approve and post both journals in the Staging queue.
               </>
             ),
           )}
@@ -107,6 +110,149 @@ function Steps({ month, to, reval, rates, elim, stmts }) {
         </ol>
       </div>
     </div>
+  );
+}
+
+// Step 1: the month-end revaluation (79020, LCY only, at that day's closing rates) and its reversal
+// on the 1st, staged for a checker; then BC's foreign-currency balances must match this ledger's
+function Revaluation({ asOf, reval, reversal, onStaged }) {
+  const { can } = useAuth();
+  const preview = useApi(reval ? null : `/fx/revaluation?as_of=${asOf}`);
+  const [busy, setBusy] = useState(false);
+  const [recon, setRecon] = useState(null);
+  async function stage() {
+    setBusy(true);
+    try {
+      const r = await api("/fx/revaluation", { method: "POST", body: { as_of: asOf } });
+      notify(`${r.revaluation.id} revaluation and ${r.reversal.id} reversal staged: waiting for a checker`);
+      onStaged();
+    } catch (e) {
+      notify(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function reconcile() {
+    setBusy(true);
+    try {
+      const r = await api(`/controls/bc-fx-reconciliation?as_of=${asOf}`);
+      setRecon(r);
+      if (r.skipped) notify(r.message);
+    } catch (e) {
+      notify(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const lines = preview.data?.lines || [];
+  const net = lines.reduce((t, l) => t + l.amount_lcy, 0);
+  const journal = (j, what) => (
+    <tr key={what} className="border-b border-border/60">
+      <td className="px-5 py-2.5">{what}</td>
+      <td className="px-3 py-2.5 font-mono">
+        <Link to="/transactions/$transactionId" params={{ transactionId: j.id }} className="text-primary underline-offset-2 hover:underline">{j.id}</Link>
+      </td>
+      <td className="px-3 py-2.5 font-mono tabular">{formatDate(j.value_date)}</td>
+      <td className="px-3 py-2.5 text-right font-mono tabular">{j.lines?.length ?? ""}</td>
+      <td className={cn("px-5 py-2.5 text-right font-mono text-[11px] uppercase tracking-[0.12em]", j.status === "posted" ? "text-[hsl(158_52%_28%)]" : ["failed", "rejected"].includes(j.status) ? "text-[hsl(2_62%_38%)]" : "text-muted-foreground")}>{j.status}</td>
+    </tr>
+  );
+  return (
+    <Panel
+      eyebrow="Step 1 · before translating"
+      title={`Revaluation at ${formatDate(asOf)}`}
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          {!reval && can("make") && (
+            <button type="button" onClick={stage} disabled={busy || !lines.length || preview.data?.exact === false} className="btn btn-primary" title="Stage the revaluation and its reversal on the next day, for a checker to approve">
+              Stage revaluation and reversal
+            </button>
+          )}
+          {reval?.status === "posted" && (
+            <button type="button" onClick={reconcile} disabled={busy} className="btn btn-ghost" title="BC's foreign-currency balances must equal this ledger's">
+              Reconcile with BC
+            </button>
+          )}
+        </div>
+      }
+    >
+      {reval ? (
+        <table className="w-full border-collapse text-[12.5px]">
+          <thead>
+            <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              <th className="px-5 py-2.5 text-left font-normal">Journal</th>
+              <th className="px-3 py-2.5 text-left font-normal">ID</th>
+              <th className="px-3 py-2.5 text-left font-normal">Value date</th>
+              <th className="px-3 py-2.5 text-right font-normal">Lines</th>
+              <th className="px-5 py-2.5 text-right font-normal">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {journal(reval, "Revaluation")}
+            {reversal && journal(reversal, "Reversal")}
+          </tbody>
+        </table>
+      ) : (
+        <>
+          <ErrorNote error={preview.error} />
+          {!preview.data ? (
+            !preview.error && <Loading />
+          ) : preview.data.exact === false ? (
+            <p className="px-5 py-5 text-[12.5px] tone-warn border-b">
+              {formatDate(asOf)} isn't closed in the rate history yet{preview.data.rate_date ? ` (latest: ${formatDate(preview.data.rate_date)})` : ""}: the revaluation can be staged once that day's closing rates are in.
+            </p>
+          ) : !lines.length ? (
+            <p className="px-5 py-5 text-[12.5px] text-muted-foreground">Nothing to revalue: no open foreign-currency balance differs from the closing rates.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
+                <thead>
+                  <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                    <th className="px-5 py-2.5 text-left font-normal">Company · account</th>
+                    <th className="px-3 py-2.5 text-right font-normal">Balance</th>
+                    <th className="px-3 py-2.5 text-right font-normal">Closing rate</th>
+                    <th className="px-5 py-2.5 text-right font-normal">To 79020 (LCY)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((l, i) => (
+                    <tr key={i} className="border-b border-border/60">
+                      <td className="px-5 py-2"><span className="font-mono">{l.company} · {l.account_no}</span>{l.kind === "forward" && <span className="text-muted-foreground"> FX forward {l.trade_id}</span>}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular">{formatNumber(l.balance_fcy, 2)} {l.currency}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular">{rate(l.closing_rate)}</td>
+                      <td className="px-5 py-2 text-right font-mono tabular">{money(l.amount_lcy)}</td>
+                    </tr>
+                  ))}
+                  <tr className="font-medium">
+                    <td className="px-5 py-2.5">Net to 79020 (gain if positive)</td>
+                    <td colSpan={2} />
+                    <td className="px-5 py-2.5 text-right font-mono tabular">{money(Math.round(net * 100) / 100)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+      <p className="border-t border-border px-5 py-2.5 text-[11px] text-muted-foreground">
+        The difference between each open foreign-currency balance and the month end's closing rate goes to 79020 as LCY-only lines, reversed on the 1st so trades keep their booking rates. Both journals go through maker-checker in the Staging queue. Revalue before setting the translation rates: Stabyl Payments' naira intercompany balance must be at the closing rate for 13091 to eliminate.
+      </p>
+      {recon && !recon.skipped && (
+        <div className={cn("border-t px-5 py-2.5 text-[11.5px]", recon.pass ? "tone-ok" : "tone-warn")}>
+          {recon.pass ? (
+            `${recon.rows.length} foreign-currency accounts match BC at ${formatDate(recon.as_of)}.`
+          ) : (
+            <ul className="space-y-1">
+              {recon.rows.filter((r) => !r.ok).map((r) => (
+                <li key={`${r.company}-${r.account_no}`}>
+                  <span className="font-mono">{r.company} · {r.account_no}</span> {r.name}: {r.issues.join("; ")}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Panel>
   );
 }
 
