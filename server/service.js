@@ -1,5 +1,5 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
-import { ACCOUNTS, accountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS } from "./domain.js";
+import { ACCOUNTS, accountByNo, managementAccountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode } from "./engine.js";
 import { BRIDGE_FLOAT_ACCOUNT, PORTAL_BALANCE, WITHDRAWALS, bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
@@ -3445,7 +3445,7 @@ function groupTrialBalance(asOf) {
   const { net, icDiff } = groupBalances(S(), { to: asOf || undefined, inLedger: inThisLedger });
   const map = {};
   for (const [no, v] of Object.entries(net)) {
-    const a = accountByNo(no);
+    const a = managementAccountByNo(no);
     const usd = r2(v);
     if (usd) map[no] = { account_no: no, name: a?.name || no, category: a?.category, net: usd };
   }
@@ -3466,7 +3466,7 @@ function groupTrialBalance(asOf) {
   tb.ic_difference_usd = diff;
   tb.view = "management";
   tb.note =
-    "Management view, not the books: every account, P&L and equity included, is translated at today's closing rate, and intercompany balances (13011–13016) and recharges (40510 / 40520 against 50150 / 50160) are eliminated. Statutory consolidation (P&L at average rates, equity at historical rates) is done in the BC consolidation company.";
+    "Management view, not the books: every account, P&L and equity included, is translated at today's closing rate, and intercompany balances (13011–13016) and recharges (40510 / 40520 against 50150 / 50160) are eliminated; VAT the provider charges on a recharge stays as the group's irrecoverable VAT (IC-VAT). Statutory consolidation (P&L at average rates, equity at historical rates) is done in the BC consolidation company.";
   return tb;
 }
 

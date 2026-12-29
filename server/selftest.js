@@ -2486,6 +2486,7 @@ check("management accounts: VAT on an intercompany recharge is the group's cost,
   const g = managementAccounts({ ...base, journals: [charged] }, { company: "GROUP", from: "2026-12-01", to: "2026-12-31" });
   assert.ok(!g.balance_sheet.equity.lines.some((l) => /intercompany difference|rounding/i.test(l.name)), JSON.stringify(g.balance_sheet.equity.lines));
   assert.equal(g.income_statement.cost_of_sales.total, 1.5, "the VAT, NGN 2,250 at 1,500, is the group's cost");
+  assert.deepEqual(g.income_statement.cost_of_sales.lines.map((l) => [l.name, l.amount, l.accounts.map((a) => a.account_no)]), [["Irrecoverable VAT on Intercompany Recharges", 1.5, ["IC-VAT"]]], "on its own line, not on 50150");
   assert.equal(g.income_statement.net_profit, -1.5);
   assert.ok(!g.income_statement.revenue.lines.length, "the income is eliminated");
   assert.ok(g.balance_sheet.balanced && g.cash_flow.reconciles);

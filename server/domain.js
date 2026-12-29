@@ -229,6 +229,18 @@ export const STATEMENT_LINES = [
 
 export const statementLineOf = (no) => STATEMENT_LINES.find((l) => l.accounts.includes(no));
 
+// The console's management view of the group (managementAccounts.js, client profitability, the
+// group trial balance) eliminates an intercompany recharge, but not the VAT the provider carves out
+// of it (Settyl's 20160 at NG-VAT7.5) when the payer can't recover it: that VAT is the group's cost,
+// and shows on its own line rather than on 50150 / 50160. Not a BC account (bc:setup doesn't create
+// it); in Stabyl Group the same amount is what is left on 49900 besides translation.
+export const IC_RECHARGE_VAT = { no: "IC-VAT", name: "Irrecoverable VAT on Intercompany Recharges", category: "expense" };
+export const MANAGEMENT_STATEMENT_LINES = STATEMENT_LINES.flatMap((l) =>
+  l.name === "Intercompany Settlement Fees" ? [l, { parent: ["Cost of Goods Sold"], name: IC_RECHARGE_VAT.name, after: l.name, accounts: [IC_RECHARGE_VAT.no] }] : [l],
+);
+/** An account of the management view: a chart account, or the irrecoverable VAT line's. */
+export const managementAccountByNo = (no) => (no === IC_RECHARGE_VAT.no ? IC_RECHARGE_VAT : accountByNo(no));
+
 // ── Statutory consolidation (BC consolidation company) ──────────────────────────────────────
 // MEM stays the day-to-day group view and the console's group trial balance the management view
 // at one closing rate. The statutory group accounts come from a BC consolidation company in the

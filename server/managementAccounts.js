@@ -1,6 +1,7 @@
 // Management accounts: income statement, balance sheet and cash flow statement, per company (in
 // its LCY) and for the group (USD), built from the console's posted journals plus opening balances
-// and laid out on the same statement lines BC reports on (domain.js STATEMENT_LINES).
+// and laid out on the same statement lines BC reports on (domain.js STATEMENT_LINES), plus the group's irrecoverable VAT on intercompany recharges
+// (MANAGEMENT_STATEMENT_LINES).
 //
 // The group is a management view, as the group trial balance is: every amount is translated at one
 // closing rate, intercompany balances (13011–13016) are eliminated, and so are the intercompany
@@ -10,13 +11,13 @@
 // The cash flow statement is indirect: profit for the period, then the change in each balance sheet
 // line over the period by its cashFlow class (operating, financing); equity other than profit is
 // financing. "cash" lines are the cash. A check confirms the movements explain the change in cash.
-import { accountByNo, COMPANIES, companyById, STATEMENT_LINES } from "./domain.js";
+import { accountByNo, COMPANIES, companyById, IC_RECHARGE_VAT, managementAccountByNo, MANAGEMENT_STATEMENT_LINES as STATEMENT_LINES } from "./domain.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const IC_BALANCE = (no) => !!accountByNo(no)?.intercompany;
 const IC_PNL = ["40510", "40520", "50150", "50160"];
-// The group's cost of a recharge, where VAT on it lands (see collect)
-const RECHARGE_COST = { 40510: "50150", 50150: "50150", 40520: "50160", 50160: "50160" };
+// Where the group's cost of the VAT on a recharge lands (see collect): its own line, not 50150 / 50160
+const RECHARGE_VAT = IC_RECHARGE_VAT.no;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const lineOf = new Map(STATEMENT_LINES.flatMap((l) => l.accounts.map((a) => [a, l])));
@@ -78,7 +79,7 @@ function collect(state, { companies, from, to, inLedger, group }) {
           const tax = icJournal && IC_PNL.includes(l.account_no) && l.tax_base ? Number(l.tax_lcy) || 0 : 0;
           if (tax) {
             const t = ((l.credit > 0 ? 1 : -1) * tax) / rate(lcy);
-            add(map, RECHARGE_COST[l.account_no], t);
+            add(map, RECHARGE_VAT, t);
             icDiff -= t;
           }
         } else add(map, l.account_no, v);
@@ -95,7 +96,7 @@ function section(map, sectionName, sign) {
   for (const sl of STATEMENT_LINES) {
     if (SECTION(sl) !== sectionName) continue;
     const accounts = sl.accounts
-      .map((no) => ({ account_no: no, name: accountByNo(no)?.name || no, amount: r2(sign * (map[no] || 0)) }))
+      .map((no) => ({ account_no: no, name: managementAccountByNo(no)?.name || no, amount: r2(sign * (map[no] || 0)) }))
       .filter((a) => a.amount);
     if (accounts.length) lines.push({ name: sl.name, amount: r2(accounts.reduce((s, a) => s + a.amount, 0)), accounts });
   }
@@ -165,7 +166,7 @@ export function managementAccounts(state, { company = "STABYL-PAY", from, to, in
       if (isPnl(sl)) continue;
       const k = sl.cashFlow || (SECTION(sl) === "Equity" ? "financing" : "operating");
       if (k !== cls) continue;
-      const accounts = sl.accounts.map((no) => ({ account_no: no, name: accountByNo(no)?.name || no, amount: r2(-(during[no] || 0)) })).filter((a) => a.amount);
+      const accounts = sl.accounts.map((no) => ({ account_no: no, name: managementAccountByNo(no)?.name || no, amount: r2(-(during[no] || 0)) })).filter((a) => a.amount);
       if (!accounts.length) continue;
       const asset = SECTION(sl) === "Assets";
       const amount = r2(accounts.reduce((s, a) => s + a.amount, 0));

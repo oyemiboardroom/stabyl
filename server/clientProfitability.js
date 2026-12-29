@@ -8,14 +8,14 @@
 // (funding_journal_id(s)); or a payout split across clients by their USD share. What's left is
 // shared income and cost (Bridge's minimum fee, cNGN incentives, facility interest, intercompany
 // service fees, manual journals): shown as one line, not spread over clients.
-import { accountByNo, COMPANIES, companyById, STATEMENT_LINES } from "./domain.js";
+import { accountByNo, COMPANIES, companyById, IC_RECHARGE_VAT, MANAGEMENT_STATEMENT_LINES as STATEMENT_LINES } from "./domain.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const IC_PNL = ["40510", "40520", "50150", "50160"];
 const lineOf = new Map(STATEMENT_LINES.flatMap((l) => l.accounts.map((a) => [a, l])));
 // revenue: Income lines; direct: cost of sales; other: expenses (FX, credit losses, interest)
-const RECHARGE_COST = { 40510: "50150", 50150: "50150", 40520: "50160", 50160: "50160" };
+const RECHARGE_VAT = IC_RECHARGE_VAT.no; // the group's irrecoverable VAT on a recharge, as the management view
 const kindOf = (no) => ({ Income: "revenue", "Cost of Goods Sold": "direct", Expense: "other" })[lineOf.get(no)?.parent?.[0]] || null;
 
 export function clientProfitability(state, { company = "STABYL-PAY", from, to, inLedger = () => true } = {}) {
@@ -89,11 +89,11 @@ export function clientProfitability(state, { company = "STABYL-PAY", from, to, i
         }
         else if (icJournal && IC_PNL.includes(account)) {
           // An eliminated recharge leaves only the VAT carved out of it: the group's cost, on the
-          // recharge cost account (as the management view)
+          // irrecoverable VAT line (as the management view)
           const tax = l.tax_base ? Number(l.tax_lcy) || 0 : 0;
           if (!tax) continue;
           profit = -((l.credit > 0 ? 1 : -1) * tax) / rate(lcy);
-          account = RECHARGE_COST[account];
+          account = RECHARGE_VAT;
         }
         const kind = kindOf(account);
         if (!kind) continue;
