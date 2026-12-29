@@ -467,6 +467,8 @@ All three companies are in one BC environment with the **Canadian (CA) localizat
 
 Value dates are today − 10, − 3, − 2 and − 1, so every date is in the past and inside BC's allowed posting window. Set `runDate` to run as of another day. Each run takes new external IDs and Document Nos, so the collection can be run again. On a rerun, W2 skips a month already invoiced.
 
+**November and December runs.** Two environments set `runDate`: `postman/environments/november.postman_environment.json` (as of 2026-11-20) and `december.postman_environment.json` (as of 2026-12-20), so each run posts on the 10th, 17th, 18th and 19th of its month. Import both, paste the key as `apiKey`'s current value, pick one and run the whole collection, then switch and run again (from the CLI: `-e postman/environments/november.postman_environment.json`). Switching environment starts a new run by itself. The November run needs November's closing rates in the rate history: the server fetches from `OXR_HISTORY_FROM` (default 2026-12-01), so check Accounts → rate history first.
+
 ```sh
 postman collection run postman/Stabyl-trade-scenarios.postman_collection.json --env-var apiKey=<technical user key>
 # a local server instead: --env-var baseUrl=http://localhost:8787/api/v1
