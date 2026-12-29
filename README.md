@@ -512,6 +512,7 @@ Posting is simulated by default. To post to a Business Central trial or sandbox,
 | `server/bcClient.js` | Entra token, throttling retry, company and batch lookups |
 | `server/bc.js` | `$batch` builder, simulator, `livePost` |
 | `server/bc-setup.js` | `bc:check` / `bc:setup` |
+| `server/bc-group-statements.js` | `bc:group-statements`: a month's group statements from Stabyl Group's G/L entries, as CSV |
 | `server/consolidation.js` | Stabyl Group: business units' monthly rates, elimination check |
 | `server/controls/tax.js` | Tax reconciliation against BC's tax entries and WHT balances |
 | `bc-extension/` | AL extension (API pages, posting codeunit, permission set) |

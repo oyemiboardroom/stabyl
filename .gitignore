@@ -7,3 +7,4 @@ bc-extension/*.app
 
 # Scratch from the launch-video build (frames, node_modules, audio)
 brag-output/work/
+exports/
