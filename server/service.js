@@ -1,5 +1,5 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
-import { ACCOUNTS, accountByNo, managementAccountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS } from "./domain.js";
+import { ACCOUNTS, accountByNo, managementAccountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS, TAX_ACCOUNTS } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom, stageCode } from "./engine.js";
 import { BRIDGE_FLOAT_ACCOUNT, PORTAL_BALANCE, WITHDRAWALS, bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
@@ -4160,6 +4160,10 @@ const FX_TOLERANCE = 0.05; // LCY; cent rounding per line (79030) stays below th
 // An LCY-only line on a foreign-currency account (a residual clearing, a revaluation) moves the
 // account's LCY, so it is folded into that account's currency balance. `dims` keeps the latest
 // line's balance-sheet dimensions, for revaluation lines.
+// Tax accounts (11950 / 11960 / 11970, 20150 / 20160 / 20170) are left out: a tax line takes its
+// base line's currency, but the tax is fixed in LCY at the supply and filed in LCY (or CAD from it),
+// never settled in that currency, so its currency amount is memo only. Revaluing it would book FX on
+// a tax balance; BC also derives it differently (from the tax rounded in LCY).
 function fcyBalances(c, asOf = null) {
   const map = {};
   const ordered = S().journals.filter((j) => j.status === "posted" && inThisLedger(j) && (!asOf || j.value_date <= asOf)).reverse();
@@ -4170,7 +4174,7 @@ function fcyBalances(c, asOf = null) {
   const foreignOf = (acct) => (acct.currency && acct.currency !== c.lcy ? acct.currency : seen[acct.no]?.size === 1 ? [...seen[acct.no]][0] : null);
   for (const l of lines) {
     const acct = accountByNo(l.account_no);
-    if (!BALANCE_SHEET.includes(acct?.category)) continue;
+    if (!BALANCE_SHEET.includes(acct?.category) || TAX_ACCOUNTS.includes(l.account_no)) continue;
     const ccy = l.currency !== c.lcy ? l.currency : foreignOf(acct);
     if (!ccy) continue;
     const k = `${l.account_no}|${ccy}`;
@@ -4318,10 +4322,14 @@ export function reconcileFxAccounts(c, accountNos, consoleTotals, bcEntriesByAcc
     const ccys = [...new Set([...Object.keys(con.fcy), ...Object.keys(bc.fcy)])].sort();
     if (!ccys.length && !entries.length && !consoleTotals[no]) continue;
     const lcyDiff = r2(bc.lcy - con.lcy);
-    const fcyDiffs = ccys.map((ccy) => ({ currency: ccy, console_fcy: r2(con.fcy[ccy] || 0), bc_fcy: r2(bc.fcy[ccy] || 0), difference: r2((bc.fcy[ccy] || 0) - (con.fcy[ccy] || 0)) }));
+    // A tax account's currency amounts are memo (see fcyBalances): BC derives each tax entry's from the
+    // tax rounded in LCY, the console carves it from the line's currency amount, so they differ by a
+    // rounding. Its LCY must still match.
+    const memo = TAX_ACCOUNTS.includes(no);
+    const fcyDiffs = ccys.map((ccy) => ({ currency: ccy, console_fcy: r2(con.fcy[ccy] || 0), bc_fcy: r2(bc.fcy[ccy] || 0), difference: r2((bc.fcy[ccy] || 0) - (con.fcy[ccy] || 0)), ...(memo ? { memo: true } : {}) }));
     const issues = [];
     if (Math.abs(lcyDiff) > FX_TOLERANCE) issues.push(`LCY differs by ${lcyDiff.toFixed(2)}`);
-    for (const f of fcyDiffs) if (Math.abs(f.difference) > FX_TOLERANCE) issues.push(`${f.currency} balance differs by ${f.difference}`);
+    if (!memo) for (const f of fcyDiffs) if (Math.abs(f.difference) > FX_TOLERANCE) issues.push(`${f.currency} balance differs by ${f.difference}`);
     if (bc.adjustments) issues.push(`${bc.adjustments} BC Exch. Rate Adjustment entr${bc.adjustments === 1 ? "y" : "ies"} (${EXCH_ADJ_SOURCE_CODE}): reverse that register`);
     rows.push({
       company: c.id,
@@ -4333,6 +4341,7 @@ export function reconcileFxAccounts(c, accountNos, consoleTotals, bcEntriesByAcc
       lcy_difference: lcyDiff,
       currencies: fcyDiffs,
       bc_exch_adjustments: bc.adjustments,
+      ...(memo ? { note: "Tax account: compared in LCY only; its currency amounts are memo (BC derives them from the tax rounded in LCY)" } : {}),
       ok: !issues.length,
       issues,
     });

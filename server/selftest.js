@@ -2026,6 +2026,16 @@ check("month-end BC reconciliation: matches, LCY drift and BC's own Exch. Rate A
   // A currency balance BC holds that the console doesn't
   const fcy = reconcileFxAccounts(SP, ["21010"], consoleTotals, { 21010: [...posted, { debitAmount: 0, creditAmount: 0, sourceCurrencyCode: "NGN", sourceCurrencyAmount: -500, sourceCode: "GENJNL" }] })[0];
   assert.ok(fcy.issues.some((i) => i.startsWith("NGN balance")));
+
+  // A tax account: BC derives a tax entry's naira from the tax rounded in USD (0.17 at the line's
+  // rate is NGN 244.25; the console carves NGN 238.10 out of NGN 5,000). LCY only: the naira is memo
+  const tax = { 20150: { lcy: -0.17, fcy: { NGN: -238.1 } } };
+  const taxBc = [{ debitAmount: 0, creditAmount: 0.17, sourceCurrencyCode: "NGN", sourceCurrencyAmount: -244.25, sourceCode: "GENJNL" }];
+  const [memo] = reconcileFxAccounts(SP, ["20150"], tax, { 20150: taxBc });
+  assert.ok(memo.ok, memo.issues.join("; "));
+  assert.deepEqual(memo.currencies, [{ currency: "NGN", console_fcy: -238.1, bc_fcy: -244.25, difference: -6.15, memo: true }], "the naira difference is still listed");
+  const [taxDrift] = reconcileFxAccounts(SP, ["20150"], tax, { 20150: [...taxBc, { debitAmount: 0, creditAmount: 2, sourceCurrencyCode: "", sourceCurrencyAmount: 0, sourceCode: "GENJNL" }] });
+  assert.ok(!taxDrift.ok && taxDrift.issues.every((i) => i.startsWith("LCY differs")), taxDrift.issues.join("; "));
 });
 
 // ───────────────── OTC daily controls (OTC guide §13) ─────────────────
