@@ -41,6 +41,11 @@
           "  pm.collectionVariables.set(\"d1\", day(2));",
           "  pm.collectionVariables.set(\"d2\", day(1));",
           "  pm.collectionVariables.set(\"period\", day(3).slice(0, 7));",
+          "  // The period's last day: the Bridge minimum (BM) is a month-end accrual, and the invoice that",
+          "  // re-measures it (BI) and its payment (BP) follow it. It can be after runDate: BM, BI and BP are",
+          "  // USD in a USD company, so they need no daily rate, only BC's posting window.",
+          "  const p = day(3);",
+          "  pm.collectionVariables.set(\"dMonthEnd\", new Date(Date.UTC(Number(p.slice(0, 4)), Number(p.slice(5, 7)), 0)).toISOString().slice(0, 10));",
           "}",
           "initRun(false);",
           "if (pm.collectionVariables.get(\"retrying\") && pm.collectionVariables.get(\"retrying\") !== pm.info.requestId) pm.collectionVariables.unset(\"retrying\");"
@@ -129,6 +134,10 @@
       "value": ""
     },
     {
+      "key": "dMonthEnd",
+      "value": ""
+    },
+    {
       "key": "period",
       "value": ""
     }
@@ -167,6 +176,11 @@
                   "  pm.collectionVariables.set(\"d1\", day(2));",
                   "  pm.collectionVariables.set(\"d2\", day(1));",
                   "  pm.collectionVariables.set(\"period\", day(3).slice(0, 7));",
+                  "  // The period's last day: the Bridge minimum (BM) is a month-end accrual, and the invoice that",
+                  "  // re-measures it (BI) and its payment (BP) follow it. It can be after runDate: BM, BI and BP are",
+                  "  // USD in a USD company, so they need no daily rate, only BC's posting window.",
+                  "  const p = day(3);",
+                  "  pm.collectionVariables.set(\"dMonthEnd\", new Date(Date.UTC(Number(p.slice(0, 4)), Number(p.slice(5, 7)), 0)).toISOString().slice(0, 10));",
                   "}",
                   "initRun(true);"
                 ]
@@ -20342,7 +20356,7 @@
     },
     {
       "name": "W2 Bridge invoice cycle",
-      "description": "Bridge bills the month (period = d0's month): the minimum-fee accrual (BM), then an invoice keyed from the ledger — the month's accrued fees in one line plus the minimum's shortfall, so the minimum is billed and its accrual released — posted as BI (Dr 20120 / Cr 20110 AP, true-up to 50130), and paid from 10330 (BP). A month already invoiced is skipped, and BM when the month's minimum is already accrued, so the collection can run again.",
+      "description": "Bridge bills the month (period = d0's month), all dated the month's last day (dMonthEnd, which can be after the run's other dates): the minimum-fee accrual (BM), then an invoice keyed from the ledger — the month's accrued fees in one line plus the minimum's shortfall, so the minimum is billed and its accrual released — posted as BI (Dr 20120 / Cr 20110 AP, true-up to 50130), and paid from 10330 (BP). A month already invoiced is skipped, and BM when the month's minimum is already accrued, so the collection can run again.",
       "item": [
         {
           "name": "Bridge ledger for the month",
@@ -20437,7 +20451,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_minimum_accrual\",\n  \"external_id\": \"PM-SC-W2-BM-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_minimum_accrual\",\n  \"external_id\": \"PM-SC-W2-BM-{{runTag}}\",\n  \"value_date\": \"{{dMonthEnd}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -20473,7 +20487,7 @@
                   "if (shortfall) lines.push({ name: \"Monthly minimum\", qty: 1, rate: shortfall, amount: shortfall });",
                   "const tag = pm.collectionVariables.get(\"rt\");",
                   "pm.collectionVariables.set(\"invoiceNo\", \"PMINV\" + tag);",
-                  "pm.collectionVariables.set(\"invoiceBody\", JSON.stringify({ invoice_no: \"PMINV\" + tag, period: pm.collectionVariables.get(\"period\"), invoice_date: pm.collectionVariables.get(\"d2\"), total: Math.round((fees + shortfall) * 100) / 100, lines }));",
+                  "pm.collectionVariables.set(\"invoiceBody\", JSON.stringify({ invoice_no: \"PMINV\" + tag, period: pm.collectionVariables.get(\"period\"), invoice_date: pm.collectionVariables.get(\"dMonthEnd\"), total: Math.round((fees + shortfall) * 100) / 100, lines }));",
                   "console.log(\"invoice\", pm.collectionVariables.get(\"invoiceBody\"));"
                 ]
               }
@@ -20547,7 +20561,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"value_date\": \"{{d2}}\",\n  \"external_id\": \"PM-SC-W2-BI-{{runTag}}\"\n}",
+              "raw": "{\n  \"value_date\": \"{{dMonthEnd}}\",\n  \"external_id\": \"PM-SC-W2-BI-{{runTag}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -20688,7 +20702,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_invoice_paid\",\n  \"external_id\": \"PM-SC-W2-BP-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"invoice_no\": \"{{invoiceNo}}\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bridge_invoice_paid\",\n  \"external_id\": \"PM-SC-W2-BP-{{runTag}}\",\n  \"value_date\": \"{{dMonthEnd}}\",\n  \"payload\": {\n    \"invoice_no\": \"{{invoiceNo}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"

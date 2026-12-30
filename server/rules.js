@@ -700,7 +700,7 @@ export const paymentRailOf = (p) => {
   return sent || (swift ? "SWIFT" : "WIRE");
 };
 // A GBP payout through Bridge goes by Faster Payments (FPS) unless sent by SWIFT
-const bridgeRailOf = (p) => {
+export const bridgeRailOf = (p) => {
   if (payCcy(p) !== "GBP") return paymentRailOf(p);
   const sent = p?.payment_rail === undefined || p?.payment_rail === null || p?.payment_rail === "" ? (p?.swift === true || String(p?.swift).toLowerCase() === "true" ? "SWIFT" : "FPS") : paymentRailOf(p);
   if (!["FPS", "SWIFT"].includes(sent)) throw new Error(`A GBP payout through Bridge goes by FPS or SWIFT, not ${sent}`);
@@ -2188,14 +2188,14 @@ export const RULES = [
         trueUp = r2(trueUp - minAccrued);
         minimumNote = `Billed ${billedMin.toFixed(2)}; accrual of ${minAccrued.toFixed(2)} released`;
       } else if (release) {
-        lines.push(L("20120", "D", "USD", minAccrued, {}, `Minimum fee for ${inv.period} waived by Bridge`), L("50130", "C", "USD", minAccrued, { RAIL: "BRIDGE", ...dims }, `Minimum fee for ${inv.period} waived – accrual reversed`));
+        lines.push(L("20120", "D", "USD", minAccrued, {}, `Minimum fee for ${inv.period} waived by Bridge`), L("50130", "C", "USD", minAccrued, { RAIL: "BRIDGE", ...dims }, `Minimum fee for ${inv.period} waived – accrual reversed`, { commitment_usd: -minAccrued }));
         minimumNote = `Waived: accrual of ${minAccrued.toFixed(2)} reversed`;
       } else {
         // Keep the shortfall the invoice leaves (minimum − invoice) accrued: re-measure the BM accrual
         const target = r2(Math.max(0, minimum - inv.total));
         const adj = r2(target - minAccrued);
-        if (adj > 0) lines.push(L("50130", "D", "USD", adj, { RAIL: "BRIDGE", ...dims }, `Minimum fee shortfall for ${inv.period}: ${minimum.toFixed(2)} − invoice ${inv.total.toFixed(2)}`), L("20120", "C", "USD", adj, {}, `Minimum fee shortfall accrued (${inv.period})`));
-        if (adj < 0) lines.push(L("20120", "D", "USD", -adj, {}, `Minimum fee shortfall re-measured (${inv.period})`), L("50130", "C", "USD", -adj, { RAIL: "BRIDGE", ...dims }, `Minimum fee shortfall re-measured: ${minimum.toFixed(2)} − invoice ${inv.total.toFixed(2)}`));
+        if (adj > 0) lines.push(L("50130", "D", "USD", adj, { RAIL: "BRIDGE", ...dims }, `Minimum fee shortfall for ${inv.period}: ${minimum.toFixed(2)} − invoice ${inv.total.toFixed(2)}`, { commitment_usd: adj }), L("20120", "C", "USD", adj, {}, `Minimum fee shortfall accrued (${inv.period})`));
+        if (adj < 0) lines.push(L("20120", "D", "USD", -adj, {}, `Minimum fee shortfall re-measured (${inv.period})`), L("50130", "C", "USD", -adj, { RAIL: "BRIDGE", ...dims }, `Minimum fee shortfall re-measured: ${minimum.toFixed(2)} − invoice ${inv.total.toFixed(2)}`, { commitment_usd: adj }));
         minimumNote = target > 0 ? `Not billed: shortfall ${target.toFixed(2)} kept accrued on 20120` : "Fees above the minimum";
         if (target > 0) warnings.push(`Bridge didn't bill the ${inv.period} minimum (${minimum.toFixed(2)}): the shortfall of ${target.toFixed(2)} stays accrued on 20120 until Bridge bills or waives it (release_minimum: true)`);
       }
@@ -2206,8 +2206,11 @@ export const RULES = [
       if (cost.length > 1) {
         const net = r2(cost.reduce((s, l) => s + (l.side === "D" ? l.amount : -l.amount), 0));
         const desc = `Bridge ${inv.invoice_no}: ${cost.map((l) => l.description).join("; ")}`;
+        // The minimum's part of the net line (debit positive), so the route-margin control can keep the
+        // commitment apart from the invoice's fee true-up
+        const commitment = r2(cost.reduce((s, l) => s + num(l.commitment_usd), 0));
         lines.splice(0, lines.length, ...lines.filter((l) => l.account !== "50130"));
-        if (net) lines.push(L("50130", net > 0 ? "D" : "C", "USD", Math.abs(net), { RAIL: "BRIDGE", ...dims }, desc.length > 250 ? `Bridge ${inv.invoice_no}: true-up and minimum re-measured (net)` : desc));
+        if (net) lines.push(L("50130", net > 0 ? "D" : "C", "USD", Math.abs(net), { RAIL: "BRIDGE", ...dims }, desc.length > 250 ? `Bridge ${inv.invoice_no}: true-up and minimum re-measured (net)` : desc, commitment ? { commitment_usd: commitment } : {}));
       }
       const charged = r2(lines.filter((l) => l.account === "50130").reduce((s, l) => s + (l.side === "D" ? l.amount : -l.amount), 0));
       if (!accrued && charged > 0) warnings.push(`No Bridge fees were accrued for ${inv.period}: ${charged.toFixed(2)} of the invoice goes to 50130 as a true-up`);
@@ -2268,7 +2271,7 @@ export const RULES = [
           {
             company: "STABYL-PAY",
             lines: [
-              ...rows.map((a) => L("50130", "D", "USD", a.amount, { ROUTE: a.route, CORRIDOR: a.corridor }, `Bridge minimum fee shortfall ${p.period}${rows.length > 1 ? ` – ${a.route} ${a.corridor}` : ""}`)),
+              ...rows.map((a) => L("50130", "D", "USD", a.amount, { ROUTE: a.route, CORRIDOR: a.corridor }, `Bridge minimum fee shortfall ${p.period}${rows.length > 1 ? ` – ${a.route} ${a.corridor}` : ""}`, { commitment_usd: a.amount })),
               L("20120", "C", "USD", shortfall, {}, `Bridge minimum fee shortfall accrued (${p.period})`),
             ],
           },

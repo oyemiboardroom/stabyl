@@ -2436,6 +2436,54 @@ check("route margin: an agent-introduced trade's commission (50180) is a cost of
   assert.ok(!("—" in withAgent.components.costs_by_rail) && withAgent.components.costs_50110_50160 === plain.components.costs_50110_50160, "kept apart from the rail costs");
 });
 
+check("margin remittance: a trade filled in two (fill_seq), each fill's C4 against its own C3, is fully remitted", () => {
+  const c3 = { trade_id: "TRD-2F", principal_ngn: 5000000, fee_ngn: 2500, client_sell_rate: 1450, quoted_buy_rate: 1430, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD" };
+  const m1 = 54232.55, m2 = 50784.28;
+  const j = (id, event_type, payload, value_date) => ({ id, status: "posted", event_type, value_date, payload, documents: [], history: [] });
+  const js = [
+    j("J1", "otc.conversion_executed", { ...c3, actual_buy_rate: 1435 }, "2026-12-08"),
+    j("J2", "otc.margin_remitted", { trade_id: "TRD-2F", amount_ngn: m1 }, "2026-12-08"),
+    j("J3", "otc.conversion_executed", { ...c3, actual_buy_rate: 1436, fill_seq: 2 }, "2026-12-09"),
+    j("J4", "otc.margin_remitted", { trade_id: "TRD-2F", fill_seq: 2, amount_ngn: m2 }, "2026-12-09"),
+  ];
+  const r = runCtl(ledgerState(js), "otc.margin_remittance");
+  assert.equal(r.trades.length, 2, "one row per fill");
+  assert.ok(r.trades.every((t) => Math.abs(t.outstanding) < 0.01), JSON.stringify(r.trades));
+  assert.equal(r.rows.find((x) => /not yet remitted/.test(x.label)).pass, true);
+});
+
+check("Bridge control: a GBP payout is checked at FPS and a USDC / USDT on-ramp at its own orchestration rate, as the rules accrue them", () => {
+  const js = posted([
+    ["otc.bridge_payout", { trade_id: "TRD-GBP", gbp_amount: 5000, usd_amount: 6369.5, source_asset: "OUSD", beneficiary: "Leeds Tools Ltd", route: "A", corridor: "NGN-GBP" }],
+    ["pro.bridge_va_onramp", { client_id: "CL-2230", usd_deposited: 20000, asset: "USDC", payment_rail: "FEDNOW", va_reference: "VA-T1" }],
+    ["pro.bridge_va_onramp", { client_id: "CL-2230", usd_deposited: 15000, asset: "USDT", payment_rail: "ACH", va_reference: "VA-T2" }],
+  ]);
+  const fees = runCtl(ledgerState(js), "otc.bridge").rows.find((x) => /order form/.test(x.label)).items;
+  assert.equal(fees.length, 3);
+  for (const f of fees) assert.equal(f.pass, true, `${f.event_type}: charged ${f.charged}, expected ${f.expected}`);
+});
+
+check("route margin: the Bridge minimum's shortfall is shown apart, not in the bps; a waiver on the invoice takes it out, its fee true-up stays a rail cost", () => {
+  const trade = [tradeB.deposit, tradeB.c3, tradeB.b1, tradeB.b2];
+  const bm = ["otc.bridge_minimum_accrual", { period: "2026-12", minimum_usd: 19000, fees_usd: 0, allocations: [{ route: "B-DIRECT", corridor: "NGN-USD", amount_usd: 19000 }] }];
+  const bi = ["otc.bridge_invoice", { invoice_no: "INV-RM", period: "2026-12", lines: [{ name: "Other usage and account fees", qty: 1, rate: 955.7, amount: 955.7 }], total: 955.7, accrued_usd: 979.58, minimum_accrued_usd: 19000, minimum_usd: 19000, release_minimum: true, route: "B-DIRECT", corridor: "NGN-USD" }];
+  const run = (steps) => runCtl(ledgerState(posted(steps)), "otc.route_margin").rows.find((x) => x.route === "B-DIRECT");
+  const plain = run(trade);
+  const withMin = run([...trade, bm]);
+  assert.equal(withMin.bridge_minimum_shortfall, 19000);
+  assert.equal(withMin.ledger, plain.ledger, "the trading margin leaves the minimum out");
+  assert.equal(withMin.bps, plain.bps);
+  assert.equal(withMin.status, plain.status, "the minimum doesn't set off the target alert");
+  assert.equal(withMin.components.costs_50110_50160, plain.components.costs_50110_50160);
+  assert.equal(withMin.margin_after_commitments, Math.round((plain.ledger - 19000) * 100) / 100);
+  assert.ok(withMin.bps_after_commitments < withMin.bps && /Bridge minimum shortfall/.test(withMin.explain));
+  const waived = run([...trade, bm, bi]);
+  assert.equal(waived.bridge_minimum_shortfall, 0, "the waiver reverses the commitment");
+  // invoice 955.70 vs 979.58 accrued: a 23.88 credit to Bridge's rail costs
+  assert.equal(waived.components.costs_50110_50160, Math.round((plain.components.costs_50110_50160 - 23.88) * 100) / 100);
+  assert.equal(waived.components.costs_by_rail.BRIDGE, -23.88);
+});
+
 check("agent commission: C3 accrues PERCENT of spread + fee or NGN per USD (50180 / 20130 AGENT); Settyl pays it at AC net of WHT (20170)", () => {
   const c3 = { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", client_id: "CL-1" };
   const sp = (j) => j.documents.find((d) => d.company === "STABYL-PAY");

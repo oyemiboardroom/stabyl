@@ -232,6 +232,8 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
         credit: raw.side === "C" ? lcy : 0,
         dims,
         ic_partner: raw.ic_partner || null,
+        // A fixed commitment's part of a cost line (the Bridge minimum's shortfall), debit positive, in LCY
+        ...(raw.commitment_usd != null && company.lcy === "USD" ? { commitment_usd: r2(raw.commitment_usd) } : {}),
       };
 
       // Tax (domain.js TAX_CODES). A GST/HST or VAT code carves the tax out of the line's

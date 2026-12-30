@@ -2,7 +2,7 @@
 // context from lib.context() and returns result(): { id, status, pass, rows, … }.
 // The outside side of a reconciliation comes from statements keyed in for the same date.
 import { accountByNo, DFNS_WALLETS, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
-import { c3Economics, LP_RECEIVABLE, PAYOUT_PAYABLE, paymentRailOf } from "../rules.js";
+import { bridgeRailOf, c3Economics, LP_RECEIVABLE, PAYOUT_PAYABLE, paymentRailOf } from "../rules.js";
 import { bridgeFeeFor } from "../bridgeFees.js";
 import { BRIDGE_EVENTS, bridgeLedger } from "./bridgeInvoice.js";
 import { addBusinessDays, balance, linesOf, matchItems, missing, monthEnd, monthOf, near, num, openItems, previousMonth, r2, result, row, signed, statementFor } from "./lib.js";
@@ -301,7 +301,8 @@ export function expectedBridgeFee(j, schedule) {
     case "otc.bridge_payout": {
       if (sent(p.bridge_fee_usd)) return { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent: check it against the invoice" };
       const src = String(p.source_asset || "OUSD").toUpperCase();
-      return { expected: on({ kind: "PAYOUT", rail: paymentRailOf(p), usd: num(p.usd_amount), sourceAsset: src, payments: num(p.payments, 1), orchestrated: src !== "USD" }) };
+      // The rail as the rule chose it: a GBP payout goes by FPS unless sent by SWIFT
+      return { expected: on({ kind: "PAYOUT", rail: bridgeRailOf(p), usd: num(p.usd_amount), sourceAsset: src, payments: num(p.payments, 1), orchestrated: src !== "USD" }) };
     }
     case "pro.usd_withdrawal": {
       if (sent(p.bridge_fee_usd)) return { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent: check it against the invoice" };
@@ -311,9 +312,9 @@ export function expectedBridgeFee(j, schedule) {
     case "otc.payout_returned":
       return { expected: sent(p.return_fee_usd) ? r2(num(p.return_fee_usd)) : on({ kind: "RETURN" }) };
     case "otc.payout_resent":
-      return { expected: sent(p.fee_usd) ? r2(num(p.fee_usd)) : on({ kind: "PAYOUT", rail: paymentRailOf(p), usd: num(p.usd_amount), orchestrated: false }) };
+      return { expected: sent(p.fee_usd) ? r2(num(p.fee_usd)) : on({ kind: "PAYOUT", rail: bridgeRailOf(p), usd: num(p.usd_amount), orchestrated: false }) };
     case "pro.bridge_va_onramp":
-      return sent(p.bridge_fee_usd) ? { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent" } : { expected: on({ kind: "VA_DEPOSIT", rail: p.payment_rail || "FEDNOW", usd: num(p.usd_deposited), orchestrated: true }) };
+      return sent(p.bridge_fee_usd) ? { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent" } : { expected: on({ kind: "VA_DEPOSIT", rail: p.payment_rail || "FEDNOW", usd: num(p.usd_deposited), sourceAsset: String(p.asset || "USDC").toUpperCase(), orchestrated: true }) };
     case "pro.usd_deposit":
       return sent(p.bridge_fee_usd) ? { expected: r2(num(p.bridge_fee_usd)), note: "bridge_fee_usd sent" } : { expected: on({ kind: "VA_DEPOSIT", rail: p.payment_rail || "FEDNOW", usd: num(p.amount_usd), orchestrated: false }) };
     case BRIDGE_EVENTS.BI:
@@ -364,17 +365,21 @@ export function bridge(cx, def) {
 const addDaysIso = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 // ── 8. Margin remittance ─────────────────────────────────────────────────────────────────────
+// By trade and fill: a partly filled trade has a C3 and a C4 per fill (fill_seq, 1 when left out)
+const fillKey = (j) => `${j.payload?.trade_id || j.id}#${num(j.payload?.fill_seq, 1) || 1}`;
 export function marginRemittance(cx, def) {
   const tol = cx.settings.ngn_tolerance;
   const remitted = new Map();
   for (const j of cx.posted.filter((x) => x.event_type === "otc.margin_remitted")) {
-    const k = j.payload?.trade_id || j.id;
+    const k = fillKey(j);
     remitted.set(k, r2((remitted.get(k) || 0) + num(j.payload?.amount_ngn)));
   }
-  const trades = [...tradesOf(cx)].map(([tradeId, j]) => {
+  const fills = new Map(cx.posted.filter((j) => j.event_type === C3).map((j) => [fillKey(j), j]));
+  const trades = [...fills].map(([key, j]) => {
     const margin = c3Economics(j.payload || {}).margin;
-    const paid = remitted.get(tradeId) || 0;
-    return { trade_id: tradeId, journal_id: j.id, value_date: j.value_date, route: j.payload?.route || null, client: j.payload?.client_name || j.payload?.client_id || null, prefunded: j.payload?.prefunded === true || j.payload?.prefunded === "true", margin, remitted: paid, outstanding: r2(margin - paid) };
+    const paid = remitted.get(key) || 0;
+    const fill = num(j.payload?.fill_seq, 1) || 1;
+    return { trade_id: j.payload?.trade_id || j.id, ...(fill > 1 ? { fill_seq: fill } : {}), journal_id: j.id, value_date: j.value_date, route: j.payload?.route || null, client: j.payload?.client_name || j.payload?.client_id || null, prefunded: j.payload?.prefunded === true || j.payload?.prefunded === "true", margin, remitted: paid, outstanding: r2(margin - paid) };
   });
   const open = trades.filter((t) => Math.abs(t.outstanding) >= tol);
   const day = trades.filter((t) => t.value_date === cx.asOf);
@@ -442,13 +447,24 @@ export function executionVariance(cx, def) {
 // (rail costs by RAIL). 40130 is the arbitrage gain on a route A fill re-routed to B: it lands on the
 // new route. 50180 is the commission accrued at each C3 for the agent a client was introduced by: a
 // cost of that trade, on its route, kept apart from the rail costs.
+// The Bridge minimum's shortfall (BM, Dr 50130) is a fixed monthly commitment, not a cost of any
+// trade: it is reported on its own, with the margin after it, and kept out of the bps judged against
+// the pricing model's per-trade target. So is the invoice's (BI) re-measurement or waiver of it; the
+// invoice's fee true-up stays a rail cost. A line carries its commitment part as commitment_usd;
+// lines posted before that field existed: a BM line is all commitment, a BI line headed "Minimum fee" too.
 const COST_ACCOUNTS = ["50110", "50120", "50125", "50130", "50135", "50140", "50150", "50160"];
 const AGENT_COMMISSION = "50180";
+function commitmentOf(l) {
+  if (l.account_no !== "50130") return 0;
+  if (l.commitment_usd != null) return num(l.commitment_usd);
+  if (l.event_type === BRIDGE_EVENTS.BM || (l.event_type === BRIDGE_EVENTS.BI && /^Minimum fee/.test(l.description || ""))) return l.debit - l.credit;
+  return 0;
+}
 export function routeMargin(cx, def) {
   const from = `${monthOf(cx.asOf)}-01`;
   const inPeriod = (l) => isOtc(l) && l.value_date >= from;
   const routes = new Map();
-  const r = (route) => routes.get(route) || routes.set(route, { spread: 0, fee: 0, arbitrage: 0, variance: 0, costs: 0, agent: 0, volume: 0, by_rail: {} }).get(route);
+  const r = (route) => routes.get(route) || routes.set(route, { spread: 0, fee: 0, arbitrage: 0, variance: 0, costs: 0, agent: 0, commitments: 0, volume: 0, by_rail: {} }).get(route);
   for (const l of linesOf(cx, SP, (x) => inPeriod(x) && ["40110", "40120", "40130", "40190", ...COST_ACCOUNTS, AGENT_COMMISSION].includes(x.account_no))) {
     const x = r(l.dims?.ROUTE || "—");
     const lcy = l.debit - l.credit;
@@ -458,9 +474,13 @@ export function routeMargin(cx, def) {
     else if (l.account_no === "40190") x.variance += lcy;
     else if (l.account_no === AGENT_COMMISSION) x.agent += lcy;
     else {
-      x.costs += lcy;
+      const commitment = commitmentOf(l);
+      x.commitments += commitment;
+      const cost = lcy - commitment;
+      if (!cost) continue;
+      x.costs += cost;
       const rail = l.dims?.RAIL || "—";
-      x.by_rail[rail] = r2((x.by_rail[rail] || 0) + lcy);
+      x.by_rail[rail] = r2((x.by_rail[rail] || 0) + cost);
     }
   }
   for (const l of c3Volume(cx, inPeriod)) r(l.dims?.ROUTE || "—").volume += l.credit;
@@ -469,9 +489,13 @@ export function routeMargin(cx, def) {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([route, x]) => {
       const margin = r2(x.spread + x.fee + x.arbitrage - x.variance - x.costs - x.agent);
+      const commitments = r2(x.commitments);
+      const after = r2(margin - commitments);
       const bps = x.volume ? r2((margin / x.volume) * 10000) : null;
+      const afterBps = x.volume ? r2((after / x.volume) * 10000) : null;
       const target = targets[route] ?? null;
       const below = target != null && bps != null && bps < target;
+      const minimum = commitments ? `; Bridge minimum shortfall $${commitments.toFixed(2)} kept apart (${afterBps ?? "—"} bps after it)` : "";
       return row({
         label: `Route ${route}`,
         route,
@@ -480,9 +504,12 @@ export function routeMargin(cx, def) {
         volume_usd: r2(x.volume),
         bps,
         target_bps: target,
-        components: { spread_40110: r2(x.spread), fee_40120: r2(x.fee), arbitrage_40130: r2(x.arbitrage), variance_40190: r2(x.variance), costs_50110_50160: r2(x.costs), agent_commission_50180: r2(x.agent), costs_by_rail: x.by_rail },
+        bridge_minimum_shortfall: commitments,
+        margin_after_commitments: after,
+        bps_after_commitments: afterBps,
+        components: { spread_40110: r2(x.spread), fee_40120: r2(x.fee), arbitrage_40130: r2(x.arbitrage), variance_40190: r2(x.variance), costs_50110_50160: r2(x.costs), agent_commission_50180: r2(x.agent), bridge_minimum_shortfall_50130: commitments, costs_by_rail: x.by_rail },
         status: below ? "alert" : "info",
-        explain: bps == null ? "Costs with no volume this month" : target == null ? `${bps} bps month to date; no pricing-model target set for this route` : below ? `${bps} bps, below the ${target} bps target` : `${bps} bps, at or above the ${target} bps target`,
+        explain: (bps == null ? (commitments && !x.costs && !x.spread && !x.fee ? "No volume this month; only the Bridge minimum's shortfall" : "Costs with no volume this month") : target == null ? `${bps} bps month to date; no pricing-model target set for this route` : below ? `${bps} bps, below the ${target} bps target` : `${bps} bps, at or above the ${target} bps target`) + minimum,
       });
     });
   return result(def, cx, rows, { period_from: from, period_to: cx.asOf });

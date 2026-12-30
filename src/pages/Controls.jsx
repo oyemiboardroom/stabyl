@@ -221,6 +221,7 @@ function RowView({ x, asOf, onChange }) {
       {x.components && (
         <p className="mt-1 font-mono text-[10px] text-muted-foreground">
           spread {formatMoney(x.components.spread_40110)} · fee {formatMoney(x.components.fee_40120)}{x.components.arbitrage_40130 ? <> · arbitrage {formatMoney(x.components.arbitrage_40130)}</> : null} · variance {formatMoney(x.components.variance_40190)} · costs {formatMoney(x.components.costs_50110_50160)}{x.components.agent_commission_50180 ? <> · agent commission {formatMoney(x.components.agent_commission_50180)}</> : null}
+          {x.bridge_minimum_shortfall ? <><br />Bridge minimum shortfall {formatMoney(x.bridge_minimum_shortfall)} (not in the bps) · margin after it {formatMoney(x.margin_after_commitments)}{x.bps_after_commitments != null ? <> · {x.bps_after_commitments} bps</> : null}</> : null}
         </p>
       )}
       {x.wallets?.length > 0 && <p className="mt-1 font-mono text-[10px] text-muted-foreground">{x.wallets.map((w) => `${w.source} ${formatNumber(w.balance, 2)}`).join(" · ")}</p>}

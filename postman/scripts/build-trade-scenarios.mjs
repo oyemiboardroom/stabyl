@@ -813,7 +813,7 @@ if (!(r.results || []).length) console.log("Nothing open to settle between the c
   {
     id: "W2",
     name: "W2 Bridge invoice cycle",
-    description: "Bridge bills the month (period = d0's month): the minimum-fee accrual (BM), then an invoice keyed from the ledger — the month's accrued fees in one line plus the minimum's shortfall, so the minimum is billed and its accrual released — posted as BI (Dr 20120 / Cr 20110 AP, true-up to 50130), and paid from 10330 (BP). A month already invoiced is skipped, and BM when the month's minimum is already accrued, so the collection can run again.",
+    description: "Bridge bills the month (period = d0's month), all dated the month's last day (dMonthEnd, which can be after the run's other dates): the minimum-fee accrual (BM), then an invoice keyed from the ledger — the month's accrued fees in one line plus the minimum's shortfall, so the minimum is billed and its accrual released — posted as BI (Dr 20120 / Cr 20110 AP, true-up to 50130), and paid from 10330 (BP). A month already invoiced is skipped, and BM when the month's minimum is already accrued, so the collection can run again.",
     steps: [
       call("Bridge ledger for the month", "GET", "/bridge/invoices/{{period}}/recon", {
         script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
@@ -824,7 +824,7 @@ if (invoiced) { console.log("Bridge " + r.period + " is already invoiced: W2 ski
 // One minimum accrual (BM) a month: when it is already in, the invoice re-measures it
 else if ((r.ledger?.minimum_journals || []).some((j) => !["rejected", "failed"].includes(j.status))) { console.log("Bridge minimum for " + r.period + " already accrued: BM skipped"); pm.execution.setNextRequest("Key the invoice from the ledger"); }`,
       }),
-      step("BM Minimum-fee accrual for the month", "otc.bridge_minimum_accrual", "d2", { period: "{{period}}" }, { allowRecorded: true }),
+      step("BM Minimum-fee accrual for the month", "otc.bridge_minimum_accrual", "dMonthEnd", { period: "{{period}}" }, { allowRecorded: true }),
       call("Key the invoice from the ledger", "POST", "/bridge/invoices", {
         body: "{{invoiceBody}}",
         pre: `// The month's fees as accrued, and the minimum's shortfall billed on its own line
@@ -836,12 +836,12 @@ const lines = [{ name: "Other usage and account fees", qty: 1, rate: fees, amoun
 if (shortfall) lines.push({ name: "Monthly minimum", qty: 1, rate: shortfall, amount: shortfall });
 const tag = pm.collectionVariables.get("rt");
 pm.collectionVariables.set("invoiceNo", "PMINV" + tag);
-pm.collectionVariables.set("invoiceBody", JSON.stringify({ invoice_no: "PMINV" + tag, period: pm.collectionVariables.get("period"), invoice_date: pm.collectionVariables.get("d2"), total: Math.round((fees + shortfall) * 100) / 100, lines }));
+pm.collectionVariables.set("invoiceBody", JSON.stringify({ invoice_no: "PMINV" + tag, period: pm.collectionVariables.get("period"), invoice_date: pm.collectionVariables.get("dMonthEnd"), total: Math.round((fees + shortfall) * 100) / 100, lines }));
 console.log("invoice", pm.collectionVariables.get("invoiceBody"));`,
         script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));`,
       }),
       call("BI Stage the invoice journal", "POST", "/bridge/invoices/{{invoiceNo}}/stage", {
-        body: { value_date: "{{d2}}", external_id: "PM-SC-W2-BI-{{runTag}}" },
+        body: { value_date: "{{dMonthEnd}}", external_id: "PM-SC-W2-BI-{{runTag}}" },
         script: `pm.test("HTTP 201", () => pm.response.to.have.status(201));
 const r = pm.response.json();
 pm.test("staged", () => pm.expect(r.status, JSON.stringify(r.errors || "")).to.eql("draft"));
@@ -856,7 +856,7 @@ pm.test(simulated ? "simulated BC" : "live BC, not simulated", () => pm.expect(r
 const lines = (r.documents || []).flatMap((d) => d.lines);
 pm.test("20120 accruals cleared to 20110 AP", () => { pm.expect(lines.some((l) => l.account_no === "20120" && l.debit > 0)).to.be.true; pm.expect(lines.some((l) => l.account_no === "20110" && l.credit > 0)).to.be.true; });`,
       }),
-      step("BP Invoice paid from 10330", "otc.bridge_invoice_paid", "d2", { invoice_no: "{{invoiceNo}}" }, { checks: [["Dr 20110 AP", "dr('20110') > 0", true], ["Cr 10330", "cr('10330') > 0", true]] }),
+      step("BP Invoice paid from 10330", "otc.bridge_invoice_paid", "dMonthEnd", { invoice_no: "{{invoiceNo}}" }, { checks: [["Dr 20110 AP", "dr('20110') > 0", true], ["Cr 10330", "cr('10330') > 0", true]] }),
     ],
   },
   {
@@ -899,6 +899,11 @@ function initRun(force) {
   pm.collectionVariables.set("d1", day(2));
   pm.collectionVariables.set("d2", day(1));
   pm.collectionVariables.set("period", day(3).slice(0, 7));
+  // The period's last day: the Bridge minimum (BM) is a month-end accrual, and the invoice that
+  // re-measures it (BI) and its payment (BP) follow it. It can be after runDate: BM, BI and BP are
+  // USD in a USD company, so they need no daily rate, only BC's posting window.
+  const p = day(3);
+  pm.collectionVariables.set("dMonthEnd", new Date(Date.UTC(Number(p.slice(0, 4)), Number(p.slice(5, 7)), 0)).toISOString().slice(0, 10));
 }`;
 
 const SHARED_TEST = `// A request that got no response (the connection dropped: ECONNRESET, a timeout) is sent once
@@ -1093,7 +1098,7 @@ Folders 01–17 are OTC (NGN-USD unless named; the USD-NGN corridor is not inclu
     { key: "baseUrl", value: "https://stacc.loyacc.com/api/v1" },
     { key: "runDate", value: "" },
     { key: "expectSimulated", value: "" },
-    ...["runTag", "runFor", "rt", "dLock", "d0", "d1", "d2", "period"].map((key) => ({ key, value: "" })),
+    ...["runTag", "runFor", "rt", "dLock", "d0", "d1", "d2", "dMonthEnd", "period"].map((key) => ({ key, value: "" })),
   ],
   item: [setup, ...otc.map(folder), ...pro.map(folder), ...cngn.map(folder), ...wrapup.map(folder)],
 };
