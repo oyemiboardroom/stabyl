@@ -262,7 +262,7 @@ All 14 controls in the guide's table run from **OTC controls** in the console (`
 | Margin remittance | C3 margin (principal + fee − NGN paid) vs C4 by trade, and for the day | — |
 | Facility | 25010, 25020; 11010 open items each backed by a P2 | KongaPay facility statement (principal and interest) |
 | Execution variance | 40190 ÷ C3 USD volume by day, route and rail, in bps | — (alert above the threshold) |
-| Route margin | (40110 + 40120 + 40130 − 40190 − 50110…50160) ÷ USD volume, month to date, by route, costs by rail | — (against the target per route) |
+| Route margin | (40110 + 40120 + 40130 − 40190 − 50110…50160 − 50180 agent commission) ÷ USD volume, month to date, by route, rail costs by rail | — (against the target per route) |
 | Fixed-cost allocation (monthly) | C5 and P7 posted with ROUTE and CORRIDOR on every line; a Stabyl, Inc. recharge of shared costs (Cr 13016) posted. Mercury payout fees are recharged on each B2-Inc payout and R2 re-send (Stabyl, Inc. Dr 13011 / Cr 10510; Stabyl Payments Dr 50110 RAIL = MERCURY / Cr 13016), at cost: `mercury_fee_usd`, else the console's Mercury payout fee | — |
 | FX sanity | 79010 with PRODUCT = OTC, per company | — |
 | Payout ageing | 21020 open items older than T+2 business days; payouts with no open liability | — |

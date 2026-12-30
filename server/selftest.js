@@ -2423,6 +2423,19 @@ check("a run with an unexplained difference can't be signed off without a note",
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: " " }), /exception/);
 });
 
+check("route margin: an agent-introduced trade's commission (50180) is a cost of its route", () => {
+  const agent = { agent_id: "AG-001", agent_name: "Ade", basis: "PERCENT", rate: 10 };
+  const run = (c3) => runCtl(ledgerState(posted([tradeB.deposit, c3, tradeB.b1, tradeB.b2])), "otc.route_margin").rows.find((x) => x.route === "B-DIRECT");
+  const plain = run(tradeB.c3);
+  const withAgent = run([tradeB.c3[0], { ...tradeB.c3[1], agent }, tradeB.c3[2]]);
+  // 10% of spread + fee (NGN 142,933.50) = NGN 14,293.35 at the deal rate
+  assert.ok(withAgent.components.agent_commission_50180 > 0, JSON.stringify(withAgent.components));
+  assert.equal(plain.components.agent_commission_50180, 0);
+  assert.equal(withAgent.ledger, Math.round((plain.ledger - withAgent.components.agent_commission_50180) * 100) / 100, "the margin is net of the commission");
+  assert.ok(withAgent.bps < plain.bps);
+  assert.ok(!("—" in withAgent.components.costs_by_rail) && withAgent.components.costs_50110_50160 === plain.components.costs_50110_50160, "kept apart from the rail costs");
+});
+
 check("agent commission: C3 accrues PERCENT of spread + fee or NGN per USD (50180 / 20130 AGENT); Settyl pays it at AC net of WHT (20170)", () => {
   const c3 = { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", client_id: "CL-1" };
   const sp = (j) => j.documents.find((d) => d.company === "STABYL-PAY");

@@ -438,21 +438,25 @@ export function executionVariance(cx, def) {
 }
 
 // ── 11. Route margin ─────────────────────────────────────────────────────────────────────────
-// (40110 + 40120 + 40130 − 40190 − 50110 to 50160) ÷ USD volume, month to date, by ROUTE (costs by
-// RAIL). 40130 is the arbitrage gain on a route A fill re-routed to B: it lands on the new route.
+// (40110 + 40120 + 40130 − 40190 − 50110 to 50160 − 50180) ÷ USD volume, month to date, by ROUTE
+// (rail costs by RAIL). 40130 is the arbitrage gain on a route A fill re-routed to B: it lands on the
+// new route. 50180 is the commission accrued at each C3 for the agent a client was introduced by: a
+// cost of that trade, on its route, kept apart from the rail costs.
 const COST_ACCOUNTS = ["50110", "50120", "50125", "50130", "50135", "50140", "50150", "50160"];
+const AGENT_COMMISSION = "50180";
 export function routeMargin(cx, def) {
   const from = `${monthOf(cx.asOf)}-01`;
   const inPeriod = (l) => isOtc(l) && l.value_date >= from;
   const routes = new Map();
-  const r = (route) => routes.get(route) || routes.set(route, { spread: 0, fee: 0, arbitrage: 0, variance: 0, costs: 0, volume: 0, by_rail: {} }).get(route);
-  for (const l of linesOf(cx, SP, (x) => inPeriod(x) && ["40110", "40120", "40130", "40190", ...COST_ACCOUNTS].includes(x.account_no))) {
+  const r = (route) => routes.get(route) || routes.set(route, { spread: 0, fee: 0, arbitrage: 0, variance: 0, costs: 0, agent: 0, volume: 0, by_rail: {} }).get(route);
+  for (const l of linesOf(cx, SP, (x) => inPeriod(x) && ["40110", "40120", "40130", "40190", ...COST_ACCOUNTS, AGENT_COMMISSION].includes(x.account_no))) {
     const x = r(l.dims?.ROUTE || "—");
     const lcy = l.debit - l.credit;
     if (l.account_no === "40110") x.spread -= lcy;
     else if (l.account_no === "40120") x.fee -= lcy;
     else if (l.account_no === "40130") x.arbitrage -= lcy;
     else if (l.account_no === "40190") x.variance += lcy;
+    else if (l.account_no === AGENT_COMMISSION) x.agent += lcy;
     else {
       x.costs += lcy;
       const rail = l.dims?.RAIL || "—";
@@ -464,7 +468,7 @@ export function routeMargin(cx, def) {
   const rows = [...routes]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([route, x]) => {
-      const margin = r2(x.spread + x.fee + x.arbitrage - x.variance - x.costs);
+      const margin = r2(x.spread + x.fee + x.arbitrage - x.variance - x.costs - x.agent);
       const bps = x.volume ? r2((margin / x.volume) * 10000) : null;
       const target = targets[route] ?? null;
       const below = target != null && bps != null && bps < target;
@@ -476,7 +480,7 @@ export function routeMargin(cx, def) {
         volume_usd: r2(x.volume),
         bps,
         target_bps: target,
-        components: { spread_40110: r2(x.spread), fee_40120: r2(x.fee), arbitrage_40130: r2(x.arbitrage), variance_40190: r2(x.variance), costs_50110_50160: r2(x.costs), costs_by_rail: x.by_rail },
+        components: { spread_40110: r2(x.spread), fee_40120: r2(x.fee), arbitrage_40130: r2(x.arbitrage), variance_40190: r2(x.variance), costs_50110_50160: r2(x.costs), agent_commission_50180: r2(x.agent), costs_by_rail: x.by_rail },
         status: below ? "alert" : "info",
         explain: bps == null ? "Costs with no volume this month" : target == null ? `${bps} bps month to date; no pricing-model target set for this route` : below ? `${bps} bps, below the ${target} bps target` : `${bps} bps, at or above the ${target} bps target`,
       });
