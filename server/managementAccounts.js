@@ -11,11 +11,11 @@
 // The cash flow statement is indirect: profit for the period, then the change in each balance sheet
 // line over the period by its cashFlow class (operating, financing); equity other than profit is
 // financing. "cash" lines are the cash. A check confirms the movements explain the change in cash.
-import { accountByNo, COMPANIES, companyById, IC_RECHARGE_VAT, managementAccountByNo, MANAGEMENT_STATEMENT_LINES as STATEMENT_LINES } from "./domain.js";
+import { accountByNo, COMPANIES, companyById, IC_RECHARGE_VAT, managementAccountByNo, MANAGEMENT_STATEMENT_LINES as STATEMENT_LINES, IC_RECHARGE_ACCOUNTS } from "./domain.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const IC_BALANCE = (no) => !!accountByNo(no)?.intercompany;
-const IC_PNL = ["40510", "40520", "50150", "50160"];
+const IC_PNL = IC_RECHARGE_ACCOUNTS; // intercompany recharge income and cost (domain.js)
 // Where the group's cost of the VAT on a recharge lands (see collect): its own line, not 50150 / 50160
 const RECHARGE_VAT = IC_RECHARGE_VAT.no;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -238,7 +238,7 @@ export function managementAccounts(state, { company = "STABYL-PAY", from, to, in
     unmapped_accounts: unmapped,
     ic_difference: group ? icDiff : undefined,
     note: group
-      ? "Management view, not the books: every amount is translated at today's closing rate, and intercompany balances (13011–13016) and recharges (40510 / 40520 against 50150 / 50160) are eliminated. Statutory consolidation is done in the BC consolidation company."
+      ? "Management view, not the books: every amount is translated at today's closing rate, and intercompany balances (13011–13016) and recharges (40510 / 40520 against 50150 / 50160, 40530 against 61010) are eliminated. Statutory consolidation is done in the BC consolidation company."
       : `Posted journals and opening balances, in ${currency}. Journals staged or approved but not yet posted are left out.`,
   };
 }

@@ -639,7 +639,7 @@ function OtcCharges({ initial, className }) {
         method: "PUT",
         body: {
           // Only this panel's fields: the Pro and cNGN panel saves its own
-          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd", "agentWhtPct"].map((k) => [k, c[k]])),
+          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "incRechargeMarkupPct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd", "agentWhtPct"].map((k) => [k, c[k]])),
           bridgeFeeSchedule: c.bridgeFeeSchedule || [],
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
@@ -745,6 +745,7 @@ function OtcCharges({ initial, className }) {
           {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn; split by the allocations." })}
           {field({ k: "bridgeFloatMinUsd", label: "Bridge float minimum", suffix: "USD", hint: "A payout or invoice paid from Bridge warns when it leaves Stabyl's own USD there (10330, HOLDER = OWN) below this. Conversion spreads and Bridge fees use it up; top it up from 10220. 0 warns only below zero, when client money would pay." })}
           {field({ k: "agentWhtPct", label: "WHT on agent commission (AC)", suffix: "%", hint: "Settyl pays the agents: withheld from each agent commission payment (AC) and booked to Settyl's 20170 WHT Payable (tax code NG-WHT5 or NG-WHT10) for remittance to FIRS; the agent is paid the rest from 10131, and Stabyl Payments owes Settyl the gross. wht_pct overrides it on one payment." })}
+          {field({ k: "incRechargeMarkupPct", label: "Stabyl, Inc. shared-cost markup (ICR)", suffix: "%", hint: "Stabyl, Inc. books its shared costs (61020) and recharges them to Stabyl Payments each month at cost plus this markup (40530 in Stabyl, Inc., 61010 in Stabyl Payments; eliminated in the group). 0% charges at cost; set it from the transfer-pricing policy. markup_pct overrides it on one recharge." })}
           {field({ k: "mercuryPayoutFeeUsd", label: "Mercury payout fee (B2-Inc, R2)", suffix: "USD", hint: "Paid by Stabyl, Inc. from Mercury on each payout it makes for Stabyl Payments, and recharged at cost in the same journal (Stabyl Payments 50110, RAIL = MERCURY / 13016). mercury_fee_usd overrides it." })}
         </div>
         <BridgeSchedule rows={c.bridgeFeeSchedule || []} onChange={(rows) => setC({ ...c, bridgeFeeSchedule: rows })} className="md:col-span-2" />

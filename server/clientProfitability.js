@@ -8,11 +8,11 @@
 // (funding_journal_id(s)); or a payout split across clients by their USD share. What's left is
 // shared income and cost (Bridge's minimum fee, cNGN incentives, facility interest, intercompany
 // service fees, manual journals): shown as one line, not spread over clients.
-import { accountByNo, COMPANIES, companyById, IC_RECHARGE_VAT, MANAGEMENT_STATEMENT_LINES as STATEMENT_LINES } from "./domain.js";
+import { accountByNo, COMPANIES, companyById, IC_RECHARGE_VAT, MANAGEMENT_STATEMENT_LINES as STATEMENT_LINES, IC_RECHARGE_ACCOUNTS } from "./domain.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const IC_PNL = ["40510", "40520", "50150", "50160"];
+const IC_PNL = IC_RECHARGE_ACCOUNTS; // intercompany recharge income and cost (domain.js)
 const lineOf = new Map(STATEMENT_LINES.flatMap((l) => l.accounts.map((a) => [a, l])));
 // revenue: Income lines; direct: cost of sales; other: expenses (FX, credit losses, interest)
 const RECHARGE_VAT = IC_RECHARGE_VAT.no; // the group's irrecoverable VAT on a recharge, as the management view

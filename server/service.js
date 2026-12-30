@@ -6,7 +6,7 @@ import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.j
 import { buildBcRequest, livePost, renameCustomer, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
 import { bcConfig, isLive } from "./bcConfig.js";
-import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, quotedBuy, variantOf, checkVariant, isOfframp, offrampTerms, OFFRAMP_CORRIDOR, orderMatchTerms, PRO_DESK } from "./rules.js";
+import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, quotedBuy, variantOf, checkVariant, isOfframp, offrampTerms, OFFRAMP_CORRIDOR, orderMatchTerms, PRO_DESK, PAYOUT_PAYABLE } from "./rules.js";
 import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
@@ -2335,6 +2335,47 @@ function resolveRepayment(event, excludeId) {
   return out;
 }
 
+// The month's OTC USD volume by route and corridor: each C3's payable credit in Stabyl Payments
+// (21020, or 21022 / 21023 at their USD value), as route margin counts it. A re-routed trade (C3R)
+// stays on its C3's route, as in route margin.
+const PAYABLES = Object.values(PAYOUT_PAYABLE);
+export function monthVolumeByRoute(journals, period) {
+  const by = new Map();
+  for (const j of journals) {
+    if (j.event_type !== EV.C3 || String(j.value_date).slice(0, 7) !== period) continue;
+    for (const d of j.documents || [])
+      if (d.company === "STABYL-PAY")
+        for (const l of d.lines || []) {
+          if (!PAYABLES.includes(l.account_no) || !(l.credit > 0) || !l.dims?.ROUTE) continue;
+          const k = `${l.dims.ROUTE}|${l.dims.CORRIDOR || "NGN-USD"}`;
+          by.set(k, r2((by.get(k) || 0) + l.credit));
+        }
+  }
+  return [...by].sort(([a], [b]) => a.localeCompare(b)).map(([k, usd_volume]) => ({ route: k.split("|")[0], corridor: k.split("|")[1], usd_volume }));
+}
+
+// The month's naira principal converted by route and corridor (C3 principal_ngn), C5's weights
+export function monthPrincipalByRoute(journals, period) {
+  const by = new Map();
+  for (const j of journals) {
+    const p = j.payload || {};
+    if (j.event_type !== EV.C3 || String(j.value_date).slice(0, 7) !== period || !p.route) continue;
+    const k = `${p.route}|${p.corridor || "NGN-USD"}`;
+    by.set(k, r2((by.get(k) || 0) + ngn(p.principal_ngn)));
+  }
+  return [...by].filter(([, v]) => v > 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, principal_ngn]) => ({ route: k.split("|")[0], corridor: k.split("|")[1], principal_ngn }));
+}
+// C5 sent without allocations (and without a route of its own) is split across every route and
+// corridor active in its month by the principal each converted; period defaults to the value date's month
+function resolveServiceFee(event, excludeId) {
+  if (event.event_type !== "otc.settlement_service_fee") return;
+  const p = { ...(event.payload || {}) };
+  if ((Array.isArray(p.allocations) && p.allocations.length) || hasValue(p.route)) return;
+  const period = /^\d{4}-\d{2}$/.test(p.period || "") ? p.period : String(event.value_date || "").slice(0, 7);
+  const split = monthPrincipalByRoute(liveJournals(excludeId), period);
+  if (split.length) event.payload = { ...p, allocations: split };
+}
+
 // Bridge fees (BI, BP, BM) take the month's figures from the ledger (staged, queued and posted
 // journals): BI the fees and minimum accrued for its billing month, BM the month's fees (the
 // invoice total once its BI is in), BP the invoice's total. One of each per month or invoice.
@@ -2360,6 +2401,11 @@ function resolveBridge(event, excludeId) {
     if (other) errors.push(`${other.id} already accrues the Bridge minimum for ${p.period}: the invoice (BI) re-measures it`);
     const bi = biOf((q) => q.period === p.period);
     if (!hasValue(p.fees_usd)) p.fees_usd = bi ? invoiceTotal(bi.payload) : ctl.bridgeLedger(live, p.period).fees_accrued;
+    // The shortfall is shared by every route and corridor active in the month, by USD volume
+    if (!(Array.isArray(p.allocations) && p.allocations.length)) {
+      const split = monthVolumeByRoute(live, p.period);
+      if (split.length) p.allocations = split;
+    }
   }
   if (t === BRIDGE.BP && p.invoice_no) {
     const bi = biOf((q) => q.invoice_no === p.invoice_no);
@@ -2372,7 +2418,7 @@ function resolveBridge(event, excludeId) {
     }
   }
   event.payload = p;
-  const keys = { [BRIDGE.BI]: ["accrued_usd", "minimum_accrued_usd", "total"], [BRIDGE.BM]: ["fees_usd"], [BRIDGE.BP]: ["amount_usd", "period"] }[t];
+  const keys = { [BRIDGE.BI]: ["accrued_usd", "minimum_accrued_usd", "total"], [BRIDGE.BM]: ["fees_usd", "allocations"], [BRIDGE.BP]: ["amount_usd", "period"] }[t];
   return { errors, derived: Object.fromEntries(keys.filter((k) => hasValue(p[k])).map((k) => [k, p[k]])) };
 }
 
@@ -2832,6 +2878,7 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const variantErrors = [...arbErrors, ...resolveFillDims(event, excludeId), ...resolveVariant(event, excludeId), ...resolveAccrual(event, excludeId)];
   const repayment = resolveRepayment(event, excludeId);
   const bridge = resolveBridge(event, excludeId);
+  resolveServiceFee(event, excludeId);
   const offramp = resolveOfframp(event, excludeId);
   const proCredit = resolveProCredit(event, excludeId);
   if (PAYOUTS.has(event.event_type)) resolvePayout(event, excludeId);
@@ -3466,7 +3513,7 @@ function groupTrialBalance(asOf) {
   tb.ic_difference_usd = diff;
   tb.view = "management";
   tb.note =
-    "Management view, not the books: every account, P&L and equity included, is translated at today's closing rate, and intercompany balances (13011–13016) and recharges (40510 / 40520 against 50150 / 50160) are eliminated; VAT the provider charges on a recharge stays as the group's irrecoverable VAT (IC-VAT). Statutory consolidation (P&L at average rates, equity at historical rates) is done in the BC consolidation company.";
+    "Management view, not the books: every account, P&L and equity included, is translated at today's closing rate, and intercompany balances (13011–13016) and recharges (40510 / 40520 against 50150 / 50160, 40530 against 61010) are eliminated; VAT the provider charges on a recharge stays as the group's irrecoverable VAT (IC-VAT). Statutory consolidation (P&L at average rates, equity at historical rates) is done in the BC consolidation company.";
   return tb;
 }
 
@@ -4523,6 +4570,7 @@ export function otcChargesPut(body) {
   };
   pct("kongapayFeeMarkupPct");
   pct("costOfFundsMarkupPct");
+  pct("incRechargeMarkupPct");
   pct("facilityRatePct");
   pct("agentWhtPct");
   pct("vantageRatePct");

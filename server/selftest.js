@@ -12,7 +12,7 @@ import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport } from "./tax
 import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
-import { fitsFill, p2Terms, reconcileFxAccounts } from "./service.js";
+import { fitsFill, monthPrincipalByRoute, monthVolumeByRoute, p2Terms, reconcileFxAccounts } from "./service.js";
 import { bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
@@ -2232,6 +2232,58 @@ check("fixed-cost allocation: C5 posted and split, but the Stabyl, Inc. recharge
   assert.equal(r.period, "2026-11");
   assert.equal(r.rows[0].pass, true);
   assert.equal(r.rows[2].pass, false);
+});
+
+check("Stabyl, Inc. shared-cost recharge (ICR): Inc books its cost (61020) and recharge income (40530) at cost + markup, Stabyl Payments 61010; the group eliminates 40530 / 61010; it clears the fixed-cost control", () => {
+  const j = build("ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500 }, "2026-11-30");
+  assert.deepEqual(j.errors, []);
+  const inc = j.documents.find((d) => d.company === "STABYL-INC"), sp = j.documents.find((d) => d.company === "STABYL-PAY");
+  assert.deepEqual([line(inc, "61020").debit, line(inc, "10510").credit, line(inc, "13011").debit, line(inc, "40530").credit, line(sp, "61010").debit, line(sp, "13016").credit], [2500, 2500, 2500, 2500, 2500, 2500], "at cost by default");
+  assert.equal(line(sp, "61010").dims.PRODUCT, "TREASURY");
+  const m = build("ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500, markup_pct: 5 }, "2026-11-30");
+  const mi = m.documents.find((d) => d.company === "STABYL-INC"), ms = m.documents.find((d) => d.company === "STABYL-PAY");
+  assert.deepEqual([line(mi, "61020").debit, line(mi, "40530").credit, line(ms, "61010").debit], [2500, 2625, 2625], "cost + 5%: Stabyl, Inc. earns 125");
+  for (const no of ["40530", "61010"]) assert.equal(consolidationAccountOf(no === "40530" ? "STABYL-INC" : "STABYL-PAY", no), "49900", `${no} eliminates in Stabyl Group`);
+  assert.equal(consolidationAccountOf("STABYL-INC", "61020"), "61020", "Stabyl, Inc.'s cost is the group's");
+  // Management view: Stabyl, Inc. shows its cost and income; the group keeps only the cost
+  const ms2 = ledgerState(posted([["ic.shared_cost_recharge", { period: "2026-12", amount_usd: 2500, markup_pct: 5 }, "2026-12-09"]]));
+  const incView = managementAccounts(ms2, { company: "STABYL-INC", from: "2026-12-01", to: "2026-12-31" });
+  assert.equal(incView.income_statement.net_profit, 125, "Stabyl, Inc. earns its markup");
+  const gView = managementAccounts(ms2, { company: "GROUP", from: "2026-12-01", to: "2026-12-31" });
+  assert.equal(gView.income_statement.net_profit, -2500, "the group's cost is Stabyl, Inc.'s 2,500; the recharge cancels");
+  const s = ledgerState(posted([["otc.settlement_service_fee", RULES.find((x) => x.code === "otc.settlement_service_fee").sample, "2026-11-30"], ["ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500 }, "2026-11-30"]]));
+  const r = runCtl(s, "otc.fixed_cost_allocation", "2026-12-09");
+  assert.equal(r.rows[2].pass, true, r.rows[2].explain);
+});
+
+check("Bridge minimum: the shortfall is split across the month's routes and corridors by USD volume (as C5 by principal); the server works the split out from the month's C3s", () => {
+  const c3 = (route, rail, corridor, principal, extra = {}) => ["otc.conversion_executed", { trade_id: `T-${route}-${corridor}`, principal_ngn: principal, fee_ngn: 0, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route, rail, corridor, ...extra }, "2026-12-08"];
+  const js = posted([
+    ["otc.client_deposit", { amount_ngn: 60000000, corridor: "NGN-USD" }, "2026-12-07"],
+    c3("A", "STABYLPRO", "NGN-USD", 14500000),
+    c3("B-DIRECT", "LP01", "NGN-USD", 29000000),
+    c3("B-INC", "LP03", "NGN-USD", 14500000),
+  ]);
+  const split = monthVolumeByRoute(js, "2026-12");
+  assert.deepEqual(split.map((a) => [a.route, a.corridor, a.usd_volume]), [["A", "NGN-USD", 10000], ["B-DIRECT", "NGN-USD", 20000], ["B-INC", "NGN-USD", 10000]]);
+  assert.deepEqual(monthVolumeByRoute(js, "2026-11"), [], "another month's trades don't count");
+  const bm = build("otc.bridge_minimum_accrual", { period: "2026-12", minimum_usd: 20000, fees_usd: 400, allocations: split }, "2026-12-31");
+  assert.deepEqual(bm.errors, []);
+  const by = Object.fromEntries(bm.documents[0].lines.filter((l) => l.account_no === "50130").map((l) => [l.dims.ROUTE, l.debit]));
+  assert.deepEqual(by, { A: 4900, "B-DIRECT": 9800, "B-INC": 4900 }, "19,600 by volume 1 : 2 : 1");
+  assert.ok(bm.documents[0].lines.filter((l) => l.account_no === "50130").every((l) => l.commitment_usd === l.debit));
+  // Route margin: each route carries its share apart from its trading margin
+  const rm = runCtl(ledgerState([...js, { ...posted([["otc.bridge_minimum_accrual", { period: "2026-12", minimum_usd: 20000, fees_usd: 400, allocations: split }, "2026-12-09"]])[0], id: "JBM" }]), "otc.route_margin");
+  assert.deepEqual(Object.fromEntries(rm.rows.map((x) => [x.route, x.bridge_minimum_shortfall])), { A: 4900, "B-DIRECT": 9800, "B-INC": 4900 });
+  // C5 is split the same way, by principal: 14.5M : 29M : 14.5M
+  const w = monthPrincipalByRoute(js, "2026-12");
+  assert.deepEqual(w.map((a) => [a.route, a.principal_ngn]), [["A", 14500000], ["B-DIRECT", 29000000], ["B-INC", 14500000]]);
+  const c5 = build("otc.settlement_service_fee", { period: "2026-12", amount_ngn: 1000000, allocations: w }, "2026-12-31");
+  assert.deepEqual(c5.errors, []);
+  const fee = Object.fromEntries(c5.documents.find((d) => d.company === "STABYL-PAY").lines.filter((l) => l.account_no === "50150").map((l) => [l.dims.ROUTE, l.amount_fcy]));
+  assert.deepEqual(fee, { A: 250000, "B-DIRECT": 500000, "B-INC": 250000 });
+  // amount_usd allocations still set the split by hand
+  assert.deepEqual(build("otc.bridge_minimum_accrual", { period: "2026-12", minimum_usd: 20000, fees_usd: 400, allocations: [{ route: "A", corridor: "NGN-USD", amount_usd: 19600 }] }).errors, []);
 });
 
 check("statements are validated; saved runs need a different checker and a note on exceptions", () => {

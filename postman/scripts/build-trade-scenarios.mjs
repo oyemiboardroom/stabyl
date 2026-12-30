@@ -472,10 +472,11 @@ for (const ccy of ["EUR", "GBP"]) {
   },
   {
     id: "17",
-    name: "17 Monthly settlement service fee",
-    description: "Settyl's settlement service fee for the month (C5, the console's monthly amount), split across routes by the principal each converted.",
+    name: "17 Monthly fixed costs",
+    description: "Settyl's settlement service fee for the month (C5, the console's monthly amount), split by the server across every route and corridor active in the month by the principal each converted, and Stabyl, Inc.'s shared costs recharged to Stabyl Payments (ICR, USD 2,500 at the console's markup: Stabyl, Inc. Dr 61020 / Cr 10510 and Dr 13011 / Cr 40530; Stabyl Payments Dr 61010 / Cr 13016). W1 then pays the recharge (balance RECHARGE).",
     steps: [
-      step("C5 Settlement service fee", "otc.settlement_service_fee", "d2", { period: "{{period}}", allocations: [{ route: "A", corridor: "NGN-USD", principal_ngn: 50000000 }, { route: "B-DIRECT", corridor: "NGN-USD", principal_ngn: 75000000 }] }, { checks: [["two 50150 lines", "lines('50150').length", 2]] }),
+      step("C5 Settlement service fee", "otc.settlement_service_fee", "d2", { period: "{{period}}" }, { checks: [["split across the month's routes (a 50150 line each)", "lines('50150', 'STABYL-PAY').length > 1", true], ["every 50150 line has ROUTE and CORRIDOR", "lines('50150', 'STABYL-PAY').every((l) => l.dims && l.dims.ROUTE && l.dims.CORRIDOR)", true]] }),
+      step("ICR Stabyl, Inc. shared costs recharged", "ic.shared_cost_recharge", "d2", { period: "{{period}}", amount_usd: 2500, description: "Mercury account, US compliance and payroll" }, { checks: [["Stabyl, Inc. Dr 61020 its cost", "dr('61020', 'STABYL-INC')", 2500], ["Stabyl, Inc. Cr 10510", "cr('10510', 'STABYL-INC')", 2500], ["Stabyl, Inc. 13011 = 40530", "dr('13011', 'STABYL-INC') === cr('40530', 'STABYL-INC') && cr('40530', 'STABYL-INC') >= 2500", true], ["Stabyl Payments 61010 = 13016 = 40530", "dr('61010', 'STABYL-PAY') === cr('13016', 'STABYL-PAY') && dr('61010', 'STABYL-PAY') === cr('40530', 'STABYL-INC')", true]] }),
     ],
   },
 ];

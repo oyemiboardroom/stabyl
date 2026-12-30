@@ -151,6 +151,9 @@ export const ACCOUNTS = [
   A("50170", "Collection Fees", SP, null),
   A("50180", "Agent Commission", SP, null, [], { purpose: "OTC: commission to the agent a client was introduced by, accrued at each conversion (C3)" }),
   A("60110", "Credit Losses", SP, null),
+  A("61010", "Shared Services – Stabyl, Inc.", SP, "USD", [], { purpose: "Stabyl, Inc.'s shared costs as recharged to Stabyl Payments each month (ic.shared_cost_recharge); eliminated in the group" }),
+  A("61020", "Shared Operating Costs", INC, "USD", [], { purpose: "Stabyl, Inc.'s own costs (US banking, compliance, staff) that it recharges to Stabyl Payments (ic.shared_cost_recharge)" }),
+  A("40530", "Intercompany Service Income – Stabyl, Inc.", INC, "USD", [], { purpose: "Stabyl, Inc.'s recharge of its shared costs to Stabyl Payments, at cost plus the console's markup; eliminated in the group" }),
   A("70110", "Interest Expense – Related Party", ST, null),
   A("79010", "Realized FX Gain or Loss", ALL, null),
   A("79020", "Unrealized FX Gain or Loss", ALL, null),
@@ -213,7 +216,7 @@ export const STATEMENT_LINES = [
   { parent: ["Income"], name: "Treasury Revenue", after: "Deposit and Withdrawal Fees", accounts: ["40310", "40320"] },
   { parent: ["Income"], name: "cNGN Revenue", after: "Treasury Revenue", accounts: ["40410", "40420", "40430"] },
   { parent: ["Income"], name: "Rebalancing Revenue", after: "cNGN Revenue", accounts: ["40610"] },
-  { parent: ["Income"], name: "Intercompany Service Income", after: "Rebalancing Revenue", accounts: ["40510", "40520"] },
+  { parent: ["Income"], name: "Intercompany Service Income", after: "Rebalancing Revenue", accounts: ["40510", "40520", "40530"] },
   // Income statement: cost of sales
   { parent: ["Cost of Goods Sold"], name: "Payment Rail and Liquidity Costs", accounts: ["50110", "50120", "50125", "50130", "50135", "50140", "50170"] },
   { parent: ["Cost of Goods Sold"], name: "Cost of Funds", after: "Payment Rail and Liquidity Costs", accounts: ["50160"] },
@@ -222,6 +225,7 @@ export const STATEMENT_LINES = [
   { parent: ["Cost of Goods Sold"], name: "Agent Commission", after: "Programme Fees", accounts: ["50180"] },
   // Income statement: operating and other expenses
   { parent: ["Expense"], name: "Bad Debt Expense", standard: true, accounts: ["60110"] },
+  { parent: ["Expense"], name: "Shared Services", after: "Bad Debt Expense", accounts: ["61010", "61020"] },
   { parent: ["Expense"], name: "Interest Expense", standard: true, accounts: ["70110"] },
   { parent: ["Expense"], name: "Foreign Exchange Gains and Losses", after: "Other Income & Expenses", accounts: ["79010", "79020", "79030", "79050"] },
   { parent: ["Expense"], name: "Other Income & Expenses", standard: true, accounts: ["79040"] },
@@ -261,10 +265,11 @@ export const IC_ELIMINATIONS = [
   { account: "13093", pair: ["SETTYL", "STABYL-INC"] },
 ];
 // Intercompany recharges: Settyl's income (40510, 40520) against Stabyl Payments' cost (50150,
-// 50160) consolidate into one account, as the management view eliminates them. These accounts take
-// only intercompany recharges (rules C5 and P7). What's left on 49900 is the translation difference
+// 50160), and Stabyl, Inc.'s (40530) against Stabyl Payments' 61010, consolidate into one account,
+// as the management view eliminates them. These accounts take only intercompany recharges (rules C5,
+// P7 and ICR); Stabyl, Inc.'s own cost (61020) stays, the group's real cost. What's left on 49900 is the translation difference
 // between Settyl's income at the average rate and Stabyl Payments' cost at its daily rates.
-export const IC_RECHARGE_ACCOUNTS = ["40510", "40520", "50150", "50160"];
+export const IC_RECHARGE_ACCOUNTS = ["40510", "40520", "40530", "50150", "50160", "61010"];
 export const IC_RECHARGE_ELIMINATION = "49900";
 // Where BC posts translation differences (every exch. rate gains/losses account on a business
 // unit) and consolidation rounding (the business unit's Residual Account)

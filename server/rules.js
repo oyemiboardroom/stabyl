@@ -75,6 +75,7 @@ export const OTC_CHARGE_DEFAULTS = {
   polytopeRebateBps: 2, // PR1: Polytope rebate on qualifying volume
   onrampDeveloperFeeBps: 15, // D6: Stabyl's developer fee kept on a Bridge on-ramp (40260) when the payload sends none
   bridgeFloatMinUsd: 0, // Warn when a payout from Bridge leaves Stabyl's own USD there (10330, HOLDER = OWN) below this
+  incRechargeMarkupPct: 0, // ICR: Stabyl, Inc.'s markup on its shared costs recharged to Stabyl Payments (transfer pricing)
   mercuryPayoutFeeUsd: 0, // B2-Inc payout and an R2 re-send on B-Inc: Mercury's fee per payout, recharged to Stabyl Payments at cost
   creditTermsHours: 48, // Stabyl Pro: a credit-backed order is due this long after it executes; then Stabyl closes it out at spot (T5)
   agentWhtPct: 5, // AC: withholding tax Settyl deducts from agent commission (20170, NG-WHT5 / NG-WHT10), % of the gross
@@ -163,10 +164,12 @@ const icRecharge = (ctx, rows, incomeAcct, expenseAcct, label) => {
 };
 // Split an amount across [{ route, corridor, principal_ngn }] in proportion to principal; the
 // rounding remainder goes to the largest row, so the rows add up to the amount exactly.
-const splitByWeight = (rows, amount) => {
-  const weight = rows.reduce((s, a) => s + num(a.principal_ngn), 0);
-  if (!(weight > 0)) throw new Error("allocations' principal_ngn must add up to more than zero");
-  const out = rows.map((a) => ({ route: a.route, corridor: a.corridor, amount: r2((amount * num(a.principal_ngn)) / weight) }));
+// Splits an amount across rows in proportion to their weight: C5 by the naira principal each route
+// converted (principal_ngn), BM by the USD volume (usd_volume). The cents left go to the largest row.
+const splitByWeight = (rows, amount, key = "principal_ngn") => {
+  const weight = rows.reduce((s, a) => s + num(a[key]), 0);
+  if (!(weight > 0)) throw new Error(`allocations' ${key} must add up to more than zero`);
+  const out = rows.map((a) => ({ route: a.route, corridor: a.corridor, amount: r2((amount * num(a[key])) / weight) }));
   const diff = r2(amount - out.reduce((s, a) => s + a.amount, 0));
   if (diff) out.reduce((m, a) => (a.amount > m.amount ? a : m)).amount = r2(out.reduce((m, a) => (a.amount > m.amount ? a : m)).amount + diff);
   return out;
@@ -1146,7 +1149,7 @@ export const RULES = [
     step: "C5",
     product: "OTC",
     title: "Settyl's monthly settlement service fee",
-    description: "Settyl's monthly charge to Stabyl Payments for collection and settlement, priced at cost plus a markup (transfer pricing, D10). It also recovers Settyl's KongaPay fees. It posts as one MEM intercompany journal: Settyl Dr 13012 / Cr 40510, and Stabyl Payments Dr 50150 (daily rate) / Cr 13013 (book rate). amount_ngn defaults to the monthly fee set on the console. To split it by route and corridor, send allocations: [{ route, corridor, amount_ngn }] in naira, or [{ route, corridor, principal_ngn }] to split it by the principal each route converted that month.",
+    description: "Settyl's monthly charge to Stabyl Payments for collection and settlement, priced at cost plus a markup (transfer pricing, D10). It also recovers Settyl's KongaPay fees. It posts as one MEM intercompany journal: Settyl Dr 13012 / Cr 40510, and Stabyl Payments Dr 50150 (daily rate) / Cr 13013 (book rate). amount_ngn defaults to the monthly fee set on the console. It is split across every route and corridor active in the month by the principal each converted: with allocations (and route) left out, the server sends [{ route, corridor, principal_ngn }] from the month's C3s (the BM shortfall is split the same way, by USD volume). Send [{ route, corridor, amount_ngn }] in naira, or your own principal_ngn weights, to set the split yourself.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: [],
     sample: {
@@ -2251,7 +2254,7 @@ export const RULES = [
     product: "OTC",
     title: "Bridge monthly minimum: accrue the shortfall",
     description:
-      "At month end, the order form's monthly minimum less the month's Bridge fees is a contractual liability (IAS 37), whether or not Bridge bills it: Dr 50130 / Cr 20120. The minimum is pro-rated across amendments: $12,500 to 12 Oct 2026 and $20,000 from 13 Oct. The server sets fees_usd: the month's invoice total if its BI is staged, otherwise the fees accrued for the month. To split it by route and corridor, send allocations: [{ route, corridor, amount_usd }]. The month's BI re-measures it against the invoice.",
+      "At month end, the order form's monthly minimum less the month's Bridge fees is a contractual liability (IAS 37), whether or not Bridge bills it: Dr 50130 / Cr 20120. The minimum is pro-rated across amendments: $12,500 to 12 Oct 2026 and $20,000 from 13 Oct. The server sets fees_usd: the month's invoice total if its BI is staged, otherwise the fees accrued for the month. The shortfall is split across every route and corridor active in the month by its USD volume (as C5 is split by principal): left out, the server sends allocations: [{ route, corridor, usd_volume }] from the month's C3s. Send [{ route, corridor, amount_usd }] to set the split yourself. With no trade in the month it all goes to route A. The month's BI re-measures it against the invoice.",
     entities: ["STABYL-PAY"],
     required: ["period"],
     sample: { period: "2026-11", fees_usd: 955.7, route: "A", corridor: "NGN-USD" },
@@ -2261,7 +2264,11 @@ export const RULES = [
       const fees = r2(num(p.fees_usd));
       const shortfall = r2(Math.max(0, minimum - fees));
       if (!(shortfall > 0)) throw new Error(`No shortfall for ${p.period}: fees ${fees.toFixed(2)} are at or above the minimum ${minimum.toFixed(2)}`);
-      const rows = Array.isArray(p.allocations) && p.allocations.length ? p.allocations.map((a) => ({ route: a.route, corridor: a.corridor, amount: r2(num(a.amount_usd)) })) : [{ route: p.route || "A", corridor: p.corridor || "NGN-USD", amount: shortfall }];
+      // By the month's USD volume on each route and corridor (usd_volume, which the server works out
+      // from the month's C3s when allocations is left out), as C5 is split by principal; or in USD
+      const given = Array.isArray(p.allocations) && p.allocations.length ? p.allocations : null;
+      const weighted = given && given.every((a) => a.usd_volume !== undefined && a.amount_usd === undefined);
+      const rows = weighted ? splitByWeight(given, shortfall, "usd_volume") : given ? given.map((a) => ({ route: a.route, corridor: a.corridor, amount: r2(num(a.amount_usd)) })) : [{ route: p.route || "A", corridor: p.corridor || "NGN-USD", amount: shortfall }];
       const total = r2(rows.reduce((s, a) => s + a.amount, 0));
       if (Math.abs(total - shortfall) > 0.005) throw new Error(`allocations total ${total.toFixed(2)}, not the shortfall ${shortfall.toFixed(2)}`);
       const monthEnd = new Date(Date.UTC(Number(p.period.slice(0, 4)), Number(p.period.slice(5, 7)), 0)).toISOString().slice(0, 10);
@@ -2278,7 +2285,7 @@ export const RULES = [
         ],
         warnings: ctx.valueDate !== monthEnd ? [`A minimum-fee accrual for ${p.period} normally posts on ${monthEnd}`] : [],
         headline: { amount: shortfall, currency: "USD", counterparty: "Bridge" },
-        memo: { title: `Bridge minimum ${p.period}`, rows: [["Minimum for the month", minimum, "USD"], ["Fees for the month", fees, "USD"], ["Shortfall accrued", shortfall, "USD"]] },
+        memo: { title: `Bridge minimum ${p.period}`, rows: [["Minimum for the month", minimum, "USD"], ["Fees for the month", fees, "USD"], ["Shortfall accrued", shortfall, "USD"], ...(rows.length > 1 ? rows.map((a) => [`${a.route} ${a.corridor}${weighted ? " (by USD volume)" : ""}`, a.amount, "USD"]) : [])] },
       };
     },
   },
@@ -3336,6 +3343,42 @@ export const RULES = [
 
   // ───────────────────────── INTERCOMPANY ─────────────────────────
   {
+    code: "ic.shared_cost_recharge",
+    step: "ICR",
+    product: null,
+    title: "Stabyl, Inc. recharges its shared costs to Stabyl Payments",
+    description: "Stabyl, Inc. pays its own shared costs from Mercury (US banking, compliance, staff) and recharges them to Stabyl Payments each month. Stabyl, Inc. books the cost and the recharge income, so its own accounts show both: Dr 61020 Shared Operating Costs / Cr 10510 (OWN) for the cost, and Dr 13011 Due From – Stabyl Payments / Cr 40530 Intercompany Service Income for the recharge, at cost plus the console's markup (markup_pct overrides it; 0% until the transfer-pricing policy sets one). Stabyl Payments Dr 61010 Shared Services – Stabyl, Inc. / Cr 13016 Due To – Stabyl, Inc. In the group 40530 and 61010 eliminate (49900) and 61020 is the cost. It's a fee recharge, so ic.settlement with balance RECHARGE pays it. product is TREASURY unless sent (OTC needs a corridor). This is the recharge the fixed-cost allocation control looks for.",
+    entities: ["STABYL-INC", "STABYL-PAY"],
+    required: ["period", "amount_usd"],
+    sample: { period: "2026-12", amount_usd: 2500, description: "Mercury account, US compliance and payroll" },
+    build(p, ctx) {
+      if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
+      const cost = r2(num(p.amount_usd));
+      if (!(cost > 0)) throw new Error("amount_usd must be above zero");
+      const pct = num(p.markup_pct, num(chargesOf(ctx).incRechargeMarkupPct));
+      if (!(pct >= 0)) throw new Error("markup_pct must be zero or more");
+      const total = r2(cost * (1 + pct / 100));
+      const what = p.description ? `: ${p.description}` : "";
+      return {
+        common: { PRODUCT: p.product || "TREASURY", ...(p.corridor ? { CORRIDOR: p.corridor } : {}) },
+        documents: [
+          {
+            company: "STABYL-INC",
+            lines: [
+              L("61020", "D", "USD", cost, {}, `Shared costs ${p.period}${what}`),
+              L("10510", "C", "USD", cost, { HOLDER: "OWN" }, `Shared costs ${p.period} paid`),
+              L(IC.DUE_FROM[SP], "D", "USD", total, {}, `IC – shared costs ${p.period} recharged`, { ic_partner: SP }),
+              L("40530", "C", "USD", total, {}, `Shared costs ${p.period} recharged to Stabyl Payments${pct ? ` (cost + ${pct}%)` : " at cost"}`),
+            ],
+          },
+          { company: SP, lines: [L("61010", "D", "USD", total, {}, `Shared services from Stabyl, Inc. ${p.period}${what}`), L(IC.DUE_TO["STABYL-INC"], "C", "USD", total, {}, `IC – Stabyl, Inc. shared costs ${p.period}`, { ic_partner: "STABYL-INC" })] },
+        ],
+        headline: { amount: total, currency: "USD", counterparty: "Stabyl, Inc. → Stabyl Payments" },
+        memo: { title: `Stabyl, Inc. shared costs ${p.period}`, rows: [["Cost (61020)", cost, "USD"], ["Markup", `${pct}%`, ""], ["Recharged (40530 / 61010)", total, "USD"]] },
+      };
+    },
+  },
+  {
     code: "ic.settlement",
     step: "ICS",
     product: null,
@@ -3531,6 +3574,7 @@ const RULE_OPTIONS = {
   "otc.margin_remitted": { corridor: FORWARD },
   "otc.agent_commission_paid": { corridor: FORWARD, route: ROUTES },
   "otc.desk_funded": { corridor: FORWARD, route: ["A"] },
+  "ic.shared_cost_recharge": { product: ["TREASURY", "OTC", "PRO", "CNGN"], corridor: FORWARD },
   "otc.desk_purchase": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
   "otc.desk_arbitrage_sale": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
   "otc.conversion_rerouted": { corridor: FORWARD, route: B_ROUTES },

@@ -14405,8 +14405,8 @@
       ]
     },
     {
-      "name": "17 Monthly settlement service fee",
-      "description": "Settyl's settlement service fee for the month (C5, the console's monthly amount), split across routes by the principal each converted.",
+      "name": "17 Monthly fixed costs",
+      "description": "Settyl's settlement service fee for the month (C5, the console's monthly amount), split by the server across every route and corridor active in the month by the principal each converted, and Stabyl, Inc.'s shared costs recharged to Stabyl Payments (ICR, USD 2,500 at the console's markup: Stabyl, Inc. Dr 61020 / Cr 10510 and Dr 13011 / Cr 40530; Stabyl Payments Dr 61010 / Cr 13016). W1 then pays the recharge (balance RECHARGE).",
       "item": [
         {
           "name": "C5 Settlement service fee",
@@ -14430,7 +14430,8 @@
                   "const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);",
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
-                  "pm.test(\"two 50150 lines\", () => pm.expect(lines('50150').length).to.eql(2));",
+                  "pm.test(\"split across the month's routes (a 50150 line each)\", () => pm.expect(lines('50150', 'STABYL-PAY').length > 1).to.eql(true));",
+                  "pm.test(\"every 50150 line has ROUTE and CORRIDOR\", () => pm.expect(lines('50150', 'STABYL-PAY').every((l) => l.dims && l.dims.ROUTE && l.dims.CORRIDOR)).to.eql(true));",
                   "}",
                   "if (!pm.response || !pm.response.code) {} // no response: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -14460,7 +14461,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.settlement_service_fee\",\n  \"external_id\": \"PM-SC-17-C5-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\",\n    \"allocations\": [\n      {\n        \"route\": \"A\",\n        \"corridor\": \"NGN-USD\",\n        \"principal_ngn\": 50000000\n      },\n      {\n        \"route\": \"B-DIRECT\",\n        \"corridor\": \"NGN-USD\",\n        \"principal_ngn\": 75000000\n      }\n    ]\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.settlement_service_fee\",\n  \"external_id\": \"PM-SC-17-C5-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -14477,6 +14478,80 @@
               ]
             },
             "description": "otc.settlement_service_fee — posts to Business Central."
+          }
+        },
+        {
+          "name": "ICR Stabyl, Inc. shared costs recharged",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function stepChecks(r) {",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "// A line's amount as the rule booked it: with the GST/HST or VAT its account's default tax code",
+                  "// carved out of it added back (tax_fcy, in the line's currency), so the checks hold whatever the",
+                  "// Tax page's default codes are. drNet / crNet: the amount left on the account after the carve-out.",
+                  "const gross = (l) => Math.round((Math.abs(Number(l.amount_fcy ?? (l.debit || l.credit))) + Number(l.tax_fcy || 0)) * 100) / 100;",
+                  "const net = (l) => Math.abs(Number(l.amount_fcy ?? (l.debit || l.credit)));",
+                  "const sumOf = (ls, f) => Math.round(ls.reduce((s, l) => s + f(l), 0) * 100) / 100;",
+                  "const dr = (no, co) => sumOf(lines(no, co).filter((l) => l.debit > 0), gross);",
+                  "const cr = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), gross);",
+                  "const drNet = (no, co) => sumOf(lines(no, co).filter((l) => l.debit > 0), net);",
+                  "const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Stabyl, Inc. Dr 61020 its cost\", () => pm.expect(dr('61020', 'STABYL-INC')).to.eql(2500));",
+                  "pm.test(\"Stabyl, Inc. Cr 10510\", () => pm.expect(cr('10510', 'STABYL-INC')).to.eql(2500));",
+                  "pm.test(\"Stabyl, Inc. 13011 = 40530\", () => pm.expect(dr('13011', 'STABYL-INC') === cr('40530', 'STABYL-INC') && cr('40530', 'STABYL-INC') >= 2500).to.eql(true));",
+                  "pm.test(\"Stabyl Payments 61010 = 13016 = 40530\", () => pm.expect(dr('61010', 'STABYL-PAY') === cr('13016', 'STABYL-PAY') && dr('61010', 'STABYL-PAY') === cr('40530', 'STABYL-INC')).to.eql(true));",
+                  "}",
+                  "if (!pm.response || !pm.response.code) {} // no response: the collection's test sends it once more",
+                  "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
+                  "  // the first attempt reached the server and only its response was lost: check the journal it staged",
+                  "  const id = pm.response.json().error.journal_id;",
+                  "  const allowed = (pm.request.headers.get(\"X-Scenario-Expect\") || \"posted\").split(\",\");",
+                  "  console.log(pm.info.requestName + \": the lost attempt staged \" + id + \"; checking that journal\");",
+                  "  pm.sendRequest({ url: pm.variables.get(\"baseUrl\") + \"/journals/\" + id, method: \"GET\", header: { Authorization: \"Bearer \" + pm.variables.get(\"apiKey\") } }, (err, res) => {",
+                  "    pm.test(\"journal \" + id + \" read back\", () => { pm.expect(err).to.eql(null); pm.expect(res.code).to.eql(200); });",
+                  "    if (err || res.code !== 200) return;",
+                  "    const j = Object.assign(res.json(), { resent: true });",
+                  "    pm.test(\"ic.shared_cost_recharge\" + \" \" + allowed.join(\" or \") + \" (first attempt)\", () => pm.expect(allowed).to.include(j.status));",
+                  "    stepChecks(j);",
+                  "  });",
+                  "} else stepChecks(pm.response.json());"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"ic.shared_cost_recharge\",\n  \"external_id\": \"PM-SC-17-ICR-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\",\n    \"amount_usd\": 2500,\n    \"description\": \"Mercury account, US compliance and payroll\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "ic.shared_cost_recharge — posts to Business Central."
           }
         }
       ]
