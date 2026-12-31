@@ -558,6 +558,46 @@ pm.test("Stabyl Payments Cr 50130, Stabyl, Inc. Dr 50130", () => { pm.expect(ln(
           ["Stabyl, Inc. 11975 = the WHT", "dr('11975', 'STABYL-INC')", 21],
         ],
       }),
+      step("ICR PROFESSIONAL pool, split by the pool's own key (no recipients)", "ic.shared_cost_recharge", "d2", { period: "{{period}}", pool: "PROFESSIONAL", amount_usd: 400, description: "Audit and legal" }, {
+        checks: [["Stabyl, Inc. Dr 61020 its cost", "dr('61020', 'STABYL-INC')", 400], ["the key's recipients each recharged at cost + 5%", "Math.abs(cr('40530', 'STABYL-INC') - 420) < 0.011", true]],
+      }),
+      // A trade whose C4 keeps Settyl's settlement fee: fee_pct applies it before the schedule's start (2027)
+      step("Fee at C4: C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1042", client_name: "Adeyemi Imports Ltd", corridor: "NGN-USD", ...TEN_M, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d0}}" }, { save: { t18f: "payload.trade_id" } }),
+      step("Fee at C4: C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t18f}}", amount_ngn: 10005000 }),
+      step("Fee at C4: C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t18f}}", ...TEN_M, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01" }),
+      step("Fee at C4: B1 LP paid", "otc.lp_funded", "d0", { trade_id: "{{t18f}}", lp_code: "LP01", route: "B-DIRECT" }),
+      step("Fee at C4: B2-direct LP pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t18f}}", usd_amount: USD_TEN_M, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT" }),
+      step("Fee at C4: C4 keeps 10% of the margin for Settyl", "otc.margin_remitted", "d0", { trade_id: "{{t18f}}", fee_pct: 10 }, {
+        checks: [
+          ["Settyl Cr 40510 the fee (10% of 108,450.75)", "Math.abs(cr('40510', 'SETTYL') - 10845.08) < 0.011", true],
+          ["Settyl Dr 10131 (OWN) the fee", "Math.abs(dr('10131', 'SETTYL') - 10845.08) < 0.011", true],
+          ["Stabyl Payments Dr 50150 the fee, with ROUTE", "lines('50150', 'STABYL-PAY').length === 1 && !!lines('50150', 'STABYL-PAY')[0].dims.ROUTE", true],
+          ["Stabyl Payments Dr 10210 the rest", "Math.abs(dr('10210', 'STABYL-PAY') - 97605.67) < 0.011", true],
+        ],
+      }),
+      // P5 repaying KongaPay: previewed, since posting it would shrink the shared facility on every run
+      step("Repaid to KongaPay: C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", principal_ngn: 5000000, fee_ngn: 2500, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d1}}" }, { save: { t18r: "payload.trade_id" } }),
+      step("Repaid to KongaPay: P1 Facility earmarked", "otc.facility_drawdown", "d0", { trade_id: "{{t18r}}", amount_ngn: 4948274.63, facility_ref: "KPAY/ICL/2026/001" }, { expect: "recorded" }),
+      call("Repaid to KongaPay: P5 with repaid_to_kongapay (preview)", "POST", "/events/preview", {
+        body: { event_type: "otc.facility_repaid", external_id: "PM-SC-18-P5K-{{runTag}}", value_date: "{{d1}}", payload: { trade_id: "{{t18r}}", amount_ngn: 4948274.63, repaid_to_kongapay: true, facility_ref: "KPAY/ICL/2026/001" } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("the principal repaid: Dr 25010 / Cr 10131", () => { pm.expect(ln("25010", "SETTYL").reduce((s, l) => s + l.debit, 0)).to.be.closeTo(4948274.63, 0.011); pm.expect(ln("10131", "SETTYL").reduce((s, l) => s + l.credit, 0)).to.be.closeTo(4948274.63, 0.011); });`,
+      }),
+      step("Repaid to KongaPay: P5 releases the earmark (the loan stays)", "otc.facility_repaid", "d1", { trade_id: "{{t18r}}", amount_ngn: 4948274.63, facility_ref: "KPAY/ICL/2026/001" }, { expect: "recorded", checks: [["25010 untouched", "has('25010')", false]] }),
+      call("C5T The true-up can go down (preview, fees above cost + markup)", "POST", "/events/preview", {
+        pre: `pm.collectionVariables.set("tpYear", String(pm.collectionVariables.get("period")).slice(0, 4));`,
+        body: { event_type: "otc.settlement_fee_true_up", external_id: "PM-SC-18-C5TD-{{runTag}}", value_date: "{{d2}}", payload: { year: "{{tpYear}}", cost_base_ngn: 1000000, imported_ngn: 0, fees_charged_ngn: 5000000, markup_pct: 8, route: "B-DIRECT", corridor: "NGN-USD" } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("no errors, or this year is already trued up", () => pm.expect(!errs || /already trues up/.test(errs), errs).to.eql(true));
+if (!errs) pm.test("Settyl Dr 40510 NGN 3,920,000 (1,000,000 × 1.08 − 5,000,000)", () => pm.expect(ln("40510", "SETTYL").reduce((s, l) => s + l.debit - l.credit, 0)).to.be.closeTo(3920000, 0.011));`,
+      }),
       call("Transfer-pricing settings history", "GET", "/settings/otc-charges/history", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
 pm.test("a list", () => pm.expect(pm.response.json().data).to.be.an("array"));` }),
       call("Next year's settlement fee proposed from this year", "GET", "/transfer-pricing/settlement-fee-proposal?year={{nextYear}}", {
@@ -848,6 +888,35 @@ const cngn = [
   },
 ];
 
+
+// ── Treasury ──────────────────────────────────────────────────────────────────────────────────
+const treasury = [
+  {
+    id: "T1",
+    name: "T1 Treasury: Open Standard fee, OUSD and Bridge rewards",
+    description: "Stabyl Payments' treasury. The Open Standard programme fee is accrued for the month (OS2, Dr 11610 / Cr 40310), trued up to the statement (OS4), received in OUSD into the rewards wallet (OS3, 10326) and swept to the DFNS treasury wallet (OS5, gas to 50140). USDC is converted to OUSD through Codex (OS6, the spread to 50135). Bridge's USDB rewards ended on 31 Oct 2026 (BR2): a December BR1 is refused, and October's is previewed. BR3 converts Bridge USDB to OUSD.",
+    steps: [
+      step("OS2 Open Standard fee accrued for the month", "treasury.os_fee_accrual", "d0", { period: "{{period}}", amount_usd: 500 }, { checks: [["Dr 11610 USD 500", "dr('11610')", 500], ["Cr 40310 USD 500", "cr('40310')", 500]] }),
+      step("OS4 Statement true-up (USD 520 against 500 accrued)", "treasury.os_fee_trueup", "d1", { period: "{{period}}", statement_usd: 520, accrued_usd: 500 }, { checks: [["Dr 11610 USD 20", "dr('11610')", 20], ["Cr 40310 USD 20", "cr('40310')", 20]] }),
+      step("OS3 Fee received in OUSD (rewards wallet)", "treasury.os_fee_received", "d1", { period: "{{period}}", ousd_received: 520, ousd_price: 1, accrued_usd: 520 }, { checks: [["Dr 10326 OUSD 520", "dr('10326')", 520], ["Cr 11610 USD 520", "cr('11610')", 520]] }),
+      step("OS5 Rewards swept to the DFNS treasury wallet", "treasury.rewards_transfer", "d2", { amount_ousd: 520, to_account: "10323", gas_usd: 0.9 }, { checks: [["Cr 10326 OUSD 520", "cr('10326')", 520], ["Dr 10323 OUSD 520", "dr('10323')", 520], ["gas to 50140", "dr('50140')", 0.9]] }),
+      step("OS6 USDC → OUSD through Codex", "treasury.ousd_conversion", "d2", { from_asset: "USDC", amount_sent: 1000.4, ousd_received: 1000, rail: "CODEX", gas_usd: 1.2, holder: "OWN" }, { checks: [["Dr 10323 OUSD 1,000", "dr('10323')", 1000], ["spread to 50135", "has('50135')", true]] }),
+      step("BR1 Bridge USDB rewards in December: refused (ended 31 Oct, BR2)", "treasury.bridge_rewards", "d0", { period: "{{period}}", usdb_amount: 10, usdb_price: 1 }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /rewards ended/.test(e))", true]] }),
+      call("BR1 Bridge USDB rewards for October (preview)", "POST", "/events/preview", {
+        body: { event_type: "treasury.bridge_rewards", external_id: "PM-SC-T1-BR1-{{runTag}}", value_date: "2026-10-31", payload: { period: "2026-10", usdb_amount: 18250.4, usdb_price: 1 } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("Dr 10325 USDB / Cr 40320", () => { pm.expect(ln("10325").length).to.eql(1); pm.expect(ln("40320").length).to.eql(1); });`,
+      }),
+      step("BR3 Bridge USDB → OUSD", "treasury.bridge_usdb_to_ousd", "d2", { usdb_amount: 100, ousd_amount: 100, holder: "OWN" }, { checks: [["Cr 10325 USDB 100", "cr('10325')", 100], ["Dr 10325 OUSD 100", "dr('10325')", 100]] }),
+      call("Treasury control", "GET", "/controls/treasury?as_of={{d2}}", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
+    ],
+  },
+];
+
 // ── wrap-up ───────────────────────────────────────────────────────────────────────────────────
 const wrapup = [
   {
@@ -953,6 +1022,52 @@ const lines = (r.documents || []).flatMap((d) => d.lines);
 pm.test("20120 accruals cleared to 20110 AP", () => { pm.expect(lines.some((l) => l.account_no === "20120" && l.debit > 0)).to.be.true; pm.expect(lines.some((l) => l.account_no === "20110" && l.credit > 0)).to.be.true; });`,
       }),
       step("BP Invoice paid from 10330", "otc.bridge_invoice_paid", "dMonthEnd", { invoice_no: "{{invoiceNo}}" }, { checks: [["Dr 20110 AP", "dr('20110') > 0", true], ["Cr 10330", "cr('10330') > 0", true]] }),
+    ],
+  },
+  {
+    id: "W2b",
+    name: "W2b Month-end revaluation (FX1)",
+    description: "The console's revaluation (79020): every open foreign-currency balance marked to the day's closing rate, and the open FX forwards to 11910 / 79050, staged with its reversal on the next day. Both are approved and posted. A day already revalued keeps its journals; with nothing to revalue, or no closing rates for the day, the stage is refused (409) and the rest is skipped.",
+    steps: [
+      call("FX1 Lines to revalue", "GET", "/fx/revaluation?as_of={{d2}}", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+pm.test("a list of lines", () => pm.expect(r.lines).to.be.an("array"));
+console.log("FX1", r.lines.length, "line(s) at", r.as_of || pm.collectionVariables.get("d2"));` }),
+      call("FX1 Stage the revaluation and its reversal", "POST", "/fx/revaluation", {
+        body: { as_of: "{{d2}}" },
+        script: `const r = pm.response.json();
+pm.collectionVariables.unset("fxRev"); pm.collectionVariables.unset("fxRevRev");
+if (pm.response.code === 409) { console.log("FX1 not staged:", r.error && r.error.message); pm.test("refused for a reason", () => pm.expect(r.error.message).to.match(/Nothing to revalue|No daily rates/)); }
+else {
+  pm.test("HTTP 201", () => pm.response.to.have.status(201));
+  pm.test("revaluation and reversal", () => { pm.expect(r.revaluation && r.revaluation.event_type).to.eql("fx.revaluation"); pm.expect(r.reversal.payload.reversal_of).to.eql(r.revaluation.id); });
+  pm.test("the reversal undoes it", () => { const t = (j) => (j.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === "79020").reduce((s, l) => s + l.debit - l.credit, 0); pm.expect(t(r.revaluation) + t(r.reversal)).to.be.closeTo(0, 0.011); });
+  // staged now (draft), or kept from an earlier run of the same day (posted): never failed
+  for (const [k, j] of [["revaluation", r.revaluation], ["reversal", r.reversal]]) pm.test(k + " staged or already posted", () => pm.expect(["draft", "queued", "posted"], j.id + " " + JSON.stringify(j.errors || "")).to.include(j.status));
+  if (r.revaluation.status === "draft") pm.collectionVariables.set("fxRev", r.revaluation.id);
+  if (r.reversal.status === "draft") pm.collectionVariables.set("fxRevRev", r.reversal.id);
+}`,
+      }),
+      call("FX1 Approve the revaluation", "POST", "/journals/{{fxRev}}/approve", {
+        pre: `if (!pm.collectionVariables.get("fxRev")) pm.execution.skipRequest();`,
+        script: `const r = pm.response.json();
+pm.test("approved", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || r.error || "")).to.eql("queued"));`,
+      }),
+      call("FX1 Post the revaluation", "POST", "/journals/{{fxRev}}/post", {
+        pre: `if (!pm.collectionVariables.get("fxRev")) pm.execution.skipRequest();`,
+        script: `const r = pm.response.json();
+pm.test("posted", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || r.error || "")).to.eql("posted"));`,
+      }),
+      call("FX1 Approve the reversal", "POST", "/journals/{{fxRevRev}}/approve", {
+        pre: `if (!pm.collectionVariables.get("fxRevRev")) pm.execution.skipRequest();`,
+        script: `const r = pm.response.json();
+pm.test("approved", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || r.error || "")).to.eql("queued"));`,
+      }),
+      call("FX1 Post the reversal", "POST", "/journals/{{fxRevRev}}/post", {
+        pre: `if (!pm.collectionVariables.get("fxRevRev")) pm.execution.skipRequest();`,
+        script: `const r = pm.response.json();
+pm.test("posted", () => pm.expect(r.status, JSON.stringify(r.errors || r.bc?.response?.error || r.error || "")).to.eql("posted"));`,
+      }),
     ],
   },
   {
@@ -1196,7 +1311,7 @@ Folders 01–17 are OTC (NGN-USD unless named; the USD-NGN corridor is not inclu
     { key: "expectSimulated", value: "" },
     ...["runTag", "runFor", "rt", "dLock", "d0", "d1", "d2", "dMonthEnd", "period"].map((key) => ({ key, value: "" })),
   ],
-  item: [setup, ...otc.map(folder), ...pro.map(folder), ...cngn.map(folder), ...wrapup.map(folder)],
+  item: [setup, ...otc.map(folder), ...pro.map(folder), ...cngn.map(folder), ...treasury.map(folder), ...wrapup.map(folder)],
 };
 
 fs.writeFileSync(OUT, `${JSON.stringify(collection, null, 2)}\n`);

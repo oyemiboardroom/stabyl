@@ -1,6 +1,6 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
 import { ACCOUNTS, accountByNo, managementAccountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS, TAX_ACCOUNTS } from "./domain.js";
-import { buildJournal, ledgerFrom, lotFrom, stageCode } from "./engine.js";
+import { buildJournal, ledgerFrom, lotFrom, requiredDims, stageCode } from "./engine.js";
 import { BRIDGE_FLOAT_ACCOUNT, PORTAL_BALANCE, WITHDRAWALS, bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
 import { buildBcRequest, livePost, renameCustomer, simulatePost } from "./bc.js";
@@ -4335,12 +4335,15 @@ function fcyBalances(c, asOf = null) {
     if (!BALANCE_SHEET.includes(acct?.category) || TAX_ACCOUNTS.includes(l.account_no)) continue;
     const ccy = l.currency !== c.lcy ? l.currency : foreignOf(acct);
     if (!ccy) continue;
-    const k = `${l.account_no}|${ccy}`;
+    // A balance is kept per value of each dimension its account makes mandatory (AGENT on 20130,
+    // WALLET on the DFNS wallets…), so a revaluation line carries them and BC accepts it
+    const must = requiredDims(acct, l.dims?.PRODUCT).filter((d) => !["COMPANY", "PRODUCT", "CORRIDOR", "HOLDER", "ASSET", "ROUTE"].includes(d) && l.dims?.[d]);
+    const k = [l.account_no, ccy, ...must.map((d) => `${d}=${l.dims[d]}`)].join("|");
     const m = (map[k] ||= { account_no: l.account_no, currency: ccy, fcy: 0, lcy: 0, dims: {} });
     if (l.currency !== c.lcy) {
       m.fcy += (l.debit > 0 ? 1 : -1) * l.amount_fcy;
       const { PRODUCT, CORRIDOR, HOLDER, ASSET } = l.dims || {};
-      m.dims = Object.fromEntries(Object.entries({ PRODUCT, CORRIDOR, HOLDER, ASSET }).filter(([, v]) => v));
+      m.dims = Object.fromEntries(Object.entries({ PRODUCT, CORRIDOR, HOLDER, ASSET, ...Object.fromEntries(must.map((d) => [d, l.dims[d]])) }).filter(([, v]) => v));
     }
     m.lcy += l.debit - l.credit;
   }
