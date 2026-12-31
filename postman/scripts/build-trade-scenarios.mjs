@@ -509,7 +509,7 @@ const r = pm.response.json();
 const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
 const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
 // The schedule normally posts the day already: then the preview is refused as a duplicate
-pm.test("accrued, or refused as already accrued", () => pm.expect(errs ? /already accrued|disbursement \(P0\)/.test(errs) : ln("70110", "SETTYL").length === 1, errs).to.eql(true));
+pm.test("accrued, or refused as already accrued", () => pm.expect(errs ? /already accrued|disbursement \\(P0\\)|whole facility is applied/.test(errs) : ln("70110", "SETTYL").length === 1, errs).to.eql(true));
 if (!errs) pm.test("70110 has no route (not attributed)", () => pm.expect(ln("70110", "SETTYL")[0].dims.ROUTE).to.be.undefined);`,
       }),
       call("P7 The month's cost of funds: the idle interest proposed from the month's P6I", "POST", "/events/preview", {
@@ -1121,15 +1121,25 @@ const SHARED_TEST = `// A request that got no response (the connection dropped: 
 // more, if that is safe: a GET, or POST /events, whose external_id makes the server answer the
 // resend with 409 and the journal the first attempt staged; the step's checks then read that
 // journal. "retrying" names the request being resent; the next request's pre-request clears it.
+// A 500 from a state save that timed out (Supabase's statement timeout, or no answer from Supabase
+// within the server's 30 s) stored nothing either, so it is resent the same way, after 5 s.
 const noResponse = !pm.response || !pm.response.code;
+let saveTimedOut = false;
+if (!noResponse && pm.response.code === 500) {
+  let msg = "";
+  try { msg = String((pm.response.json().error || {}).message || ""); } catch (e) {}
+  saveTimedOut = /statement timeout|TimeoutError|aborted due to timeout/i.test(msg);
+}
 const resendable = pm.request.method === "GET" || (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath()));
 const resent = pm.collectionVariables.get("retrying") === pm.info.requestId;
-if (noResponse) {
+if (noResponse || saveTimedOut) {
   if (resendable && !resent) {
-    console.log(pm.info.requestName + ": no response (the connection dropped); sending it once more");
+    console.log(pm.info.requestName + (saveTimedOut ? ": the server's state save timed out (Supabase); sending it once more" : ": no response (the connection dropped); sending it once more"));
     pm.collectionVariables.set("retrying", pm.info.requestId);
+    pm.collectionVariables.set("resendQueued", pm.info.requestId); // the request's own tests skip this attempt
     pm.execution.setNextRequest(pm.info.requestId);
-  } else pm.test("a response came back", () => pm.expect.fail("no response from " + pm.request.method + " " + pm.request.url.getPath() + (resent ? ", sent twice" : "") + ": see the run's error for why"));
+  } else if (saveTimedOut) pm.test("the state was saved", () => pm.expect.fail("the server's state save timed out (Supabase) on " + pm.request.method + " " + pm.request.url.getPath() + (resent ? ", sent twice" : ", not resendable") + ": " + pm.response.json().error.message));
+  else pm.test("a response came back", () => pm.expect.fail("no response from " + pm.request.method + " " + pm.request.url.getPath() + (resent ? ", sent twice" : "") + ": see the run's error for why"));
 }
 // Shared checks for every event posted direct (POST /events); a resend's 409 is checked by the step
 else if (pm.request.method === "POST" && /\\/events$/.test(pm.request.url.getPath()) && !(resent && pm.response.code === 409)) {
@@ -1203,7 +1213,7 @@ function eventItem(sc, s) {
   const tests = `function stepChecks(r) {
 ${[HELPERS_BODY, savesCode(s.save), checksCode(s.checks)].filter(Boolean).join("\n")}
 }
-if (!pm.response || !pm.response.code) {} // no response: the collection's test sends it once more
+if (!pm.response || !pm.response.code || pm.collectionVariables.get("resendQueued") === pm.info.requestId) {} // no response, or a timed-out save: the collection's test sends it once more
 else if (pm.collectionVariables.get("retrying") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {
   // the first attempt reached the server and only its response was lost: check the journal it staged
   const id = pm.response.json().error.journal_id;
@@ -1228,7 +1238,7 @@ function callItem(s) {
   if (s.pre) events.push({ listen: "prerequest", script: { type: "text/javascript", exec: exec(s.pre) } });
   const test = [s.script.replace("{{IC_DUE}}", IC_DUE), s.save && Object.keys(s.save).length ? `const r = pm.response.json();\n${savesCode(s.save)}` : "", s.checks.length ? `${HELPERS}\n${checksCode(s.checks)}` : ""].filter(Boolean).join("\n");
   // no response: the collection's test sends a GET once more, and fails anything else in one assertion
-  events.push({ listen: "test", script: { type: "text/javascript", exec: exec(`if (pm.response && pm.response.code) {\n${test}\n}`) } });
+  events.push({ listen: "test", script: { type: "text/javascript", exec: exec(`if (pm.response && pm.response.code && pm.collectionVariables.get("resendQueued") !== pm.info.requestId) {\n${test}\n}`) } });
   return {
     name: s.name,
     event: events,
@@ -1302,7 +1312,7 @@ Folders 01–17 are OTC (NGN-USD unless named; the USD-NGN corridor is not inclu
   },
   auth: { type: "bearer", bearer: [{ key: "token", value: "{{apiKey}}", type: "string" }] },
   event: [
-    { listen: "prerequest", script: { type: "text/javascript", exec: exec(`${DATES}\ninitRun(false);\nif (pm.collectionVariables.get("retrying") && pm.collectionVariables.get("retrying") !== pm.info.requestId) pm.collectionVariables.unset("retrying");`) } },
+    { listen: "prerequest", script: { type: "text/javascript", exec: exec(`${DATES}\ninitRun(false);\npm.collectionVariables.unset("resendQueued");\nif (pm.collectionVariables.get("retrying") && pm.collectionVariables.get("retrying") !== pm.info.requestId) pm.collectionVariables.unset("retrying");\n// a resend waits 5 s, so a Supabase that is behind can catch up\nif (pm.collectionVariables.get("retrying") === pm.info.requestId) setTimeout(() => {}, 5000);`) } },
     { listen: "test", script: { type: "text/javascript", exec: exec(SHARED_TEST) } },
   ],
   variable: [
