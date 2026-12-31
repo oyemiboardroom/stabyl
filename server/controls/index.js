@@ -19,12 +19,12 @@ export const CONTROLS = [
   { id: "otc.desk_wallets", name: "Desk and wallets", frequency: "daily", run: otc.deskAndWallets, test: "10310 vs Stabyl Pro desk ledger; 10321–10323 and 10340 vs on-chain balances, by hot and treasury wallet", pass_condition: "Equal by asset", statements: ["DESK_LEDGER", "WALLET"] },
   { id: "otc.bridge", name: "Bridge", frequency: "daily", run: otc.bridge, test: "10330 vs Bridge statement; fees accrued to 50130 / 20120 vs the order form; 20120 open by month", pass_condition: "Equal; fees on the order form; every closed month invoiced", statements: ["BRIDGE_BALANCE"] },
   { id: "otc.margin_remittance", name: "Margin remittance", frequency: "daily", run: otc.marginRemittance, test: "C4 amount vs C3 margin for the day", pass_condition: "Equal; none of Stabyl's margin left in Settyl's client funds" },
-  { id: "otc.facility", name: "Facility", frequency: "daily", run: otc.facility, test: "25010 and 25020 vs KongaPay facility statement; pre-funded trades vs 11010", pass_condition: "Equal", statements: ["FACILITY"] },
+  { id: "otc.facility", name: "Facility", frequency: "daily", run: otc.facility, test: "25010 and 25020 vs KongaPay facility statement; 25010 holds the facility (P0); the month's P6 + P6I vs KongaPay's interest charge; pre-funded trades vs 11010", pass_condition: "Equal", statements: ["FACILITY"] },
   { id: "otc.execution_variance", name: "Execution variance", frequency: "daily", run: otc.executionVariance, test: "40190 by route, LP/Maker and day, in bps of USD volume", pass_condition: "Alert above the agreed threshold" },
   { id: "otc.route_margin", name: "Route margin", frequency: "daily", run: otc.routeMargin, test: "(40110 + 40120 + 40130 − 40190 − 50110 to 50160 − 50180 agent commission) ÷ USD volume, by ROUTE and RAIL. The Bridge minimum's shortfall (BM, 50130) is a fixed commitment: shown apart with the margin after it, not in the bps", pass_condition: "Tracked against the pricing model" },
   { id: "otc.bridge_invoice", name: "Bridge invoice", frequency: "monthly", run: bridgeInvoice.control, test: "Bridge's invoice vs its transaction history (counts, volumes, OUSD credit) and the order form (rates, minimum); 20120 accrued vs invoiced", pass_condition: "Nothing overbilled; invoice posted (BI); minimum shortfall accrued" },
   { id: "tax.lines", name: "Tax lines", frequency: "monthly", run: tax.taxLinesControl, test: "In the month: every carved-out tax line (GST/HST, VAT) still matches its base at the code's rate, every WHT line matches the gross it names, and no line posts to a tax account (11950–11970, 20150–20170) without a tax code. BC's side: Tax → Reconcile with BC (tax entries and WHT balances)", pass_condition: "No drift; every line on a tax account is on the tax report" },
-  { id: "otc.fixed_cost_allocation", name: "Fixed-cost allocation", frequency: "monthly", run: otc.fixedCostAllocation, test: "Allocation journal and Stabyl, Inc. recharge posted", pass_condition: "Posted before month-end close" },
+  { id: "otc.fixed_cost_allocation", name: "Fixed-cost allocation", frequency: "monthly", run: otc.fixedCostAllocation, test: "Settlement fee (C5, or the fee at C4), P7 recharging the month's P6 + P6I, Stabyl, Inc.'s recharge, markups inside their agreed ranges, and the C5T true-up in December", pass_condition: "Posted before month-end close" },
   { id: "otc.fx_sanity", name: "FX sanity", frequency: "daily", run: otc.fxSanity, test: "79010 with PRODUCT = OTC", pass_condition: "Close to zero; investigate any material balance" },
   { id: "otc.payout_ageing", name: "Payout ageing", frequency: "daily", run: otc.payoutAgeing, test: "21020 – 21023 items older than T+2", pass_condition: "Investigate and resolve" },
 ];
@@ -151,6 +151,8 @@ export function addStatement(state, body, actor) {
     currency: b.type === "WALLET" ? WALLET_ACCOUNT_ASSET[b.account] : spec.currency,
     balance,
     ...(spec.interest ? { interest: r2(num(b.interest)) } : {}),
+    // KongaPay facility: the month's interest charged to date (checked against P6 + P6I)
+    ...(spec.interest && b.interest_charged !== undefined && b.interest_charged !== null && b.interest_charged !== "" ? { interest_charged: r2(num(b.interest_charged)) } : {}),
     ...(spec.account ? { account: String(b.account) } : {}),
     ...(items.length ? { items } : {}),
     reference: b.reference ? String(b.reference).slice(0, 120) : null,

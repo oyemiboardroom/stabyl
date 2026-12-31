@@ -417,6 +417,7 @@ function Settings({ meta }) {
         </div>
       </Panel>
       <OtcCharges initial={meta.otc_charges} className="lg:col-span-2" />
+      <TransferPricing initial={meta.otc_charges} className="lg:col-span-2" />
       <ProCharges initial={meta.otc_charges} className="lg:col-span-2" />
       <RateHistory
         reloadKey={ratesSource.fetched_at || ratesSource.edited_at}
@@ -639,7 +640,7 @@ function OtcCharges({ initial, className }) {
         method: "PUT",
         body: {
           // Only this panel's fields: the Pro and cNGN panel saves its own
-          ...Object.fromEntries(["kongapayFeeMarkupPct", "costOfFundsMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "incRechargeMarkupPct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd", "agentWhtPct"].map((k) => [k, c[k]])),
+          ...Object.fromEntries(["kongapayFeeMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "incRechargeMarkupPct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd", "agentWhtPct"].map((k) => [k, c[k]])),
           bridgeFeeSchedule: c.bridgeFeeSchedule || [],
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
@@ -739,13 +740,12 @@ function OtcCharges({ initial, className }) {
         </div>
         <div className="grid content-start gap-4">
           {field({ k: "kongapayFeeMarkupPct", label: "Markup on the KongaPay fee recharge", suffix: "%", hint: "Settyl's markup when it recharges the fee (to 40510). 0 recharges at cost." })}
-          {field({ k: "facilityRatePct", label: "KongaPay facility interest rate (P6)", suffix: "% p.a.", hint: "Accrued daily, actual/365, on the facility applied to each pre-funded trade (70110 / 25020). Each accrual keeps the rate it was posted at." })}
-          {field({ k: "costOfFundsMarkupPct", label: "Cost-of-funds markup (P7)", suffix: "%", hint: "Added to the facility interest Settyl recharges each month (to 40520)." })}
+          {field({ k: "facilityRatePct", label: "KongaPay facility interest rate (P6, P6I)", suffix: "% p.a.", hint: "Accrued daily, actual/365: on the facility applied to each pre-funded trade (P6), and on the rest of the loan as idle interest (P6I), 70110 / 25020. Each accrual keeps the rate it was posted at." })}
           {field({ k: "cancellationFeeNgn", label: "Cancellation fee (C2R, client cancels)", suffix: "NGN", hint: "Kept (40120) when a client cancels before execution and the C2R leaves cancellation_fee_ngn out; capped at the naira open. The tracker's Cancel button fills it in. Send 0 to waive it on one trade." })}
-          {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn; split by the allocations." })}
+          {field({ k: "serviceFeeMonthlyNgn", label: "Monthly settlement service fee (C5)", suffix: "NGN", hint: "Used when a C5 is sent without amount_ngn, until the settlement fee at C4 starts (Transfer pricing below): a month the fee schedule covers has no C5." })}
           {field({ k: "bridgeFloatMinUsd", label: "Bridge float minimum", suffix: "USD", hint: "A payout or invoice paid from Bridge warns when it leaves Stabyl's own USD there (10330, HOLDER = OWN) below this. Conversion spreads and Bridge fees use it up; top it up from 10220. 0 warns only below zero, when client money would pay." })}
           {field({ k: "agentWhtPct", label: "WHT on agent commission (AC)", suffix: "%", hint: "Settyl pays the agents: withheld from each agent commission payment (AC) and booked to Settyl's 20170 WHT Payable (tax code NG-WHT5 or NG-WHT10) for remittance to FIRS; the agent is paid the rest from 10131, and Stabyl Payments owes Settyl the gross. wht_pct overrides it on one payment." })}
-          {field({ k: "incRechargeMarkupPct", label: "Stabyl, Inc. shared-cost markup (ICR)", suffix: "%", hint: "Stabyl, Inc. books its shared costs (61020) and recharges them to Stabyl Payments each month at cost plus this markup (40530 in Stabyl, Inc., 61010 in Stabyl Payments; eliminated in the group). 0% charges at cost; set it from the transfer-pricing policy. markup_pct overrides it on one recharge." })}
+          {field({ k: "incRechargeMarkupPct", label: "Stabyl, Inc. shared-cost markup (ICR)", suffix: "%", hint: "Stabyl, Inc. books its shared costs (61020) and recharges each company its share (the pool's key, under Transfer pricing) at cost plus this markup, unless the pool has its own (40530 in Stabyl, Inc., 61010 in the recipient; eliminated in the group). markup_pct overrides it on one recharge." })}
           {field({ k: "mercuryPayoutFeeUsd", label: "Mercury payout fee (B2-Inc, R2)", suffix: "USD", hint: "Paid by Stabyl, Inc. from Mercury on each payout it makes for Stabyl Payments, and recharged at cost in the same journal (Stabyl Payments 50110, RAIL = MERCURY / 13016). mercury_fee_usd overrides it." })}
         </div>
         <BridgeSchedule rows={c.bridgeFeeSchedule || []} onChange={(rows) => setC({ ...c, bridgeFeeSchedule: rows })} className="md:col-span-2" />
@@ -754,6 +754,278 @@ function OtcCharges({ initial, className }) {
         <span>A value sent in an event's payload overrides these for that event.</span>
         <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
           {saving ? "Saving…" : "Save OTC charges"}
+        </button>
+      </div>
+    </Panel>
+  );
+}
+
+
+// Transfer pricing (report §14): the facility booked once (P0) with idle interest (P6I), P7's handling
+// markup and Canadian withholding, Settyl's settlement fee at C4 (by start date, with a proposal),
+// Stabyl, Inc.'s shared-cost pools and keys, VAT recovered on pass-through costs, the agreed markup
+// ranges, the history of changes and the year's intercompany charges export.
+const POOLS = ["PEOPLE", "TECH", "PROVIDER", "PROFESSIONAL", "PREMISES", "OWNER"];
+const POOL_KEYS = ["time", "users", "transactions", "volume", "headcount", "direct"];
+const PASS_COSTS = ["KONGAPAY_FEE", "MERCURY_FEE", "AGENT_COMMISSION", "BRIDGE_GBP"];
+const TP_KEYS = ["facilitySizeNgn", "facilityDisbursedOn", "costOfFundsHandlingMarkupPct", "importWhtPct", "importVatPct", "caInterestWhtSchedule", "settlementFeeSchedule", "markupRanges", "sharedCostPools", "passThroughVatRecovery", "incRechargeMarkupPct"];
+const blankNum = (v) => (v === "" || v === null || v === undefined ? null : Number(v));
+
+function DatedRows({ title, rows, cols, onChange, blank, hint }) {
+  const set = (i, k, v) => onChange(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  return (
+    <div className="md:col-span-2">
+      <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{title}</p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[12.5px]">
+          <thead>
+            <tr className="text-left text-[11px] text-muted-foreground">
+              {cols.map((c) => (
+                <th key={c.k} className={`pb-1 pr-2 font-normal ${c.type === "number" ? "text-right" : ""}`}>
+                  {c.label}
+                </th>
+              ))}
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                {cols.map((c) => (
+                  <td key={c.k} className="py-1 pr-2">
+                    {c.type === "select" ? (
+                      <select value={r[c.k] ?? ""} onChange={(e) => set(i, c.k, e.target.value)} className="field w-full">
+                        {c.options.map((o) => (
+                          <option key={o} value={o}>
+                            {o}
+                          </option>
+                        ))}
+                      </select>
+                    ) : c.type === "share" ? (
+                      <input type="number" min="0" step="any" value={r.shares?.[c.company] ?? ""} onChange={(e) => set(i, "shares", { ...(r.shares || {}), [c.company]: e.target.value })} className="field w-20 text-right font-mono" />
+                    ) : (
+                      <input type={c.type === "date" ? "date" : c.type === "month" ? "month" : c.type === "number" ? "number" : "text"} min="0" step="any" value={r[c.k] ?? ""} onChange={(e) => set(i, c.k, e.target.value)} className={`field w-full ${c.type === "number" ? "text-right font-mono" : ""}`} />
+                    )}
+                  </td>
+                ))}
+                <td className="py-1 text-right">
+                  <button type="button" onClick={() => onChange(rows.filter((_, j) => j !== i))} className="btn btn-ghost !py-1 !text-[11px]">
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <button type="button" onClick={() => onChange([...rows, { ...blank }])} className="btn btn-ghost mt-2 !py-1 !text-[11px]">
+        Add a row
+      </button>
+      {hint && <p className="mt-2 text-[11.5px] text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function TransferPricing({ initial, className }) {
+  const [c, setC] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState("");
+  const [history, setHistory] = useState(null);
+  const [proposal, setProposal] = useState(null);
+  const [year, setYear] = useState(String(new Date().getFullYear()));
+  useEffect(() => {
+    api("/settings/otc-charges/history")
+      .then((r) => setHistory(r.data.filter((h) => TP_KEYS.includes(h.key)).slice(0, 12)))
+      .catch(() => setHistory([]));
+  }, [c]);
+  if (!c) return null;
+  const ranges = c.markupRanges || {};
+
+  async function save() {
+    setSaving(true);
+    try {
+      const next = await api("/settings/otc-charges", {
+        method: "PUT",
+        body: {
+          note: note || undefined,
+          facilitySizeNgn: Number(c.facilitySizeNgn),
+          facilityDisbursedOn: c.facilityDisbursedOn,
+          costOfFundsHandlingMarkupPct: Number(c.costOfFundsHandlingMarkupPct),
+          importWhtPct: Number(c.importWhtPct),
+          importVatPct: Number(c.importVatPct),
+          caInterestWhtSchedule: (c.caInterestWhtSchedule || []).map((r) => ({ from: r.from, pct: Number(r.pct), note: r.note || "" })),
+          settlementFeeSchedule: (c.settlementFeeSchedule || []).map((r) => ({ from: r.from, fee_pct: blankNum(r.fee_pct), markup_pct: Number(r.markup_pct) || 0, budget_cost_ngn: blankNum(r.budget_cost_ngn), expected_margin_ngn: blankNum(r.expected_margin_ngn), note: r.note || "" })),
+          markupRanges: Object.fromEntries(Object.entries(ranges).map(([k, v]) => [k, v.map(Number)])),
+          sharedCostPools: (c.sharedCostPools || []).map((r) => ({ pool: r.pool, from: r.from, key: r.key, shares: Object.fromEntries(Object.entries(r.shares || {}).filter(([, v]) => v !== "" && v !== null).map(([k, v]) => [k, Number(v)])), markup_pct: blankNum(r.markup_pct), note: r.note || "" })),
+          passThroughVatRecovery: (c.passThroughVatRecovery || []).map((r) => ({ from: r.from, company: r.company, cost: r.cost, pct: Number(r.pct) || 0, note: r.note || "" })),
+        },
+      });
+      setC(next);
+      setNote("");
+      invalidateMeta();
+      notify("Transfer-pricing settings saved. New journals use them.");
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function propose() {
+    try {
+      const nextYear = String(Number(year) + 1);
+      setProposal(await api(`/transfer-pricing/settlement-fee-proposal?year=${nextYear}`));
+    } catch (e) {
+      notify(e.message, "error");
+    }
+  }
+  async function exportCsv() {
+    try {
+      const r = await api(`/intercompany/export?year=${year}&format=csv`);
+      const url = URL.createObjectURL(new Blob([r.csv], { type: "text/csv" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `intercompany-charges-${r.year}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify(`${r.rows.length} intercompany charge(s) in ${r.year}`);
+    } catch (e) {
+      notify(e.message, "error");
+    }
+  }
+  const num = (k, label, suffix, hint) => (
+    <label key={k} className="block">
+      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <div className="flex items-center gap-2">
+        {/Ngn$/.test(k) ? <AmountInput value={c[k]} onChange={(v) => setC({ ...c, [k]: v })} className="field w-full" /> : <input type="number" min="0" step="any" value={c[k] ?? ""} onChange={(e) => setC({ ...c, [k]: e.target.value })} className="field w-full text-right font-mono" />}
+        <span className="text-[11.5px] text-muted-foreground">{suffix}</span>
+      </div>
+      {hint && <span className="mt-1 block text-[11px] text-muted-foreground">{hint}</span>}
+    </label>
+  );
+  return (
+    <Panel eyebrow="Shared costs and transfer pricing (report §14, D10, D14, D23)" title="Transfer pricing" className={className}>
+      <div className="grid gap-6 p-5 md:grid-cols-2">
+        <div className="grid content-start gap-4">
+          {num("facilitySizeNgn", "KongaPay facility (P0)", "NGN", "Booked once on 25010 when disbursed (P0: Dr 10131 / Cr 25010). P0's form proposes what 25010 is missing. P1 only earmarks it for a trade; P5 repays 25010 only with repaid_to_kongapay.")}
+          <label className="block">
+            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Disbursed on</span>
+            <input type="date" value={c.facilityDisbursedOn || ""} onChange={(e) => setC({ ...c, facilityDisbursedOn: e.target.value })} className="field w-full" />
+            <span className="mt-1 block text-[11px] text-muted-foreground">Idle interest (P6I) runs from this day, one a day on the loan outstanding less what trades use, posted by the interest schedule (the first run catches up the days missed).</span>
+          </label>
+          {num("costOfFundsHandlingMarkupPct", "P7 handling markup", "%", "On Settyl's own cost of arranging and running the funding (handling_cost_ngn). Interest, applied and idle, is recharged at cost.")}
+        </div>
+        <div className="grid content-start gap-4">
+          {num("importWhtPct", "WHT on imported services (ICR to Settyl)", "%", "Settyl deducts it from Stabyl, Inc.'s recharge (20170, NG-WHT10): the parent's final Nigerian tax. Not deducting costs a 40% penalty.")}
+          {num("importVatPct", "Self-accounted VAT on imported services", "%", "Settyl accounts for the VAT itself (Dr 11960 / Cr 20165, NG-IMPVAT); without it the cost isn't deductible.")}
+          <div>
+            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Agreed markup ranges</span>
+            {[["settlement", "Settlement fee"], ["handling", "P7 handling"], ["shared", "Shared services"]].map(([k, label]) => (
+              <div key={k} className="mb-1 flex items-center gap-2 text-[12px]">
+                <span className="w-32 text-muted-foreground">{label}</span>
+                {[0, 1].map((i) => (
+                  <input key={i} type="number" min="0" step="any" value={ranges[k]?.[i] ?? ""} onChange={(e) => setC({ ...c, markupRanges: { ...ranges, [k]: [0, 1].map((x) => (x === i ? e.target.value : ranges[k]?.[x] ?? 0)) } })} className="field w-20 text-right font-mono" />
+                ))}
+                <span className="text-muted-foreground">%</span>
+              </div>
+            ))}
+            <span className="mt-1 block text-[11px] text-muted-foreground">The fixed-cost control fails a month whose markups fall outside them.</span>
+          </div>
+        </div>
+        <DatedRows
+          title="Settyl's settlement fee at C4 (replaces the monthly C5)"
+          rows={c.settlementFeeSchedule || []}
+          onChange={(rows) => setC({ ...c, settlementFeeSchedule: rows })}
+          blank={{ from: "", fee_pct: "", markup_pct: 8, budget_cost_ngn: "", expected_margin_ngn: "", note: "" }}
+          cols={[
+            { k: "from", label: "From", type: "date" },
+            { k: "fee_pct", label: "Fee % of margin", type: "number" },
+            { k: "markup_pct", label: "Markup %", type: "number" },
+            { k: "budget_cost_ngn", label: "Budget cost base NGN", type: "number" },
+            { k: "expected_margin_ngn", label: "Expected margin NGN", type: "number" },
+            { k: "note", label: "Note" },
+          ]}
+          hint="Each C4 from the start date keeps the fee % of its margin for Settyl (40510 / 50150); a margin of zero or less earns none. A blank fee % is worked out as budget × (1 + markup) ÷ expected margin. The year-end true-up (C5T) brings the year's fees to Settyl's actual cost base plus the markup."
+        />
+        <div className="md:col-span-2 -mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+          <span className="text-muted-foreground">Year</span>
+          <input type="number" value={year} onChange={(e) => setYear(e.target.value)} className="field w-24 text-right font-mono" />
+          <button type="button" onClick={propose} className="btn btn-ghost !py-1 !text-[11px]">
+            Propose next year's fee from this year
+          </button>
+          <button type="button" onClick={exportCsv} className="btn btn-ghost !py-1 !text-[11px]">
+            Export this year's intercompany charges (CSV)
+          </button>
+          {proposal && (
+            <span className="text-muted-foreground">
+              {proposal.year}: cost base NGN {Number(proposal.cost_base_ngn).toLocaleString()} × (1 + {proposal.markup_pct}%) ÷ margins NGN {Number(proposal.expected_margin_ngn).toLocaleString()} = {proposal.fee_pct == null ? "no margins to work from" : `${proposal.fee_pct}%`}
+            </span>
+          )}
+        </div>
+        <DatedRows
+          title="Canadian withholding on P7 interest (Part XIII)"
+          rows={c.caInterestWhtSchedule || []}
+          onChange={(rows) => setC({ ...c, caInterestWhtSchedule: rows })}
+          blank={{ from: "", pct: 12.5, note: "" }}
+          cols={[
+            { k: "from", label: "From", type: "date" },
+            { k: "pct", label: "Rate %", type: "number" },
+            { k: "note", label: "Note" },
+          ]}
+          hint="Stabyl Payments grosses P7's interest up to interest ÷ (1 − rate), so Settyl receives it in full: the tax goes to 20180 (due to the CRA by the 15th of the next month) and Settyl's 11970."
+        />
+        <DatedRows
+          title="Stabyl, Inc.'s shared-cost pools and keys (D14)"
+          rows={c.sharedCostPools || []}
+          onChange={(rows) => setC({ ...c, sharedCostPools: rows })}
+          blank={{ pool: "PEOPLE", from: "", key: "time", shares: { "STABYL-PAY": 100 }, markup_pct: "", note: "" }}
+          cols={[
+            { k: "pool", label: "Pool", type: "select", options: POOLS },
+            { k: "from", label: "From", type: "month" },
+            { k: "key", label: "Key", type: "select", options: POOL_KEYS },
+            { k: "sp", label: "Stabyl Payments", type: "share", company: "STABYL-PAY" },
+            { k: "st", label: "Settyl", type: "share", company: "SETTYL" },
+            { k: "markup_pct", label: "Markup % (blank: the ICR markup)", type: "number" },
+            { k: "note", label: "Note" },
+          ]}
+          hint="An ICR splits its cost by the pool's key for its month (shares are weights). Settyl's share is an imported service: 10% WHT and self-accounted VAT. OWNER costs stay with Stabyl, Inc."
+        />
+        <DatedRows
+          title="Input VAT recovered on pass-through costs"
+          rows={c.passThroughVatRecovery || []}
+          onChange={(rows) => setC({ ...c, passThroughVatRecovery: rows })}
+          blank={{ from: "", company: "SETTYL", cost: "KONGAPAY_FEE", pct: 0, note: "" }}
+          cols={[
+            { k: "from", label: "From", type: "date" },
+            { k: "company", label: "Payer", type: "select", options: ["SETTYL", "STABYL-PAY", "STABYL-INC"] },
+            { k: "cost", label: "Cost", type: "select", options: PASS_COSTS },
+            { k: "pct", label: "% of the VAT recovered", type: "number" },
+            { k: "note", label: "Note" },
+          ]}
+          hint="With a share recovered, the payer takes it to input VAT (Settyl 11960) and recharges the net cost. None by default: the gross is recharged."
+        />
+        <div className="md:col-span-2">
+          <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Changes</p>
+          {!history ? (
+            <Loading />
+          ) : !history.length ? (
+            <p className="text-[12px] text-muted-foreground">No changes yet.</p>
+          ) : (
+            <ul className="space-y-1 text-[12px]">
+              {history.map((h, i) => (
+                <li key={i} className="text-muted-foreground">
+                  <span className="font-mono">{h.at.slice(0, 16).replace("T", " ")}</span> · {h.by || "—"} · <span className="text-foreground">{h.key}</span>
+                  {typeof h.to !== "object" ? ` ${h.from ?? "—"} → ${h.to}` : " changed"}
+                  {h.note ? ` · ${h.note}` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
+        <input type="text" placeholder="Why (kept with the change)" value={note} onChange={(e) => setNote(e.target.value)} className="field w-full max-w-md" />
+        <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
+          {saving ? "Saving…" : "Save transfer pricing"}
         </button>
       </div>
     </Panel>

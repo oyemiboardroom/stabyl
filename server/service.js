@@ -6,7 +6,7 @@ import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.j
 import { buildBcRequest, livePost, renameCustomer, simulatePost } from "./bc.js";
 import { BcError, glEntriesUpTo, resolveCompanies } from "./bcClient.js";
 import { bcConfig, isLive } from "./bcConfig.js";
-import { RULES, ruleByCode, actualBuy, c3Economics, clientSell, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, quotedBuy, variantOf, checkVariant, isOfframp, offrampTerms, OFFRAMP_CORRIDOR, orderMatchTerms, PRO_DESK, PAYOUT_PAYABLE } from "./rules.js";
+import { RULES, ruleByCode, caInterestWhtPct, settlementFeeOn, actualBuy, c3Economics, clientSell, destCurrency, lockUsdOwed, OTC_CHARGE_DEFAULTS, principalFor, quotedBuy, variantOf, checkVariant, isOfframp, offrampTerms, OFFRAMP_CORRIDOR, orderMatchTerms, PRO_DESK, PAYOUT_PAYABLE } from "./rules.js";
 import * as store from "./store.js";
 import { ratesOn } from "./rateHistory.js";
 import * as ctl from "./controls/index.js";
@@ -14,6 +14,7 @@ import { groupBalances, managementAccounts as buildManagementAccounts } from "./
 import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport as buildTaxReport } from "./tax.js";
 import { taxReconciliation as buildTaxReconciliation } from "./controls/tax.js";
 import { clientProfitability as buildClientProfitability } from "./clientProfitability.js";
+import * as tp from "./transferPricing.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const now = () => new Date().toISOString();
@@ -135,7 +136,8 @@ const isTrue = (v) => v === true || v === "true";
 const FROM_C3 = {
   "otc.desk_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(actualBuy(c)), route: c.route, corridor: c.corridor }),
   "otc.lp_funded": (c, e) => ({ amount_ngn: e.ngnPaid, rate: Number(actualBuy(c)), route: c.route, corridor: c.corridor, ...(/^LP\d+$/.test(c.rail || "") ? { lp_code: c.rail } : {}) }),
-  "otc.margin_remitted": (c, e) => ({ amount_ngn: e.margin, corridor: c.corridor }),
+  // route: Settyl's settlement fee at C4 (50150) carries the fill's route
+  "otc.margin_remitted": (c, e) => ({ amount_ngn: e.margin, corridor: c.corridor, route: c.route }),
 };
 const fmtNum = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const liveJournals = (excludeId) => S().journals.filter((j) => j.id !== excludeId && LEDGER_STATUSES.includes(j.status) && inThisLedger(j));
@@ -872,6 +874,44 @@ export async function accrueFacilityInterest({ tradeId = null, asOf = now().slic
       posted.push({ trade_id: t, date: d, id: out.id, document_no: out.document_no });
     }
   }
+  // Idle interest (P6I): one a day on the facility outstanding less what trades use that day, from the
+  // facility's disbursement date (OTC charges). Nothing until the loan is on 25010 (P0). Skipped when
+  // a trade is asked for (tradeId).
+  if (!tradeId) {
+    const from = otcCharges().facilityDisbursedOn;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from || "")) {
+      const live = () => S().journals.filter((j) => inThisLedger(j) && usable(j) && LEDGER_STATUSES.includes(j.status));
+      const done = tp.idleDaysAccrued(S().journals.filter((j) => inThisLedger(j) && usable(j)));
+      const { allowPostingFrom } = S().settings;
+      for (let d = from > (allowPostingFrom || "") ? from : allowPostingFrom, n = 0; d <= asOf && n < 400; d = addDays(d, 1), n++) {
+        if (done.has(d)) continue;
+        const x = tp.idleOn(live(), S().openings, d);
+        if (!(x.idle > 0)) continue;
+        let j;
+        try {
+          j = submit({ event_type: tp.EV.P6I, external_id: `P6I-${d}`, value_date: d, payload: { rate_pa: facilityRate({}), days: 1 } }, INTEREST_ACTOR);
+        } catch (e) {
+          if (e.status === 409) continue;
+          throw e;
+        }
+        if (j.status !== "draft") {
+          problems.push(`idle ${d}: ${j.id} ${j.status} (${(j.errors || []).join("; ")})`);
+          break;
+        }
+        j.status = "queued";
+        j.approved_by = INTEREST_ACTOR;
+        j.approved_at = now();
+        j.history.push({ at: j.approved_at, action: "approved", by: INTEREST_ACTOR, note: "Scheduled daily idle interest on the facility (P6I): approved by the schedule" });
+        store.save();
+        const out = await post(j.id, INTEREST_ACTOR);
+        if (out.status !== "posted") {
+          problems.push(`idle ${d}: ${out.id} ${out.status}`);
+          break;
+        }
+        posted.push({ idle: true, date: d, id: out.id, document_no: out.document_no });
+      }
+    }
+  }
   return { as_of: asOf, posted, problems };
 }
 
@@ -1218,13 +1258,15 @@ function incomeLines(journals, rate) {
 // trade, so the trade's share is its own P6 accruals (Settyl 70110) plus that markup. One line per
 // accrual, in NGN.
 function costOfFundsLines(journals) {
-  const pct = Number(otcCharges().costOfFundsMarkupPct) || 0;
+  // P7 recharges the interest at cost, grossed up for the Canadian withholding Stabyl Payments bears
+  const whtOn = (d) => caInterestWhtPct(d, otcCharges());
   const items = [];
   for (const j of journals) {
     if (j.event_type !== "otc.facility_interest") continue;
     const interest = r2((j.documents || []).filter((d) => d.company === "SETTYL").flatMap((d) => d.lines || []).filter((l) => l.account_no === "70110").reduce((t, l) => t + l.debit - l.credit, 0));
     if (Math.abs(interest) < 0.005) continue;
-    const ngnValue = r2(interest * (1 + pct / 100));
+    const pct = whtOn(j.value_date);
+    const ngnValue = pct > 0 ? r2(interest / (1 - pct / 100)) : interest;
     items.push({
       journal_id: j.id,
       document_no: j.document_no,
@@ -1232,7 +1274,7 @@ function costOfFundsLines(journals) {
       status: j.status,
       account_no: "50160",
       account_name: accountByNo("50160")?.name || null,
-      description: `Recharged at P7: interest ${fmtNgn(interest)} (${j.value_date}) + ${pct}% markup`,
+      description: `Recharged at P7: interest ${fmtNgn(interest)} (${j.value_date}) at cost${pct > 0 ? `, grossed up for ${pct}% Canadian withholding` : ""}`,
       currency: "NGN",
       amount: ngnValue,
       ngn: ngnValue,
@@ -2376,6 +2418,74 @@ function resolveServiceFee(event, excludeId) {
   if (split.length) event.payload = { ...p, allocations: split };
 }
 
+// Facility and transfer-pricing figures from the ledger (transferPricing.js, report §14), for what the
+// payload leaves out: P0 what 25010 is missing of the facility; P6I the loan outstanding and what
+// trades use that day (a catch-up: the idle balance summed day by day); P7 the month's P6 by route and
+// corridor and its P6I; C5T Settyl's cost base, group charges and the fees charged in the year.
+function resolveFacility(event, excludeId) {
+  const t = event.event_type;
+  if (![tp.EV.P0, tp.EV.P6I, tp.EV.P7, tp.EV.C5T].includes(t)) return { errors: [], warnings: [] };
+  const p = { ...(event.payload || {}) };
+  const errors = [];
+  const warnings = [];
+  const live = liveJournals(excludeId);
+  const openings = S().openings;
+  const charges = otcCharges();
+  if (t === tp.EV.P0 && !hasValue(p.amount_ngn)) {
+    p.amount_ngn = tp.facilityShortfall(live, openings, charges.facilitySizeNgn);
+    if (!(p.amount_ngn > 0)) errors.push(`25010 already holds the whole facility (NGN ${fmtNum(Number(charges.facilitySizeNgn) || 0)}): nothing to book`);
+    if (!hasValue(p.disbursed_on)) p.disbursed_on = charges.facilityDisbursedOn || event.value_date;
+  }
+  if (t === tp.EV.P6I && event.value_date) {
+    const catchUp = isTrue(p.catch_up);
+    const days = Math.max(1, Number(p.days) || 1);
+    const span = Array.from({ length: days }, (_, i) => addDays(event.value_date, -i));
+    const done = tp.idleDaysAccrued(live);
+    const dup = span.filter((d) => done.has(d));
+    if (dup.length) errors.push(`Idle interest for ${dup.length === 1 ? dup[0] : `${dup.at(-1)} to ${dup[0]}`} is already accrued: P6I posts once a day`);
+    const from = charges.facilityDisbursedOn;
+    if (from && span.at(-1) < from) errors.push(`The facility was disbursed on ${from} (OTC charges): no idle interest before it`);
+    if (catchUp && days > 1) {
+      const x = tp.idleSpan(live, openings, event.value_date, days);
+      if (!hasValue(p.idle_ngn_days)) p.idle_ngn_days = x.idle_ngn_days;
+      if (!hasValue(p.outstanding_ngn)) p.outstanding_ngn = x.outstanding;
+      if (!hasValue(p.applied_ngn)) p.applied_ngn = x.applied;
+    } else {
+      const x = tp.idleOn(live, openings, event.value_date);
+      if (!hasValue(p.outstanding_ngn)) p.outstanding_ngn = x.outstanding;
+      if (!hasValue(p.applied_ngn)) p.applied_ngn = x.applied;
+    }
+    if (!(Number(p.outstanding_ngn) > 0)) errors.push(`No facility outstanding on 25010 on ${event.value_date}: book the disbursement (P0) first`);
+  }
+  if (t === tp.EV.P7) {
+    const period = /^\d{4}-\d{2}$/.test(p.period || "") ? p.period : String(event.value_date || "").slice(0, 7);
+    p.period = period;
+    // Each part is proposed from the ledger unless it is sent: the applied interest (P6, by route)
+    // and the idle interest (P6I).
+    const appliedGiven = (Array.isArray(p.allocations) && p.allocations.length) || hasValue(p.interest_ngn);
+    if (!appliedGiven || !hasValue(p.idle_interest_ngn)) {
+      const x = tp.costOfFundsProposal(live, period);
+      if (!appliedGiven && x.allocations.length) {
+        p.allocations = x.allocations;
+        if (x.allocations.some((a) => !a.route)) errors.push(`P6 accruals in ${period} with no route (no P2 for their trade): send allocations [{ route, corridor, interest_ngn }]`);
+      }
+      if (!hasValue(p.idle_interest_ngn) && x.idle_interest_ngn) p.idle_interest_ngn = x.idle_interest_ngn;
+    }
+    const other = live.find((j) => j.event_type === t && j.payload?.period === period);
+    if (other) warnings.push(`${other.id} already recharges the cost of funds for ${period}: this adds to it`);
+  }
+  if (t === tp.EV.C5T && /^\d{4}$/.test(String(p.year || ""))) {
+    const x = tp.trueUpProposal(live, p.year);
+    for (const k of ["cost_base_ngn", "imported_ngn", "fees_charged_ngn"]) if (!hasValue(p[k])) p[k] = x[k];
+    if (!(Array.isArray(p.allocations) && p.allocations.length) && !hasValue(p.route) && x.allocations.length) p.allocations = x.allocations;
+    if (String(event.value_date || "").slice(0, 7) !== `${p.year}-12`) warnings.push(`The true-up for ${p.year} belongs in December ${p.year}, so neither company's return needs adjusting`);
+    const other = live.find((j) => j.event_type === t && String(j.payload?.year) === String(p.year));
+    if (other) errors.push(`${other.id} already trues up ${p.year}: correct or reject it`);
+  }
+  event.payload = p;
+  return { errors, warnings };
+}
+
 // Bridge fees (BI, BP, BM) take the month's figures from the ledger (staged, queued and posted
 // journals): BI the fees and minimum accrued for its billing month, BM the month's fees (the
 // invoice total once its BI is in), BP the invoice's total. One of each per month or invoice.
@@ -2878,6 +2988,7 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const variantErrors = [...arbErrors, ...resolveFillDims(event, excludeId), ...resolveVariant(event, excludeId), ...resolveAccrual(event, excludeId)];
   const repayment = resolveRepayment(event, excludeId);
   const bridge = resolveBridge(event, excludeId);
+  const facility = resolveFacility(event, excludeId);
   resolveServiceFee(event, excludeId);
   const offramp = resolveOfframp(event, excludeId);
   const proCredit = resolveProCredit(event, excludeId);
@@ -2891,8 +3002,8 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {} });
   if (sweepFill.errors.length) built.errors = built.errors.filter((e) => !e.includes("amount is required"));
   if (proCredit.errors.length && event.event_type === PRO.T5) built.errors = built.errors.filter((e) => !/nothing is open on 11710|counterparty_id is required|not the OTC desk|the defaulting client/.test(e)); // the service said it
-  built.errors.unshift(...sweepFill.errors, ...(sweepFill.errors.length ? [] : checkSweep(event, excludeId)), ...client.errors, ...variantErrors, ...bridge.errors, ...offramp.errors, ...proCredit.errors, ...deposit.errors, ...link.errors, ...agent.errors);
-  built.warnings.push(...client.warnings, ...lockWarnings, ...deposit.warnings, ...offramp.warnings, ...proCredit.warnings, ...repayment, ...(link.warnings || []), ...agent.warnings);
+  built.errors.unshift(...sweepFill.errors, ...(sweepFill.errors.length ? [] : checkSweep(event, excludeId)), ...client.errors, ...variantErrors, ...bridge.errors, ...facility.errors, ...offramp.errors, ...proCredit.errors, ...deposit.errors, ...link.errors, ...agent.errors);
+  built.warnings.push(...client.warnings, ...lockWarnings, ...facility.warnings, ...deposit.warnings, ...offramp.warnings, ...proCredit.warnings, ...repayment, ...(link.warnings || []), ...agent.warnings);
   if (built.documents?.length) built.errors.push(...creditLimitCheck(event, built, excludeId));
   // A withdrawal can't take more than the client has; a short hot wallet is a warning
   if (WITHDRAWALS.has(event.event_type) && built.documents?.length) {
@@ -4559,9 +4670,108 @@ function cleanBridgeSchedule(rows) {
   });
   return out.sort((a, b) => a.from.localeCompare(b.from));
 }
-export function otcChargesPut(body) {
+// The dated transfer-pricing settings (report §14): each a list by start date, with a note
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+const pctOf = (v, what, { max = 100 } = {}) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > max) throw new ApiError(400, `${what} must be a percentage from 0 to ${max}`);
+  return n;
+};
+const optNum = (v, what) => {
+  if (v === undefined || v === null || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new ApiError(400, `${what} must be zero or more`);
+  return n;
+};
+const datedList = (rows, what, { month = false } = {}) => {
+  if (!Array.isArray(rows)) throw new ApiError(400, `${what} must be a list of { from, … } entries`);
+  const re = month ? MONTH_RE : DATE_RE;
+  for (const r of rows) if (!re.test(r?.from || "")) throw new ApiError(400, `Each ${what} entry needs a start (from: ${month ? "YYYY-MM" : "YYYY-MM-DD"})`);
+  return rows;
+};
+const SHARED_POOLS = ["PEOPLE", "TECH", "PROVIDER", "PROFESSIONAL", "PREMISES", "OWNER"];
+const SHARED_KEYS = ["time", "users", "transactions", "volume", "headcount", "direct"];
+const PASS_THROUGH_COSTS = ["KONGAPAY_FEE", "MERCURY_FEE", "AGENT_COMMISSION", "BRIDGE_GBP"];
+function cleanTransferPricing(body, next) {
+  if (body?.facilitySizeNgn !== undefined) {
+    const v = Number(body.facilitySizeNgn);
+    if (!Number.isFinite(v) || v <= 0) throw new ApiError(400, "facilitySizeNgn must be a naira amount above zero");
+    next.facilitySizeNgn = r2(v);
+  }
+  if (body?.facilityDisbursedOn !== undefined) {
+    if (!DATE_RE.test(body.facilityDisbursedOn || "")) throw new ApiError(400, "facilityDisbursedOn must be YYYY-MM-DD");
+    next.facilityDisbursedOn = body.facilityDisbursedOn;
+  }
+  for (const k of ["costOfFundsHandlingMarkupPct", "importWhtPct", "importVatPct"]) if (body?.[k] !== undefined) next[k] = pctOf(body[k], k);
+  if (body?.caInterestWhtSchedule !== undefined) {
+    const seen = new Set();
+    next.caInterestWhtSchedule = datedList(body.caInterestWhtSchedule, "Canadian withholding")
+      .map((r) => {
+        if (seen.has(r.from)) throw new ApiError(400, `Two Canadian withholding entries start on ${r.from}`);
+        seen.add(r.from);
+        return { from: r.from, pct: pctOf(r.pct, `Canadian withholding from ${r.from}`, { max: 99 }), note: String(r.note || "").slice(0, 200) };
+      })
+      .sort((a, b) => a.from.localeCompare(b.from));
+  }
+  if (body?.settlementFeeSchedule !== undefined) {
+    const seen = new Set();
+    next.settlementFeeSchedule = datedList(body.settlementFeeSchedule, "settlement fee")
+      .map((r) => {
+        if (seen.has(r.from)) throw new ApiError(400, `Two settlement fee entries start on ${r.from}`);
+        seen.add(r.from);
+        const e = { from: r.from, fee_pct: optNum(r.fee_pct, `settlement fee % from ${r.from}`), markup_pct: pctOf(r.markup_pct ?? 0, `settlement markup from ${r.from}`), budget_cost_ngn: optNum(r.budget_cost_ngn, "budget_cost_ngn"), expected_margin_ngn: optNum(r.expected_margin_ngn, "expected_margin_ngn"), note: String(r.note || "").slice(0, 200) };
+        if (e.fee_pct === null && !(e.expected_margin_ngn > 0)) throw new ApiError(400, `Settlement fee from ${r.from}: send fee_pct, or budget_cost_ngn and expected_margin_ngn to work it out`);
+        if (e.fee_pct !== null && e.fee_pct > 100) throw new ApiError(400, `Settlement fee from ${r.from}: fee_pct is a share of the margin, at most 100`);
+        return e;
+      })
+      .sort((a, b) => a.from.localeCompare(b.from));
+  }
+  if (body?.markupRanges !== undefined) {
+    const out = {};
+    for (const [k, v] of Object.entries(body.markupRanges || {})) {
+      if (!["settlement", "handling", "shared"].includes(k)) throw new ApiError(400, `markupRanges.${k}: one of settlement, handling, shared`);
+      if (!Array.isArray(v) || v.length !== 2) throw new ApiError(400, `markupRanges.${k} must be [low, high]`);
+      const [lo, hi] = v.map((x) => pctOf(x, `markupRanges.${k}`));
+      if (lo > hi) throw new ApiError(400, `markupRanges.${k}: low is above high`);
+      out[k] = [lo, hi];
+    }
+    next.markupRanges = { ...next.markupRanges, ...out };
+  }
+  if (body?.sharedCostPools !== undefined) {
+    const seen = new Set();
+    next.sharedCostPools = datedList(body.sharedCostPools, "shared-cost pool", { month: true })
+      .map((r) => {
+        const pool = String(r.pool || "").toUpperCase();
+        if (!SHARED_POOLS.includes(pool)) throw new ApiError(400, `pool must be one of ${SHARED_POOLS.join(", ")}`);
+        const key = String(r.key || "direct").toLowerCase();
+        if (!SHARED_KEYS.includes(key)) throw new ApiError(400, `${pool} key must be one of ${SHARED_KEYS.join(", ")}`);
+        if (seen.has(`${pool}|${r.from}`)) throw new ApiError(400, `Two ${pool} keys start in ${r.from}`);
+        seen.add(`${pool}|${r.from}`);
+        const shares = {};
+        for (const [c, w] of Object.entries(r.shares || {})) {
+          if (!["STABYL-PAY", "SETTYL"].includes(c)) throw new ApiError(400, `${pool} ${r.from}: a share goes to STABYL-PAY or SETTYL, not ${c}`);
+          const n = optNum(w, `${pool} ${r.from} share of ${c}`);
+          if (n) shares[c] = n;
+        }
+        if (pool === "OWNER" && Object.keys(shares).length) throw new ApiError(400, "OWNER costs stay with Stabyl, Inc.: they have no shares");
+        return { pool, from: r.from, key, shares, markup_pct: r.markup_pct === null || r.markup_pct === undefined || r.markup_pct === "" ? null : pctOf(r.markup_pct, `${pool} markup`), note: String(r.note || "").slice(0, 200) };
+      })
+      .sort((a, b) => a.pool.localeCompare(b.pool) || a.from.localeCompare(b.from));
+  }
+  if (body?.passThroughVatRecovery !== undefined) {
+    next.passThroughVatRecovery = datedList(body.passThroughVatRecovery, "pass-through VAT recovery").map((r) => {
+      if (!["STABYL-PAY", "SETTYL", "STABYL-INC"].includes(r.company)) throw new ApiError(400, "Each VAT recovery entry needs company: STABYL-PAY, SETTYL or STABYL-INC");
+      if (!PASS_THROUGH_COSTS.includes(r.cost)) throw new ApiError(400, `cost must be one of ${PASS_THROUGH_COSTS.join(", ")}`);
+      return { from: r.from, company: r.company, cost: r.cost, pct: pctOf(r.pct, `VAT recovery on ${r.cost}`), note: String(r.note || "").slice(0, 200) };
+    });
+  }
+}
+export function otcChargesPut(body, actor = null) {
   const s = S();
-  const next = { ...otcCharges(s) };
+  const before = otcCharges(s);
+  const next = { ...before };
+  cleanTransferPricing(body, next);
   const pct = (k) => {
     if (body?.[k] === undefined) return;
     const v = Number(body[k]);
@@ -4635,9 +4845,63 @@ export function otcChargesPut(body) {
       })
       .sort((a, b) => a.from.localeCompare(b.from));
   }
+  // History: each change, what it was and what it became (the dated lists keep their own past too)
+  const changed = Object.keys(next).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]));
+  if (changed.length) {
+    const hist = (s.settings.otcChargesHistory ||= []);
+    const at = now();
+    for (const k of changed) hist.push({ at, by: actor, key: k, from: before[k] ?? null, to: next[k], ...(body?.note ? { note: String(body.note).slice(0, 500) } : {}) });
+    if (hist.length > 1000) hist.splice(0, hist.length - 1000);
+  }
   s.settings.otcCharges = next;
   store.save();
   return next;
+}
+export const otcChargesHistory = ({ key } = {}) => (S().settings.otcChargesHistory || []).filter((h) => !key || h.key === key).slice().reverse();
+
+// C4's settlement fee % from the year's figures (report §14, Step 4): budget × (1 + markup) ÷ the
+// expected margin. Without a budget, the year before as the base: Settyl's cost base and the C4
+// margins on trades that made a gain, from the ledger.
+export function settlementFeeProposal({ year, markup_pct, budget_cost_ngn, expected_margin_ngn } = {}) {
+  const y = /^\d{4}$/.test(String(year || "")) ? String(year) : String(Number(now().slice(0, 4)) + 1);
+  const base = String(Number(y) - 1);
+  const live = liveJournals();
+  const tu = tp.trueUpProposal(live, base);
+  const margins = r2(live.filter((j) => j.event_type === tp.EV.C4 && String(j.value_date).slice(0, 4) === base).reduce((s, j) => s + Math.max(0, ngn(j.payload?.amount_ngn)), 0));
+  const terms = settlementFeeOn(`${y}-01-01`, otcCharges());
+  const markup = hasValue(markup_pct) ? Number(markup_pct) : terms ? terms.markup_pct : 8;
+  const cost = hasValue(budget_cost_ngn) ? Number(budget_cost_ngn) : tu.cost_base_ngn;
+  const margin = hasValue(expected_margin_ngn) ? Number(expected_margin_ngn) : margins;
+  const fee = margin > 0 ? Math.round(((cost * (1 + markup / 100)) / margin) * 1000000) / 10000 : null;
+  return { year: y, based_on: base, cost_base_ngn: r2(cost), markup_pct: markup, expected_margin_ngn: r2(margin), fee_pct: fee, cost_base_note: tp.costBaseNote, in_force: terms };
+}
+
+// Every intercompany charge in a year, by company pair, type and month: the base of the local file
+export function intercompanyExport({ year, format } = {}) {
+  const y = /^\d{4}$/.test(String(year || "")) ? String(year) : now().slice(0, 4);
+  const rows = tp.icChargesExport(S().journals.filter(inThisLedger), y);
+  const totals = {};
+  for (const r of rows) {
+    const k = `${r.pair}|${r.type}|${r.currency}`;
+    totals[k] ||= { pair: r.pair, type: r.type, currency: r.currency, amount: 0, journals: 0 };
+    totals[k].amount = r2(totals[k].amount + r.amount);
+    totals[k].journals++;
+  }
+  return { year: y, rows, totals: Object.values(totals), ...(format === "csv" ? { csv: tp.icChargesCsv(rows) } : {}) };
+}
+
+// One-off settings changes the transfer-pricing policy makes (report §14), applied once at start-up
+// and recorded in the Tax page's history: Settyl's settlement income (40510, C4 / C5 / C5T) is an
+// exported service to Stabyl Payments in Canada, zero-rated (NG-EXPORT), not 7.5% VAT.
+export function applyPolicySettings(actor = "system:transfer-pricing") {
+  const s = S();
+  s.settings ||= {};
+  const done = (s.settings.policyApplied ||= {});
+  if (done["tp-ng-export-40510"]) return [];
+  const out = setTaxDefaults(s, { company: "SETTYL", changes: [{ account_no: "40510", tax_code: "NG-EXPORT" }], note: "Transfer-pricing policy (report §14, Step 3): Settyl's settlement service to Stabyl Payments is an exported service (NTA 2025 s.202), zero-rated" }, actor);
+  done["tp-ng-export-40510"] = now();
+  store.save();
+  return out.changed;
 }
 
 export const controlSettingsGet = () => ctl.controlSettings(S());

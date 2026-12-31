@@ -210,7 +210,9 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
       // A DFNS wallet line is in the hot wallet unless the rule puts it in the treasury wallet
       if (DFNS_WALLETS.includes(acct.no) && !dims.WALLET) dims.WALLET = "HOT";
       const lineProduct = dims.PRODUCT || product;
-      for (const code of requiredDims(acct, lineProduct)) {
+      // A line no trade or route caused (P7's idle interest: raw.unattributed) carries no ROUTE or
+      // CORRIDOR; the management view shows it on the "not attributed" line
+      for (const code of requiredDims(acct, lineProduct).filter((c) => !(raw.unattributed && (c === "ROUTE" || c === "CORRIDOR")))) {
         if (!dims[code]) docErrors.push(`${label} · ${acct.no} ${acct.name}: ${code} is mandatory`);
         else if (!isValidDimValue(code, dims[code])) docErrors.push(`${label} · ${acct.no}: "${dims[code]}" is not a valid ${code} value`);
       }
@@ -232,6 +234,7 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
         credit: raw.side === "C" ? lcy : 0,
         dims,
         ic_partner: raw.ic_partner || null,
+        ...(raw.unattributed ? { unattributed: true } : {}),
         // A fixed commitment's part of a cost line (the Bridge minimum's shortfall), debit positive, in LCY
         ...(raw.commitment_usd != null && company.lcy === "USD" ? { commitment_usd: r2(raw.commitment_usd) } : {}),
       };
@@ -242,7 +245,14 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
       // A WHT line is posted by the rule itself; the engine checks it against the gross it names.
       const code = taxCodeFor(raw, company.id, acct.no, taxDefaults);
       let taxLine = null;
-      if (code) {
+      // A self-accounted VAT line (VAT on an imported service: raw.self_accounted "input" or "output")
+      // is posted by the rule itself, at its amount; the engine only tags it, and BC gets no tax fields
+      if (code && raw.self_accounted) {
+        const tc = taxCodeOf(company.id, code);
+        if (!tc || tc.kind !== "tax") docErrors.push(`${label} · ${acct.no}: self-accounted tax needs a VAT code of ${company.name}'s, not ${code}`);
+        else if (acct.no !== (raw.self_accounted === "output" ? tc.payable : tc.receivable)) docErrors.push(`${label} · ${acct.no}: ${tc.code} ${raw.self_accounted} tax posts to ${raw.self_accounted === "output" ? tc.payable : tc.receivable}`);
+        else Object.assign(line, { tax_code: tc.code, tax_kind: "tax", tax_direction: raw.self_accounted, tax_self_accounted: true, tax_base_amount: raw.tax_base != null ? r2(raw.tax_base) : null });
+      } else if (code) {
         const tc = taxCodeOf(company.id, code);
         if (!tc) {
           docErrors.push(`${label} · ${acct.no}: tax code ${code} is not one of ${company.name}'s (${taxCodesFor(company.id).map((t) => t.code).join(", ") || "none"})`);
@@ -339,7 +349,10 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
     }
   }
 
-  if (!documents.length && !rule.memoOnly) errors.push(`Rule ${rule.code} produced no documents`);
+  // A rule may record an event without posting (memoOnly), always or for one event (P5 that only
+  // releases a trade's earmark: out.memoOnly)
+  const memoOnly = !!(rule.memoOnly || (out.memoOnly && !documents.length));
+  if (!documents.length && !memoOnly) errors.push(`Rule ${rule.code} produced no documents`);
 
-  return { rule, product, documents, errors, warnings, memo: out.memo || null, headline: out.headline || null, route, corridor, documentNo, memoOnly: !!rule.memoOnly, tradeDocument: !!trade, chosenDocumentNo: !trade && !!out.documentNo, stage, fill };
+  return { rule, product, documents, errors, warnings, memo: out.memo || null, headline: out.headline || null, route, corridor, documentNo, memoOnly, tradeDocument: !!trade, chosenDocumentNo: !trade && !!out.documentNo, stage, fill };
 }

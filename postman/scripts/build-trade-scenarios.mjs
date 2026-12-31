@@ -388,10 +388,10 @@ pm.test("Gross P&L = fee − charges (no fill)", () => pm.expect(row.gross_pnl).
   {
     id: "15",
     name: "15 Pre-funded",
-    description: "Settyl draws on the KongaPay facility (P1) and pays LP01 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the facility repaid with the interest posted (P5) and that interest recharged to Stabyl Payments with the 5% markup (P7). The P6 job (POST /jobs/facility-interest, run here for the trade; the server also runs it daily) accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
+    description: "Settyl earmarks part of the KongaPay facility for the trade (P1, recorded with no G/L entry: P0 booked the loan) and pays LP01 from 10131 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the earmark released and the interest paid (P5; the 25010 principal stays, since the facility isn't repaid to KongaPay) and that interest recharged to Stabyl Payments at cost, grossed up for the 12.5% Canadian withholding (P7, the applied-interest line only). The P6 job (POST /jobs/facility-interest, run here for the trade; the server also runs it daily) accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
     steps: [
       step("C1 Rate locked", "otc.rate_agreed", "d0", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", corridor: "NGN-USD", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "{{d1}}" }, { save: { t15: "payload.trade_id" } }),
-      step("P1 Facility drawdown for the trade", "otc.facility_drawdown", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, { checks: [["Dr 10131 (Settyl)", "dr('10131','SETTYL')", 9896549.25]] }),
+      step("P1 Facility earmarked for the trade (no G/L entry)", "otc.facility_drawdown", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, { expect: "recorded", checks: [["nothing posted", "has('25010') || has('10131')", false]] }),
       step("P2 LP01 pre-funded from the facility", "otc.prefunded_funding", "d0", { trade_id: "{{t15}}", amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01" }, { checks: [["interest enrolled (P6)", "r.resent ? true : !!r.interest_schedule && !(r.interest_schedule.problems || []).length", true]] }), // a resent P2's journal has no schedule: the P6 requests below check the enrolment
       step("C3 Conversion, pre-funded (11010)", "otc.conversion_executed", "d0", { trade_id: "{{t15}}", ...TEN_M, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", prefunded: true }, { checks: [["Dr 11010 receivable", "dr('11010')", 10005000]] }),
       step("B2-direct LP01 pays out", "otc.lp_confirmed", "d0", { trade_id: "{{t15}}", usd_amount: USD_TEN_M, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT" }),
@@ -413,7 +413,15 @@ pm.collectionVariables.set("p6Total", String(total));
 console.log("P6", p6.length, "days, NGN", total);`,
       }),
       step("P5 Facility repaid with the interest", "otc.facility_repaid", "d2", { trade_id: "{{t15}}", amount_ngn: 9896549.25, interest_ngn: "{{p6Total}}", facility_ref: "KPAY/ICL/2026/001" }, { checks: [["no interest left owing", "(r.warnings || []).some((w) => /is owed/.test(w))", false]] }),
-      step("P7 Cost of funds recharged", "otc.cost_of_funds_recharge", "d2", { period: "{{period}}", interest_ngn: "{{p6Total}}", markup_pct: 5, route: "B-DIRECT", corridor: "NGN-USD" }, { checks: [["recharged to Stabyl Payments", "(r.documents || []).some((d) => d.company === 'STABYL-PAY')", true]] }),
+      // The trade's interest only: idle interest and handling are left at 0 here (folder 18 previews the month's P7)
+      step("P7 Cost of funds recharged (at cost, grossed up for Part XIII)", "otc.cost_of_funds_recharge", "d2", { period: "{{period}}", allocations: [{ route: "B-DIRECT", corridor: "NGN-USD", interest_ngn: "{{p6Total}}" }], idle_interest_ngn: 0, handling_cost_ngn: 0 }, {
+        checks: [
+          ["recharged to Stabyl Payments", "(r.documents || []).some((d) => d.company === 'STABYL-PAY')", true],
+          ["Settyl's 40520 = interest ÷ (1 − 12.5%)", "Math.abs(cr('40520', 'SETTYL') - Math.round(Number(pm.collectionVariables.get('p6Total')) / 0.875 * 100) / 100) < 0.011", true],
+          ["Part XIII tax on 20180", "has('20180')", true],
+          ["Settyl's 11970 + 13012 = 40520", "Math.abs(dr('11970', 'SETTYL') + dr('13012', 'SETTYL') - cr('40520', 'SETTYL')) < 0.011", true],
+        ],
+      }),
     ],
   },
   {
@@ -477,6 +485,93 @@ for (const ccy of ["EUR", "GBP"]) {
     steps: [
       step("C5 Settlement service fee", "otc.settlement_service_fee", "d2", { period: "{{period}}" }, { checks: [["split across the month's routes (a 50150 line each)", "lines('50150', 'STABYL-PAY').length > 1", true], ["every 50150 line has ROUTE and CORRIDOR", "lines('50150', 'STABYL-PAY').every((l) => l.dims && l.dims.ROUTE && l.dims.CORRIDOR)", true]] }),
       step("ICR Stabyl, Inc. shared costs recharged", "ic.shared_cost_recharge", "d2", { period: "{{period}}", amount_usd: 2500, description: "Mercury account, US compliance and payroll" }, { checks: [["Stabyl, Inc. Dr 61020 its cost", "dr('61020', 'STABYL-INC')", 2500], ["Stabyl, Inc. Cr 10510", "cr('10510', 'STABYL-INC')", 2500], ["Stabyl, Inc. 13011 = 40530", "dr('13011', 'STABYL-INC') === cr('40530', 'STABYL-INC') && cr('40530', 'STABYL-INC') >= 2500", true], ["Stabyl Payments 61010 = 13016 = 40530", "dr('61010', 'STABYL-PAY') === cr('13016', 'STABYL-PAY') && dr('61010', 'STABYL-PAY') === cr('40530', 'STABYL-INC')", true]] }),
+    ],
+  },
+  {
+    id: "18",
+    name: "18 Transfer pricing (report §14)",
+    description: "The intercompany charges of report §14, previewed (nothing posts) except the Stabyl, Inc. recharge to Settyl. P0 books the KongaPay facility once, its form proposing what 25010 is missing. P6I accrues idle interest daily (the interest schedule posts it). P7's form proposes the month's applied (P6) and idle (P6I) interest. From 2027 the settlement fee is charged at C4 and C5 is refused. C5T trues the year up in December. ICR splits a pool's cost to Settyl as an imported service (10% WHT, 7.5% self-accounted VAT). ICB is D23, Bridge's GBP cost recharged to Stabyl, Inc. at cost. Then the settings history, next year's fee proposal and the year's intercompany export.",
+    steps: [
+      call('P0 Facility disbursed: the form proposes what 25010 is missing', "POST", "/events/preview", {
+        body: { event_type: 'otc.facility_disbursed', external_id: "PM-SC-18-FACILITY_DISBURSED-{{runTag}}", value_date: '{{d0}}', payload: { facility_ref: "KPAY/ICL/2026/001" } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+// Booked once: on an environment where 25010 already holds the facility it is refused, saying so
+pm.test("proposes the shortfall, or says the facility is booked", () => pm.expect(errs ? /already holds the whole facility/.test(errs) : Number(r.payload.amount_ngn) > 0, errs).to.eql(true));
+if (!errs) pm.test("Dr 10131 / Cr 25010", () => pm.expect(ln("25010", "SETTYL").length).to.eql(1));`,
+      }),
+      call("P6I Idle interest for the day (proposed from 25010 and the day's P6)", "POST", "/events/preview", {
+        body: { event_type: 'otc.facility_idle_interest', external_id: "PM-SC-18-FACILITY_IDLE_INTEREST-{{runTag}}", value_date: '{{d0}}', payload: {} },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+// The schedule normally posts the day already: then the preview is refused as a duplicate
+pm.test("accrued, or refused as already accrued", () => pm.expect(errs ? /already accrued|disbursement \(P0\)/.test(errs) : ln("70110", "SETTYL").length === 1, errs).to.eql(true));
+if (!errs) pm.test("70110 has no route (not attributed)", () => pm.expect(ln("70110", "SETTYL")[0].dims.ROUTE).to.be.undefined);`,
+      }),
+      call("P7 The month's cost of funds: the idle interest proposed from the month's P6I", "POST", "/events/preview", {
+        body: { event_type: 'otc.cost_of_funds_recharge', external_id: "PM-SC-18-COST_OF_FUNDS_RECHARGE-{{runTag}}", value_date: '{{d2}}', payload: { period: "{{period}}", allocations: [{ route: "B-DIRECT", corridor: "NGN-USD", interest_ngn: 1000 }], handling_cost_ngn: 100000 } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("handling at cost + 5%, not attributed", () => { const h = ln("40520", "SETTYL").find((l) => /handling/.test(l.description)); pm.expect(h && h.credit).to.be.closeTo(105000, 0.011); pm.expect(h.unattributed).to.eql(true); });
+pm.test("Part XIII withholding on the interest", () => pm.expect(ln("20180", "STABYL-PAY").length).to.eql(1));`,
+      }),
+      call('C5 in 2027 is refused (the settlement fee is charged at C4)', "POST", "/events/preview", {
+        body: { event_type: 'otc.settlement_service_fee', external_id: "PM-SC-18-SETTLEMENT_SERVICE_FEE-{{runTag}}", value_date: '2027-01-31', payload: { period: "2027-01", amount_ngn: 1250000 } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("refused", () => pm.expect(errs).to.match(/settlement fee/i));`,
+      }),
+      call('C5T Settlement fee true-up for the year (proposed from the ledger)', "POST", "/events/preview", {
+        pre: `pm.collectionVariables.set("tpYear", String(pm.collectionVariables.get("period")).slice(0, 4));`,
+        body: { event_type: 'otc.settlement_fee_true_up', external_id: "PM-SC-18-SETTLEMENT_FEE_TRUE_UP-{{runTag}}", value_date: '{{d2}}', payload: { year: "{{tpYear}}", route: "B-DIRECT", corridor: "NGN-USD" } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("proposed, or already trued up", () => pm.expect(!errs || /already trues up|nothing to true up|no difference/i.test(errs), errs).to.eql(true));
+if (!errs) pm.test("on 40510 (Settyl) and 50150 (Stabyl Payments)", () => { pm.expect(ln("40510", "SETTYL").length).to.be.above(0); pm.expect(ln("50150", "STABYL-PAY").length).to.be.above(0); });`,
+      }),
+      call("ICB Bridge's GBP cost recharged to Stabyl, Inc. at cost (D23)", "POST", "/events/preview", {
+        body: { event_type: 'ic.bridge_cost_recharge', external_id: "PM-SC-18-BRIDGE_COST_RECHARGE-{{runTag}}", value_date: '{{d2}}', payload: { fee_usd: 120, period: "{{period}}", corridor: "NGN-GBP", route: "B-INC" } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("Stabyl Payments Cr 50130, Stabyl, Inc. Dr 50130", () => { pm.expect(ln("50130", "STABYL-PAY").length).to.eql(1); pm.expect(ln("50130", "STABYL-INC").length).to.eql(1); });`,
+      }),
+      step("ICR TECH pool split 80/20, Settyl's share an imported service", "ic.shared_cost_recharge", "d2", { period: "{{period}}", pool: "TECH", amount_usd: 1000, recipients: { "STABYL-PAY": 80, SETTYL: 20 }, description: "Cloud hosting and tooling" }, {
+        checks: [
+          ["Stabyl, Inc. Dr 61020 its cost", "dr('61020', 'STABYL-INC')", 1000],
+          ["Stabyl Payments 61010 USD 840 (80% + 5%)", "dr('61010', 'STABYL-PAY')", 840],
+          ["Settyl withholds 10% (20170)", "has('20170')", true],
+          ["Settyl self-accounts the VAT (11960 = 20165)", "has('20165') && dr('11960', 'SETTYL') === cr('20165', 'SETTYL')", true],
+          ["Stabyl, Inc. 11975 = the WHT", "dr('11975', 'STABYL-INC')", 21],
+        ],
+      }),
+      call("Transfer-pricing settings history", "GET", "/settings/otc-charges/history", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+pm.test("a list", () => pm.expect(pm.response.json().data).to.be.an("array"));` }),
+      call("Next year's settlement fee proposed from this year", "GET", "/transfer-pricing/settlement-fee-proposal?year={{nextYear}}", {
+        pre: `pm.collectionVariables.set("nextYear", String(Number(String(pm.collectionVariables.get("period")).slice(0, 4)) + 1));`,
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+pm.test("cost base, markup and margins", () => { pm.expect(r.cost_base_ngn).to.be.a("number"); pm.expect(r.markup_pct).to.be.a("number"); pm.expect(r.expected_margin_ngn).to.be.a("number"); });`,
+      }),
+      call("The year's intercompany charges (local file export)", "GET", "/intercompany/export?year={{nextYear}}", {
+        pre: `pm.collectionVariables.set("nextYear", String(Number(String(pm.collectionVariables.get("period")).slice(0, 4))));`,
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const rows = pm.response.json().rows || [];
+pm.test("this run's Settyl recharge is in it", () => pm.expect(rows.some((x) => x.pair === "STABYL-INC → SETTYL" && x.type === "Shared services (ICR)")).to.eql(true));`,
+      }),
     ],
   },
 ];

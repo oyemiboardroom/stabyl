@@ -18,7 +18,8 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 // revenue accounts (output tax) and expense accounts (input tax) take one; WHT codes never, since a
 // rule posts WHT itself. A change applies to journals built after it, not to ones already staged.
 export const TAX_DEFAULT_CATEGORIES = ["revenue", "expense"];
-const defaultCodesFor = (company) => taxCodesFor(company).filter((t) => t.kind !== "wht");
+// WHT and self-accounted VAT are posted by rules themselves, so they can't be an account's default
+const defaultCodesFor = (company) => taxCodesFor(company).filter((t) => t.kind !== "wht" && !t.selfAccounted);
 const taxCompany = (company) => {
   if (!TAX_CODES[company]) throw fail(400, `company must be one of ${Object.keys(TAX_CODES).join(", ")}`);
   return companyById(company);
@@ -49,7 +50,7 @@ export function taxDefaultsView(state, company = "STABYL-PAY") {
       source: Object.prototype.hasOwnProperty.call(set, a.no) ? "setting" : "built-in",
     }));
   const history = (state?.settings?.taxDefaultsHistory || []).filter((h) => h.company === company).slice().reverse();
-  return { company, company_name: c.name, codes: defaultCodesFor(company).map(({ code, name, rate, exempt }) => ({ code, name, rate, exempt })), accounts, history };
+  return { company, company_name: c.name, codes: defaultCodesFor(company).map(({ code, name, rate, exempt, zeroRated }) => ({ code, name, rate, exempt, zero_rated: !!zeroRated })), accounts, history };
 }
 const taxAccountsFor = (company) => ACCOUNTS.filter((a) => a.type === "Posting" && TAX_DEFAULT_CATEGORIES.includes(a.category) && a.companies.includes(company));
 // changes: [{ account_no, tax_code }] with tax_code a code, or null for no default; or
@@ -111,7 +112,7 @@ export function taxLines(state, { company, from, to, inLedger = () => true }) {
       for (const l of d.lines || []) {
         if (!l.tax_code) continue;
         const credit = (l.credit || 0) - (l.debit || 0);
-        const role = l.tax_kind === "wht" ? (l.tax_direction === "suffered" ? "wht_suffered" : "wht_deducted") : l.tax_of ? (l.tax_direction === "output" ? "output_tax" : "input_tax") : l.tax_direction === "output" ? "supply" : "purchase";
+        const role = l.tax_kind === "wht" ? (l.tax_direction === "suffered" ? "wht_suffered" : "wht_deducted") : l.tax_of || l.tax_self_accounted ? (l.tax_direction === "output" ? "output_tax" : "input_tax") : l.tax_direction === "output" ? "supply" : "purchase";
         const sign = ["supply", "output_tax", "wht_deducted"].includes(role) ? 1 : -1;
         rows.push({
           journal_id: j.id,
@@ -160,7 +161,7 @@ export function taxReport(state, { company, from, to, inLedger } = {}) {
   for (const l of lines) {
     if (!byCode.has(l.tax_code)) {
       const tc = taxCodeOf(company, l.tax_code);
-      byCode.set(l.tax_code, { code: l.tax_code, name: tc?.name || l.tax_code, kind: tc?.kind || "tax", rate: tc?.rate ?? null, exempt: !!tc?.exempt, lcy: blank(), ...(rc ? { [rc.toLowerCase()]: blank() } : {}), lines: 0 });
+      byCode.set(l.tax_code, { code: l.tax_code, name: tc?.name || l.tax_code, kind: tc?.kind || "tax", rate: tc?.rate ?? null, exempt: !!tc?.exempt, zero_rated: !!tc?.zeroRated, lcy: blank(), ...(rc ? { [rc.toLowerCase()]: blank() } : {}), lines: 0 });
     }
     const row = byCode.get(l.tax_code);
     const f = ROLE_FIELD[l.role];
@@ -174,6 +175,8 @@ export function taxReport(state, { company, from, to, inLedger } = {}) {
   const sum = (key, pick = () => true, field = "lcy") => r2(codes.filter(pick).reduce((s, x) => s + (x[field]?.[key] || 0), 0));
   const totalsIn = (field) => ({
     taxable_supplies: sum("supplies", (x) => x.kind === "tax" && !x.exempt, field),
+    // of which zero-rated (exported services, NG-EXPORT): taxable at 0%, input VAT still reclaimable
+    zero_rated_supplies: sum("supplies", (x) => x.kind === "tax" && x.zero_rated, field),
     exempt_supplies: sum("supplies", (x) => x.kind === "tax" && x.exempt, field),
     output_tax: sum("output_tax", undefined, field),
     purchases: sum("purchases", (x) => x.kind === "tax", field),

@@ -91,7 +91,7 @@ const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
  * has no BC tax fields). gross: the line's Amount must include the tax (bcConfig.taxAmountBasis).
  */
 export function taxFieldsFor(l, companyId) {
-  if (!bcConfig.sendTax || !l.tax_code || l.tax_kind !== "tax" || l.tax_of) return null;
+  if (!bcConfig.sendTax || !l.tax_code || l.tax_kind !== "tax" || l.tax_of || l.tax_self_accounted) return null;
   const tc = taxCodeOf(companyId, l.tax_code);
   if (!tc) return null;
   const groups = Object.fromEntries(Object.entries(bcConfig.taxPostingGroups).filter(([, v]) => v));

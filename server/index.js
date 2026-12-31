@@ -35,6 +35,7 @@ const ready = () =>
       seed();
     }
     auth.ensureUsers(); // first start: the console's users, an admin and the technical user
+    svc.applyPolicySettings(); // once: the transfer-pricing policy's settings changes (report §14)
     if (!process.env.VERCEL) {
       for (const j of store.get().journals.filter((x) => x.status === "posting")) {
         j.status = "failed";
@@ -129,7 +130,12 @@ route("PUT", "/api/v1/settings", ({ body }) => {
 });
 // OTC charges: KongaPay payout fee schedule, recharge markups, Settyl's monthly service fee
 route("GET", "/api/v1/settings/otc-charges", () => svc.otcCharges());
-route("PUT", "/api/v1/settings/otc-charges", ({ body }) => svc.otcChargesPut(body));
+route("PUT", "/api/v1/settings/otc-charges", ({ body, actor }) => svc.otcChargesPut(body, actor));
+route("GET", "/api/v1/settings/otc-charges/history", ({ query }) => ({ data: svc.otcChargesHistory(query) }));
+// Transfer pricing (report §14): the settlement fee % proposed from a year's figures, and every
+// intercompany charge of a year by company pair, type and month (format=csv adds the CSV)
+route("GET", "/api/v1/transfer-pricing/settlement-fee-proposal", ({ query }) => svc.settlementFeeProposal(query));
+route("GET", "/api/v1/intercompany/export", ({ query }) => svc.intercompanyExport(query));
 route("GET", "/api/v1/rules", () => svc.rulesCatalog());
 route("GET", "/api/v1/rules/:code", ({ params }) => svc.rulesCatalog().find((r) => r.code === params.code) || svc.ruleSample(params.code));
 

@@ -11831,7 +11831,7 @@
     },
     {
       "name": "15 Pre-funded",
-      "description": "Settyl draws on the KongaPay facility (P1) and pays LP01 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the facility repaid with the interest posted (P5) and that interest recharged to Stabyl Payments with the 5% markup (P7). The P6 job (POST /jobs/facility-interest, run here for the trade; the server also runs it daily) accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
+      "description": "Settyl earmarks part of the KongaPay facility for the trade (P1, recorded with no G/L entry: P0 booked the loan) and pays LP01 from 10131 before the client pays (P2; posting it enrols the trade in the daily facility interest, P6). The C3 books a client receivable (11010). The client pays in two parts (P3, P3B), the naira is released to own funds (P4), the margin remitted (C4), the earmark released and the interest paid (P5; the 25010 principal stays, since the facility isn't repaid to KongaPay) and that interest recharged to Stabyl Payments at cost, grossed up for the 12.5% Canadian withholding (P7, the applied-interest line only). The P6 job (POST /jobs/facility-interest, run here for the trade; the server also runs it daily) accrues to today, so a back-dated run accrues a day or two past P5's date; P5 and P7 take what was posted.",
       "item": [
         {
           "name": "C1 Rate locked",
@@ -11905,7 +11905,7 @@
           }
         },
         {
-          "name": "P1 Facility drawdown for the trade",
+          "name": "P1 Facility earmarked for the trade (no G/L entry)",
           "event": [
             {
               "listen": "test",
@@ -11926,7 +11926,7 @@
                   "const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);",
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
-                  "pm.test(\"Dr 10131 (Settyl)\", () => pm.expect(dr('10131','SETTYL')).to.eql(9896549.25));",
+                  "pm.test(\"nothing posted\", () => pm.expect(has('25010') || has('10131')).to.eql(false));",
                   "}",
                   "if (!pm.response || !pm.response.code) {} // no response: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -11952,6 +11952,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "X-Scenario-Expect",
+                "value": "recorded"
               }
             ],
             "body": {
@@ -12636,7 +12640,7 @@
           }
         },
         {
-          "name": "P7 Cost of funds recharged",
+          "name": "P7 Cost of funds recharged (at cost, grossed up for Part XIII)",
           "event": [
             {
               "listen": "test",
@@ -12658,6 +12662,9 @@
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"recharged to Stabyl Payments\", () => pm.expect((r.documents || []).some((d) => d.company === 'STABYL-PAY')).to.eql(true));",
+                  "pm.test(\"Settyl's 40520 = interest ÷ (1 − 12.5%)\", () => pm.expect(Math.abs(cr('40520', 'SETTYL') - Math.round(Number(pm.collectionVariables.get('p6Total')) / 0.875 * 100) / 100) < 0.011).to.eql(true));",
+                  "pm.test(\"Part XIII tax on 20180\", () => pm.expect(has('20180')).to.eql(true));",
+                  "pm.test(\"Settyl's 11970 + 13012 = 40520\", () => pm.expect(Math.abs(dr('11970', 'SETTYL') + dr('13012', 'SETTYL') - cr('40520', 'SETTYL')) < 0.011).to.eql(true));",
                   "}",
                   "if (!pm.response || !pm.response.code) {} // no response: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -12687,7 +12694,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.cost_of_funds_recharge\",\n  \"external_id\": \"PM-SC-15-P7-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\",\n    \"interest_ngn\": \"{{p6Total}}\",\n    \"markup_pct\": 5,\n    \"route\": \"B-DIRECT\",\n    \"corridor\": \"NGN-USD\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.cost_of_funds_recharge\",\n  \"external_id\": \"PM-SC-15-P7-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\",\n    \"allocations\": [\n      {\n        \"route\": \"B-DIRECT\",\n        \"corridor\": \"NGN-USD\",\n        \"interest_ngn\": \"{{p6Total}}\"\n      }\n    ],\n    \"idle_interest_ngn\": 0,\n    \"handling_cost_ngn\": 0\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -14552,6 +14559,518 @@
               ]
             },
             "description": "ic.shared_cost_recharge — posts to Business Central."
+          }
+        }
+      ]
+    },
+    {
+      "name": "18 Transfer pricing (report §14)",
+      "description": "The intercompany charges of report §14, previewed (nothing posts) except the Stabyl, Inc. recharge to Settyl. P0 books the KongaPay facility once, its form proposing what 25010 is missing. P6I accrues idle interest daily (the interest schedule posts it). P7's form proposes the month's applied (P6) and idle (P6I) interest. From 2027 the settlement fee is charged at C4 and C5 is refused. C5T trues the year up in December. ICR splits a pool's cost to Settyl as an imported service (10% WHT, 7.5% self-accounted VAT). ICB is D23, Bridge's GBP cost recharged to Stabyl, Inc. at cost. Then the settings history, next year's fee proposal and the year's intercompany export.",
+      "item": [
+        {
+          "name": "P0 Facility disbursed: the form proposes what 25010 is missing",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "// Booked once: on an environment where 25010 already holds the facility it is refused, saying so",
+                  "pm.test(\"proposes the shortfall, or says the facility is booked\", () => pm.expect(errs ? /already holds the whole facility/.test(errs) : Number(r.payload.amount_ngn) > 0, errs).to.eql(true));",
+                  "if (!errs) pm.test(\"Dr 10131 / Cr 25010\", () => pm.expect(ln(\"25010\", \"SETTYL\").length).to.eql(1));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.facility_disbursed\",\n  \"external_id\": \"PM-SC-18-FACILITY_DISBURSED-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"facility_ref\": \"KPAY/ICL/2026/001\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "P6I Idle interest for the day (proposed from 25010 and the day's P6)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "// The schedule normally posts the day already: then the preview is refused as a duplicate",
+                  "pm.test(\"accrued, or refused as already accrued\", () => pm.expect(errs ? /already accrued|disbursement (P0)/.test(errs) : ln(\"70110\", \"SETTYL\").length === 1, errs).to.eql(true));",
+                  "if (!errs) pm.test(\"70110 has no route (not attributed)\", () => pm.expect(ln(\"70110\", \"SETTYL\")[0].dims.ROUTE).to.be.undefined);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.facility_idle_interest\",\n  \"external_id\": \"PM-SC-18-FACILITY_IDLE_INTEREST-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "P7 The month's cost of funds: the idle interest proposed from the month's P6I",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "pm.test(\"no errors\", () => pm.expect(errs).to.eql(\"\"));",
+                  "pm.test(\"handling at cost + 5%, not attributed\", () => { const h = ln(\"40520\", \"SETTYL\").find((l) => /handling/.test(l.description)); pm.expect(h && h.credit).to.be.closeTo(105000, 0.011); pm.expect(h.unattributed).to.eql(true); });",
+                  "pm.test(\"Part XIII withholding on the interest\", () => pm.expect(ln(\"20180\", \"STABYL-PAY\").length).to.eql(1));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.cost_of_funds_recharge\",\n  \"external_id\": \"PM-SC-18-COST_OF_FUNDS_RECHARGE-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\",\n    \"allocations\": [\n      {\n        \"route\": \"B-DIRECT\",\n        \"corridor\": \"NGN-USD\",\n        \"interest_ngn\": 1000\n      }\n    ],\n    \"handling_cost_ngn\": 100000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "C5 in 2027 is refused (the settlement fee is charged at C4)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "pm.test(\"refused\", () => pm.expect(errs).to.match(/settlement fee/i));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.settlement_service_fee\",\n  \"external_id\": \"PM-SC-18-SETTLEMENT_SERVICE_FEE-{{runTag}}\",\n  \"value_date\": \"2027-01-31\",\n  \"payload\": {\n    \"period\": \"2027-01\",\n    \"amount_ngn\": 1250000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "C5T Settlement fee true-up for the year (proposed from the ledger)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"tpYear\", String(pm.collectionVariables.get(\"period\")).slice(0, 4));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "pm.test(\"proposed, or already trued up\", () => pm.expect(!errs || /already trues up|nothing to true up|no difference/i.test(errs), errs).to.eql(true));",
+                  "if (!errs) pm.test(\"on 40510 (Settyl) and 50150 (Stabyl Payments)\", () => { pm.expect(ln(\"40510\", \"SETTYL\").length).to.be.above(0); pm.expect(ln(\"50150\", \"STABYL-PAY\").length).to.be.above(0); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"otc.settlement_fee_true_up\",\n  \"external_id\": \"PM-SC-18-SETTLEMENT_FEE_TRUE_UP-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"year\": \"{{tpYear}}\",\n    \"route\": \"B-DIRECT\",\n    \"corridor\": \"NGN-USD\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "ICB Bridge's GBP cost recharged to Stabyl, Inc. at cost (D23)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "pm.test(\"no errors\", () => pm.expect(errs).to.eql(\"\"));",
+                  "pm.test(\"Stabyl Payments Cr 50130, Stabyl, Inc. Dr 50130\", () => { pm.expect(ln(\"50130\", \"STABYL-PAY\").length).to.eql(1); pm.expect(ln(\"50130\", \"STABYL-INC\").length).to.eql(1); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"ic.bridge_cost_recharge\",\n  \"external_id\": \"PM-SC-18-BRIDGE_COST_RECHARGE-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"fee_usd\": 120,\n    \"period\": \"{{period}}\",\n    \"corridor\": \"NGN-GBP\",\n    \"route\": \"B-INC\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "ICR TECH pool split 80/20, Settyl's share an imported service",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function stepChecks(r) {",
+                  "const lines = (no, co) => (r.documents || []).filter((d) => !co || d.company === co).flatMap((d) => d.lines || []).filter((l) => l.account_no === no);",
+                  "// A line's amount as the rule booked it: with the GST/HST or VAT its account's default tax code",
+                  "// carved out of it added back (tax_fcy, in the line's currency), so the checks hold whatever the",
+                  "// Tax page's default codes are. drNet / crNet: the amount left on the account after the carve-out.",
+                  "const gross = (l) => Math.round((Math.abs(Number(l.amount_fcy ?? (l.debit || l.credit))) + Number(l.tax_fcy || 0)) * 100) / 100;",
+                  "const net = (l) => Math.abs(Number(l.amount_fcy ?? (l.debit || l.credit)));",
+                  "const sumOf = (ls, f) => Math.round(ls.reduce((s, l) => s + f(l), 0) * 100) / 100;",
+                  "const dr = (no, co) => sumOf(lines(no, co).filter((l) => l.debit > 0), gross);",
+                  "const cr = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), gross);",
+                  "const drNet = (no, co) => sumOf(lines(no, co).filter((l) => l.debit > 0), net);",
+                  "const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);",
+                  "const has = (no) => lines(no).length > 0;",
+                  "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
+                  "pm.test(\"Stabyl, Inc. Dr 61020 its cost\", () => pm.expect(dr('61020', 'STABYL-INC')).to.eql(1000));",
+                  "pm.test(\"Stabyl Payments 61010 USD 840 (80% + 5%)\", () => pm.expect(dr('61010', 'STABYL-PAY')).to.eql(840));",
+                  "pm.test(\"Settyl withholds 10% (20170)\", () => pm.expect(has('20170')).to.eql(true));",
+                  "pm.test(\"Settyl self-accounts the VAT (11960 = 20165)\", () => pm.expect(has('20165') && dr('11960', 'SETTYL') === cr('20165', 'SETTYL')).to.eql(true));",
+                  "pm.test(\"Stabyl, Inc. 11975 = the WHT\", () => pm.expect(dr('11975', 'STABYL-INC')).to.eql(21));",
+                  "}",
+                  "if (!pm.response || !pm.response.code) {} // no response: the collection's test sends it once more",
+                  "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
+                  "  // the first attempt reached the server and only its response was lost: check the journal it staged",
+                  "  const id = pm.response.json().error.journal_id;",
+                  "  const allowed = (pm.request.headers.get(\"X-Scenario-Expect\") || \"posted\").split(\",\");",
+                  "  console.log(pm.info.requestName + \": the lost attempt staged \" + id + \"; checking that journal\");",
+                  "  pm.sendRequest({ url: pm.variables.get(\"baseUrl\") + \"/journals/\" + id, method: \"GET\", header: { Authorization: \"Bearer \" + pm.variables.get(\"apiKey\") } }, (err, res) => {",
+                  "    pm.test(\"journal \" + id + \" read back\", () => { pm.expect(err).to.eql(null); pm.expect(res.code).to.eql(200); });",
+                  "    if (err || res.code !== 200) return;",
+                  "    const j = Object.assign(res.json(), { resent: true });",
+                  "    pm.test(\"ic.shared_cost_recharge\" + \" \" + allowed.join(\" or \") + \" (first attempt)\", () => pm.expect(allowed).to.include(j.status));",
+                  "    stepChecks(j);",
+                  "  });",
+                  "} else stepChecks(pm.response.json());"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"ic.shared_cost_recharge\",\n  \"external_id\": \"PM-SC-18-ICR-{{runTag}}\",\n  \"value_date\": \"{{d2}}\",\n  \"payload\": {\n    \"period\": \"{{period}}\",\n    \"pool\": \"TECH\",\n    \"amount_usd\": 1000,\n    \"recipients\": {\n      \"STABYL-PAY\": 80,\n      \"SETTYL\": 20\n    },\n    \"description\": \"Cloud hosting and tooling\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "ic.shared_cost_recharge — posts to Business Central."
+          }
+        },
+        {
+          "name": "Transfer-pricing settings history",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"a list\", () => pm.expect(pm.response.json().data).to.be.an(\"array\"));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/settings/otc-charges/history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "settings",
+                "otc-charges",
+                "history"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Next year's settlement fee proposed from this year",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"nextYear\", String(Number(String(pm.collectionVariables.get(\"period\")).slice(0, 4)) + 1));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"cost base, markup and margins\", () => { pm.expect(r.cost_base_ngn).to.be.a(\"number\"); pm.expect(r.markup_pct).to.be.a(\"number\"); pm.expect(r.expected_margin_ngn).to.be.a(\"number\"); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/transfer-pricing/settlement-fee-proposal?year={{nextYear}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfer-pricing",
+                "settlement-fee-proposal"
+              ],
+              "query": [
+                {
+                  "key": "year",
+                  "value": "{{nextYear}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "The year's intercompany charges (local file export)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"nextYear\", String(Number(String(pm.collectionVariables.get(\"period\")).slice(0, 4))));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json().rows || [];",
+                  "pm.test(\"this run's Settyl recharge is in it\", () => pm.expect(rows.some((x) => x.pair === \"STABYL-INC → SETTYL\" && x.type === \"Shared services (ICR)\")).to.eql(true));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/intercompany/export?year={{nextYear}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "intercompany",
+                "export"
+              ],
+              "query": [
+                {
+                  "key": "year",
+                  "value": "{{nextYear}}"
+                }
+              ]
+            }
           }
         }
       ]

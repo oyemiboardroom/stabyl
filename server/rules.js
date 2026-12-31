@@ -59,10 +59,43 @@ export const OTC_CHARGE_DEFAULTS = {
     { from: "2027-01-01", amount_ngn: 250 },
   ],
   kongapayFeeMarkupPct: 0, // Settyl's markup when it recharges the fee to Stabyl Payments (A1, B1, P2, C2R)
-  costOfFundsMarkupPct: 5, // P7: transfer-pricing markup on facility interest (D10)
-  serviceFeeMonthlyNgn: 1250000, // C5: Settyl's monthly settlement service fee
+  // P7 before section 14 of the report: a markup on the interest itself. Kept for history only: P7
+  // now recharges interest at cost and marks up the handling cost (costOfFundsHandlingMarkupPct).
+  costOfFundsMarkupPct: 5,
+  serviceFeeMonthlyNgn: 1250000, // C5: Settyl's monthly settlement service fee, until the fee at C4 starts (settlementFeeSchedule)
   cancellationFeeNgn: 25000, // C2R CANCELLED: the fee kept when a client cancels, if cancellation_fee_ngn is left out
-  facilityRatePct: 27, // P6: KongaPay facility interest, % a year, actual/365
+  facilityRatePct: 27, // P6 / P6I: KongaPay facility interest, % a year, actual/365
+  facilitySizeNgn: 2000000000, // P0: the KongaPay facility disbursed to Settyl, booked once on 25010
+  facilityDisbursedOn: "2026-11-01", // P6I: idle interest runs from this day
+  // P7: Settyl's own cost of arranging and running the funding is recharged with this markup; the
+  // interest itself (applied and idle) at cost (report §14, Step 2)
+  costOfFundsHandlingMarkupPct: 5,
+  // P7: Canadian Part XIII withholding on interest Stabyl Payments pays Settyl, by the date it starts.
+  // Stabyl Payments grosses the interest up (agreed 31 Dec 2026), so Settyl receives it in full.
+  caInterestWhtSchedule: [{ from: "2026-11-01", pct: 12.5, note: "Canada–Nigeria treaty rate (NR301 from Settyl)" }],
+  // C4: Settyl's settlement fee, a share of each trade's margin, by the date it starts (replaces C5).
+  // fee_pct = budget_cost_ngn × (1 + markup_pct / 100) ÷ expected_margin_ngn when not given; the
+  // year-end true-up (C5T) brings it to Settyl's actual cost base × (1 + markup_pct / 100).
+  settlementFeeSchedule: [{ from: "2027-01-01", fee_pct: 10, markup_pct: 8, budget_cost_ngn: null, expected_margin_ngn: null, note: "Indicative until the tax adviser's benchmark (report §14, Step 4)" }],
+  // Each markup's agreed range, % (the fixed-cost control flags one outside it)
+  markupRanges: { settlement: [5, 12], handling: [3, 10], shared: [3, 7] },
+  // D14: Stabyl, Inc.'s shared-cost pools, each with its key (the share per company) from a month on.
+  // OWNER costs stay with the parent. markup_pct null takes incRechargeMarkupPct.
+  sharedCostPools: [
+    { pool: "PEOPLE", from: "2026-01", key: "time", shares: { "STABYL-PAY": 100 }, markup_pct: null, note: "Time split per team, refreshed quarterly" },
+    { pool: "TECH", from: "2026-01", key: "transactions", shares: { "STABYL-PAY": 100 }, markup_pct: null, note: "Platforms by transactions, licences by named users" },
+    { pool: "PROVIDER", from: "2026-01", key: "volume", shares: { "STABYL-PAY": 100 }, markup_pct: 0, note: "Shared provider contracts by USD volume through them (at cost)" },
+    { pool: "PROFESSIONAL", from: "2026-01", key: "direct", shares: { "STABYL-PAY": 100 }, markup_pct: null, note: "Direct from the engagement letter or invoice; otherwise revenue share" },
+    { pool: "PREMISES", from: "2026-01", key: "headcount", shares: { "STABYL-PAY": 100 }, markup_pct: null, note: "Headcount per company" },
+    { pool: "OWNER", from: "2026-01", key: "direct", shares: {}, markup_pct: null, note: "Board, fundraising, investor reporting: stays with the parent" },
+  ],
+  // Imported services into Settyl from a foreign group company (ICR to Settyl): WHT Settyl deducts
+  // on non-resident fees and the VAT it self-accounts (NTA 2025)
+  importWhtPct: 10,
+  importVatPct: 7.5,
+  // Input VAT the payer of a pass-through cost can recover, so only the net is recharged, by the date
+  // it starts: [{ from, company, cost: KONGAPAY_FEE | MERCURY_FEE | AGENT_COMMISSION | BRIDGE_GBP, pct, note }]
+  passThroughVatRecovery: [],
   // Bridge order form, by the date each amendment took effect (bridgeFees.js): orchestration (OUSD
   // credited in full), SWIFT %, a flat fee per rail, virtual-account %, the monthly minimum. Payouts
   // (A4–A5, W2, R1, R2) and VA deposits (D6) accrue it; the Bridge control checks against it.
@@ -75,7 +108,7 @@ export const OTC_CHARGE_DEFAULTS = {
   polytopeRebateBps: 2, // PR1: Polytope rebate on qualifying volume
   onrampDeveloperFeeBps: 15, // D6: Stabyl's developer fee kept on a Bridge on-ramp (40260) when the payload sends none
   bridgeFloatMinUsd: 0, // Warn when a payout from Bridge leaves Stabyl's own USD there (10330, HOLDER = OWN) below this
-  incRechargeMarkupPct: 0, // ICR: Stabyl, Inc.'s markup on its shared costs recharged to Stabyl Payments (transfer pricing)
+  incRechargeMarkupPct: 5, // ICR: Stabyl, Inc.'s markup on its shared costs (a pool with no markup of its own), indicative until the adviser confirms
   mercuryPayoutFeeUsd: 0, // B2-Inc payout and an R2 re-send on B-Inc: Mercury's fee per payout, recharged to Stabyl Payments at cost
   creditTermsHours: 48, // Stabyl Pro: a credit-backed order is due this long after it executes; then Stabyl closes it out at spot (T5)
   agentWhtPct: 5, // AC: withholding tax Settyl deducts from agent commission (20170, NG-WHT5 / NG-WHT10), % of the gross
@@ -94,6 +127,24 @@ const devFeeOf = (p, ctx, usd) => (p.developer_fee !== undefined && p.developer_
 const facilityRateOf = (p, ctx) => num(p.rate_pa, num(chargesOf(ctx).facilityRatePct) / 100);
 const bridgeScheduleOf = (ctx) => (Array.isArray(ctx?.charges?.bridgeFeeSchedule) && ctx.charges.bridgeFeeSchedule.length ? ctx.charges.bridgeFeeSchedule : BRIDGE_FEE_SCHEDULE);
 const kongapayFeeOn = (ctx) => kongapayPayoutFee(ctx.valueDate, chargesOf(ctx).kongapayFeeSchedule);
+// A dated schedule's entry in force on a date (YYYY-MM-DD, or a period YYYY-MM): the latest whose
+// `from` is on or before it. Entries may start on a day or a month.
+export const entryOn = (schedule, date, match = () => true) =>
+  [...(Array.isArray(schedule) ? schedule : [])].filter((e) => match(e) && String(e.from) <= String(date)).sort((a, b) => String(b.from).localeCompare(String(a.from)))[0] || null;
+// P7: the Canadian withholding rate (%) on interest paid on a date
+export const caInterestWhtPct = (date, charges = OTC_CHARGE_DEFAULTS) => num(entryOn(charges.caInterestWhtSchedule ?? OTC_CHARGE_DEFAULTS.caInterestWhtSchedule, date)?.pct, 0);
+// C4: the settlement fee terms in force on a date, with fee_pct worked out from the budget when not given
+export const settlementFeeOn = (date, charges = OTC_CHARGE_DEFAULTS) => {
+  const e = entryOn(charges.settlementFeeSchedule ?? OTC_CHARGE_DEFAULTS.settlementFeeSchedule, date);
+  if (!e) return null;
+  const markup = num(e.markup_pct);
+  const fee = e.fee_pct !== undefined && e.fee_pct !== null && e.fee_pct !== "" ? num(e.fee_pct) : num(e.expected_margin_ngn) > 0 ? (num(e.budget_cost_ngn) * (1 + markup / 100) * 100) / num(e.expected_margin_ngn) : null;
+  return fee == null ? null : { ...e, fee_pct: Math.round(fee * 10000) / 10000, markup_pct: markup };
+};
+// A pass-through cost's recoverable input VAT (%) for the company that pays it, on a date
+const vatRecoveryPct = (ctx, company, cost) => num(entryOn(chargesOf(ctx).passThroughVatRecovery, ctx.valueDate, (e) => e.company === company && e.cost === cost)?.pct, 0);
+// The recoverable VAT inside a VAT-inclusive cost, at the input VAT rate the payer pays (7.5% Nigeria, 13% HST)
+const recoverableVat = (gross, pct, vatRate) => (pct > 0 ? r2(((gross * vatRate) / (1 + vatRate)) * (pct / 100)) : 0);
 
 // Post an NGN line in Stabyl Payments (USD LCY) on an account that carries an NGN balance
 // (21010, 13013, 11010, 10310). When the line reduces the open balance it posts at the rate that
@@ -138,25 +189,53 @@ const allocate = (p, amountField) => {
 // IC recharge from Settyl to Stabyl Payments in NGN (C5 service fee, P6 cost of funds).
 // Settyl: Dr 13012 Due To – Stabyl Payments / Cr income. Stabyl Payments: Dr expense at the BC
 // daily rate / Cr 13013 Due From – Settyl (relieved at its book rate when it reduces the balance).
-const icRecharge = (ctx, rows, incomeAcct, expenseAcct, label) => {
-  const total = r2(rows.reduce((s, a) => s + a.amount, 0));
-  const dims = (a) => ({ ROUTE: a.route, CORRIDOR: a.corridor });
+// A row may be `unattributed` (P7's idle interest: no trade, so no route or corridor) and may carry
+// Canadian withholding (`wht`): with whtPct, its amount is what Settyl receives (the net) and the
+// recharge is grossed up to amount ÷ (1 − whtPct): Stabyl Payments Dr expense the gross / Cr 13013
+// the net / Cr 20180 the tax (USD, at the daily rate); Settyl Dr 13012 the net / Dr 11970 the tax /
+// Cr income the gross. A row's `label` overrides the journal's on its own lines.
+// A negative amount (C5T true-up down) reverses the sides: Settyl Dr income / Cr 13012.
+const grossUp = (net, pct) => (pct > 0 ? r2(net / (1 - pct / 100)) : r2(net));
+const icRecharge = (ctx, rows, incomeAcct, expenseAcct, label, { whtPct = 0 } = {}) => {
+  const out = rows.map((a) => {
+    const gross = a.wht ? grossUp(a.amount, whtPct) : r2(a.amount);
+    return { ...a, gross, tax: r2(gross - a.amount) };
+  });
+  const net = r2(out.reduce((s, a) => s + a.amount, 0));
+  const tax = r2(out.reduce((s, a) => s + a.tax, 0));
+  const total = r2(out.reduce((s, a) => s + a.gross, 0));
+  const down = net < 0;
+  const [dr, cr] = down ? ["C", "D"] : ["D", "C"];
+  const dims = (a) => (a.unattributed ? {} : { ROUTE: a.route, CORRIDOR: a.corridor });
+  const flag = (a) => (a.unattributed ? { unattributed: true } : {});
+  // The withholding's codes (CA-NR… in Stabyl Payments, CA-WHT… in Settyl) and the gross it is on
+  const whtGross = r2(out.filter((a) => a.tax).reduce((s, a) => s + a.gross, 0));
+  const ngnPerUsd = ctx.rate("NGN") / ctx.rate("USD");
+  const spCode = tax ? whtCodeFor(SP, whtPct, "CA") : null;
+  const stCode = tax ? whtCodeFor("SETTYL", whtPct, "CA") : null;
+  const grossUsd = r2(whtGross / ngnPerUsd);
+  const taxUsd = tax ? r2((grossUsd * whtPct) / 100) : 0;
   return {
     total,
+    net,
+    tax,
+    rows: out,
     documents: [
       {
         company: "SETTYL",
         lines: [
-          L(IC.DUE_TO[SP], "D", "NGN", total, {}, `IC – ${label}`, { ic_partner: SP }),
-          ...rows.map((a) => L(incomeAcct, "C", "NGN", a.amount, { CORRIDOR: a.corridor }, label)),
+          L(IC.DUE_TO[SP], dr, "NGN", Math.abs(net), {}, `IC – ${label}`, { ic_partner: SP }),
+          ...(tax ? [L("11970", "D", "NGN", tax, {}, `Canadian withholding on ${label} (${whtPct}%)`, stCode ? { tax_code: stCode.code, wht_base: whtGross } : {})] : []),
+          ...out.map((a) => L(incomeAcct, cr, "NGN", Math.abs(a.gross), a.unattributed ? {} : { CORRIDOR: a.corridor }, a.label || label, flag(a))),
         ],
       },
       {
         company: SP,
         lines: [
-          ...rows.map((a) => L(expenseAcct, "D", "NGN", a.amount, dims(a), label)),
+          ...out.map((a) => L(expenseAcct, dr, "NGN", Math.abs(a.gross), dims(a), a.label || label, flag(a))),
+          ...(tax ? [L("20180", "C", "USD", taxUsd, {}, `Part XIII withholding on ${label} (${whtPct}%), NGN ${fmtAmt(tax)}`, spCode ? { tax_code: spCode.code, wht_base: grossUsd } : {})] : []),
           // 79010 on the relief takes the corridor carrying most of the recharge
-          ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", total, null, {}, "IC – Settyl", { ic_partner: "SETTYL", fxDims: { CORRIDOR: mainCorridor(rows) } }),
+          ...relieve(ctx, IC.DUE_FROM.SETTYL, cr, Math.abs(net), null, {}, "IC – Settyl", { ic_partner: "SETTYL", fxDims: { CORRIDOR: mainCorridor(out.filter((a) => !a.unattributed)) || mainCorridor(rows) || "NGN-USD" } }),
         ],
       },
     ],
@@ -449,12 +528,18 @@ const kongapayRecharge = (p, ctx) => {
   const kp = r2(num(p.kongapay_fee_ngn, kongapayFeeOn(ctx)));
   if (!(kp > 0)) return { settyl: [], sp: [], memo: [] };
   const pct = num(p.kongapay_fee_markup_pct, chargesOf(ctx).kongapayFeeMarkupPct);
-  const markup = r2((kp * pct) / 100);
-  const total = r2(kp + markup);
+  // The part of KongaPay's 7.5% VAT Settyl can recover (console's pass-through VAT recovery): Settyl
+  // takes it to 11960 and recharges the net cost
+  const recoverPct = vatRecoveryPct(ctx, "SETTYL", "KONGAPAY_FEE");
+  const vat = recoverableVat(kp, recoverPct, 0.075);
+  const base = r2(kp - vat);
+  const markup = r2((base * pct) / 100);
+  const total = r2(base + markup);
   const label = "KongaPay payout fee recharged";
   return {
     settyl: [
       L(IC.DUE_FROM[SP], "D", "NGN", total, {}, `IC – ${label}`, { ic_partner: SP }),
+      ...(vat ? [L("11960", "D", "NGN", vat, {}, `Input VAT recovered on KongaPay payout fee (${recoverPct}% of it)`)] : []),
       L("10131", "C", "NGN", kp, { HOLDER: "OWN" }, "KongaPay payout fee"),
       ...(markup ? [L("40510", "C", "NGN", markup, {}, `Markup on KongaPay payout fee (${pct}%)`)] : []),
     ],
@@ -462,7 +547,7 @@ const kongapayRecharge = (p, ctx) => {
       L("50110", "D", "NGN", total, { RAIL: "KONGAPAY" }, label),
       L(IC.DUE_TO.SETTYL, "C", "NGN", total, {}, "IC – Settyl (KongaPay fee)", { ic_partner: "SETTYL" }),
     ],
-    memo: [["KongaPay payout fee", kp, "NGN"], ...(markup ? [[`Markup (${pct}%)`, markup, "NGN"]] : []), ["Recharged to Stabyl Payments", total, "NGN"]],
+    memo: [["KongaPay payout fee", kp, "NGN"], ...(vat ? [["Input VAT Settyl recovers (11960)", vat, "NGN"]] : []), ...(markup ? [[`Markup (${pct}%)`, markup, "NGN"]] : []), ["Recharged to Stabyl Payments", total, "NGN"]],
   };
 };
 
@@ -1054,14 +1139,20 @@ export const RULES = [
     tradeStep: "C4", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "C4",
     product: "OTC",
-    title: "Settyl remits Stabyl's margin",
-    description: "Stabyl's margin leaves Settyl's client account for Stabyl Payments' own NGN account (daily, D6). The client-funds test fails until it does. 10210 posts at the BC daily rate and 13013 is relieved at its book rate, with the difference to 79010. On a pre-funded trade (prefunded = true) the margin already moved to own funds at P4, so it leaves 10131 (HOLDER = OWN) instead of the client account. amount_ngn (the C3's margin: principal + fee − the naira paid) and the corridor come from the linked C3.",
+    title: "Settyl remits Stabyl's margin (and keeps its settlement fee)",
+    description: "Stabyl's margin leaves Settyl's client account for Stabyl Payments' own NGN account (daily, D6). The client-funds test fails until it does. 10210 posts at the BC daily rate and 13013 is relieved at its book rate, with the difference to 79010. On a pre-funded trade (prefunded = true) the margin already moved to own funds at P4, so it leaves 10131 (HOLDER = OWN) instead of the client account. amount_ngn (the C3's margin: principal + fee − the naira paid), the corridor and the route come from the linked C3.\n\nFrom the date the console's settlement fee schedule starts (OTC charges; it replaces the monthly C5), Settyl keeps its settlement fee out of the margin: the fee % of the margin, before delivery costs (fee_pct overrides it). A margin of zero or less earns no fee, and Stabyl Payments bears the loss. Settyl Dr 13012 the margin / Cr 10130 the margin / Dr 10131 (HOLDER = OWN) the fee / Cr 40510 the fee; Stabyl Payments Dr 10210 the rest / Dr 50150 the fee (ROUTE, CORRIDOR) / Cr 13013 the margin. The year-end true-up (C5T) brings the year's fees to Settyl's cost base plus the markup.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: ["amount_ngn"],
-    sample: { amount_ngn: 108450.75, corridor: "NGN-USD", trade_id: "TRD-20261207-0042", funding_journal_id: "" },
+    sample: { amount_ngn: 108450.75, corridor: "NGN-USD", route: "B-DIRECT", trade_id: "TRD-20261207-0042", funding_journal_id: "" },
     build(p, ctx) {
       const amt = num(p.amount_ngn);
       const prefunded = p.prefunded === true || p.prefunded === "true";
+      const terms = settlementFeeOn(ctx.valueDate, chargesOf(ctx));
+      const pct = p.fee_pct !== undefined && p.fee_pct !== null && p.fee_pct !== "" ? num(p.fee_pct) : terms ? terms.fee_pct : 0;
+      if (!(pct >= 0 && pct <= 100)) throw new Error("fee_pct must be from 0 to 100");
+      const fee = amt > 0 && pct > 0 ? r2((amt * pct) / 100) : 0;
+      if (fee && !p.route) throw new Error("route is required for Settyl's settlement fee (50150 carries ROUTE): link the C3, or send route");
+      const label = `Settlement fee (${pct}% of the margin)`;
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor },
         documents: [
@@ -1070,17 +1161,20 @@ export const RULES = [
             lines: [
               L(IC.DUE_TO["STABYL-PAY"], "D", "NGN", amt, {}, "IC – margin remitted", { ic_partner: "STABYL-PAY" }),
               prefunded ? L("10131", "C", "NGN", amt, { HOLDER: "OWN" }, "Margin out of own funds (pre-funded trade)") : L("10130", "C", "NGN", amt, { HOLDER: "CLIENT" }, "Margin out of client funds"),
+              ...(fee ? [L("10131", "D", "NGN", fee, { HOLDER: "OWN" }, `${label} to own funds`), L("40510", "C", "NGN", fee, {}, label)] : []),
             ],
           },
           {
             company: "STABYL-PAY",
             lines: [
-              L("10210", "D", "NGN", amt, { HOLDER: "OWN" }, "Margin received from Settyl"),
+              L("10210", "D", "NGN", r2(amt - fee), { HOLDER: "OWN" }, fee ? "Margin received from Settyl, less its settlement fee" : "Margin received from Settyl"),
+              ...(fee ? [L("50150", "D", "NGN", fee, { ROUTE: p.route }, label)] : []),
               ...relieve(ctx, IC.DUE_FROM.SETTYL, "C", amt, null, {}, "IC – Settyl", { ic_partner: "SETTYL" }),
             ],
           },
         ],
         headline: { amount: amt, currency: "NGN", counterparty: "Settyl → Stabyl Payments" },
+        ...(terms || fee ? { memo: { title: "Margin and settlement fee (C4)", rows: [["Margin", r2(amt), "NGN"], ["Settlement fee", `${pct}%`, ""], ["Kept by Settyl (40510 / 50150)", fee, "NGN"], ["Remitted to 10210", r2(amt - fee), "NGN"]] } } : {}),
       };
     },
   },
@@ -1149,7 +1243,7 @@ export const RULES = [
     step: "C5",
     product: "OTC",
     title: "Settyl's monthly settlement service fee",
-    description: "Settyl's monthly charge to Stabyl Payments for collection and settlement, priced at cost plus a markup (transfer pricing, D10). It also recovers Settyl's KongaPay fees. It posts as one MEM intercompany journal: Settyl Dr 13012 / Cr 40510, and Stabyl Payments Dr 50150 (daily rate) / Cr 13013 (book rate). amount_ngn defaults to the monthly fee set on the console. It is split across every route and corridor active in the month by the principal each converted: with allocations (and route) left out, the server sends [{ route, corridor, principal_ngn }] from the month's C3s (the BM shortfall is split the same way, by USD volume). Send [{ route, corridor, amount_ngn }] in naira, or your own principal_ngn weights, to set the split yourself.",
+    description: "Settyl's monthly charge to Stabyl Payments for collection and settlement (transfer pricing, D10), until the settlement fee at C4 starts (the console's settlement fee schedule): a period the schedule covers is refused, and the year-end true-up (C5T) takes its place. It doesn't recover Settyl's KongaPay fees, which are recharged trade by trade (A1, B1, P2, C2R). It posts as one MEM intercompany journal: Settyl Dr 13012 / Cr 40510, and Stabyl Payments Dr 50150 (daily rate) / Cr 13013 (book rate). amount_ngn defaults to the monthly fee set on the console. It is split across every route and corridor active in the month by the principal each converted: with allocations (and route) left out, the server sends [{ route, corridor, principal_ngn }] from the month's C3s (the BM shortfall is split the same way, by USD volume). Send [{ route, corridor, amount_ngn }] in naira, or your own principal_ngn weights, to set the split yourself.",
     entities: ["SETTYL", "STABYL-PAY"],
     required: [],
     sample: {
@@ -1160,6 +1254,10 @@ export const RULES = [
       ],
     },
     build(p, ctx) {
+      const period = String(p.period || String(ctx.valueDate).slice(0, 7));
+      const terms = settlementFeeOn(`${period}-31`, chargesOf(ctx));
+      if (terms && String(terms.from).slice(0, 7) <= period)
+        throw new Error(`From ${terms.from} Settyl's settlement fee is charged on each trade at C4 (${terms.fee_pct}% of the margin), with a year-end true-up (C5T): there is no monthly C5 for ${period}`);
       const fromConsole = p.amount_ngn === undefined || p.amount_ngn === null || p.amount_ngn === "";
       const amount = r2(fromConsole ? chargesOf(ctx).serviceFeeMonthlyNgn : num(p.amount_ngn));
       if (!(amount > 0)) throw new Error("amount_ngn must be above zero (set the monthly service fee on the console, or send amount_ngn)");
@@ -1177,6 +1275,59 @@ export const RULES = [
             ["Monthly fee", amount, "NGN"],
             ["Source", fromConsole ? "Console setting" : "Event payload", ""],
             ...(weighted ? rows.map((r) => [`${r.route} ${r.corridor || ""}`.trim(), r.amount, "NGN"]) : []),
+          ],
+        },
+      };
+    },
+  },
+  {
+    code: "otc.settlement_fee_true_up",
+    step: "C5T",
+    product: "OTC",
+    title: "Settyl's settlement fee: year-end true-up",
+    description: "Brings the year's settlement fees (C4) to what the transfer-pricing policy says Settyl earns: its cost base for the year × (1 + the markup), plus charges from other group companies at cost (61010, not marked up twice). Posted in the year's last month, so neither company's return needs adjusting afterwards. The cost base is every Settyl expense account except the pass-throughs (KongaPay fees on 50110), facility interest (70110, recovered through P7), imported group charges (61010, added at cost) and FX. The server proposes the figures from the ledger (cost_base_ngn, imported_ngn, fees_charged_ngn); a value sent overrides it. A true-up up posts Settyl Dr 13012 / Cr 40510 and Stabyl Payments Dr 50150 / Cr 13013, split across routes by the year's fees at C4 (allocations [{ route, corridor, amount_ngn }] or weights [{ route, corridor, principal_ngn }]); a true-up down the reverse.",
+    entities: ["SETTYL", "STABYL-PAY"],
+    required: ["year"],
+    sample: {
+      year: "2027",
+      cost_base_ngn: 12000000,
+      imported_ngn: 1500000,
+      fees_charged_ngn: 13500000,
+      markup_pct: 8,
+      allocations: [
+        { route: "A", corridor: "NGN-USD", principal_ngn: 40 },
+        { route: "B-DIRECT", corridor: "NGN-USD", principal_ngn: 60 },
+      ],
+    },
+    sampleDate: "2027-12-31",
+    build(p, ctx) {
+      if (!/^\d{4}$/.test(String(p.year || ""))) throw new Error("year must be YYYY");
+      const terms = settlementFeeOn(`${p.year}-12-31`, chargesOf(ctx));
+      const markup = num(p.markup_pct, terms ? terms.markup_pct : 0);
+      const cost = r2(num(p.cost_base_ngn));
+      const imported = r2(num(p.imported_ngn));
+      const charged = r2(num(p.fees_charged_ngn));
+      const due = r2(cost * (1 + markup / 100) + imported);
+      const amount = p.amount_ngn !== undefined && p.amount_ngn !== null && p.amount_ngn !== "" ? r2(num(p.amount_ngn)) : r2(due - charged);
+      if (Math.abs(amount) < 0.005) throw new Error(`Nothing to true up: the year's fees (NGN ${fmtAmt(charged)}) already equal the cost base plus ${markup}% (NGN ${fmtAmt(due)})`);
+      const weighted = Array.isArray(p.allocations) && p.allocations.length && p.allocations.every((a) => a.principal_ngn !== undefined && a.amount_ngn === undefined);
+      const rows = weighted ? splitByWeight(p.allocations, Math.abs(amount)).map((r) => ({ ...r, amount: amount < 0 ? -r.amount : r.amount })) : allocate({ ...p, amount_ngn: amount }, "amount_ngn");
+      const label = `Settlement fee true-up ${p.year}`;
+      const r = icRecharge(ctx, rows, "40510", "50150", label);
+      if (Math.abs(r.net - amount) > 0.005) throw new Error(`allocations total NGN ${r.net.toFixed(2)}, not the true-up NGN ${amount.toFixed(2)}`);
+      return {
+        common: { PRODUCT: "OTC" },
+        documents: r.documents,
+        headline: { amount: Math.abs(amount), currency: "NGN", counterparty: amount > 0 ? "Settyl → Stabyl Payments" : "Settyl credits Stabyl Payments" },
+        memo: {
+          title: `Settlement fee true-up ${p.year} (C5T)`,
+          rows: [
+            ["Settyl's cost base", cost, "NGN"],
+            ["Markup", `${markup}%`, ""],
+            ["Group charges at cost (61010)", imported, "NGN"],
+            ["Due for the year", due, "NGN"],
+            ["Charged at C4", charged, "NGN"],
+            [amount > 0 ? "True-up (charged)" : "True-up (credited)", Math.abs(amount), "NGN"],
           ],
         },
       };
@@ -1814,28 +1965,53 @@ export const RULES = [
     },
   },
   {
-    code: "otc.facility_drawdown",
-    tradeStep: "P1", // Document No. stage: STB-<trade stamp>-<fill><code>
-    step: "P1",
+    code: "otc.facility_disbursed",
+    step: "P0",
     product: "OTC",
-    title: "KongaPay facility applied to a trade (pre-funding)",
-    description: "Settyl's NGN 2B KongaPay facility (27% a year) is already disbursed to it. P1 applies part of it to one rate-locked trade before the client pays. Borrowed money goes to the own-funds account (10131, HOLDER = OWN) and never mixes with client naira. The amount is what P2 then pays the desk or LP: the lock's USD owed × the rate paid (to start with, the quoted buy rate). P2 pays it out.",
+    title: "KongaPay facility disbursed to Settyl (booked once)",
+    description: "Books the KongaPay facility on 25010 once, when it is disbursed to Settyl: Dr 10131 KongaPay Manual Settlement (HOLDER = OWN) / Cr 25010 Borrowings – KongaPay. Interest runs on the whole loan from that day: P6 on what trades use, P6I on the rest. amount_ngn defaults to what 25010 is missing of the facility (the console's facility size, less what is already booked there), so drawdowns P1 posted before P1 became an earmark stay as they are.",
     entities: ["SETTYL"],
     required: ["amount_ngn"],
-    sample: { trade_id: "", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" },
+    sample: { amount_ngn: 2000000000, facility_ref: "KPAY/ICL/2026/001", disbursed_on: "2026-11-01" },
+    sampleDate: "2026-11-01",
     build(p) {
+      const amt = r2(num(p.amount_ngn));
+      if (!(amt > 0)) throw new Error("amount_ngn must be above zero: 25010 already holds the whole facility");
       return {
         common: {},
         documents: [
           {
             company: "SETTYL",
             lines: [
-              L("10131", "D", "NGN", num(p.amount_ngn), { HOLDER: "OWN" }, "Facility drawdown"),
-              L("25010", "C", "NGN", num(p.amount_ngn), {}, p.facility_ref || "KongaPay facility"),
+              L("10131", "D", "NGN", amt, { HOLDER: "OWN" }, `KongaPay facility disbursed${p.disbursed_on ? ` ${p.disbursed_on}` : ""}`),
+              L("25010", "C", "NGN", amt, {}, p.facility_ref || "KongaPay facility"),
             ],
           },
         ],
-        headline: { amount: num(p.amount_ngn), currency: "NGN", counterparty: "KongaPay (related party)" },
+        headline: { amount: amt, currency: "NGN", counterparty: "KongaPay (related party)" },
+        memo: { title: "Facility disbursed (P0)", rows: [["Booked on 25010", amt, "NGN"]] },
+      };
+    },
+  },
+  {
+    code: "otc.facility_drawdown",
+    tradeStep: "P1", // Document No. stage: STB-<trade stamp>-<fill><code>
+    step: "P1",
+    product: "OTC",
+    memoOnly: true,
+    title: "KongaPay facility applied to a trade (pre-funding, memo only)",
+    description: "Settyl's NGN 2B KongaPay facility (27% a year) is already disbursed to it and booked on 25010 (P0). P1 earmarks part of it for one rate-locked trade before the client pays. Nothing posts: the cash is already in Settyl's own funds (10131, HOLDER = OWN), and P2 pays it out from there. The amount is what P2 then pays the desk or LP: the lock's USD owed × the rate paid (to start with, the quoted buy rate). Interest on it accrues per trade (P6) from the payout until P5 releases it; the rest of the loan accrues as idle interest (P6I).",
+    entities: [],
+    required: ["amount_ngn"],
+    sample: { trade_id: "", amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" },
+    build(p) {
+      const amt = r2(num(p.amount_ngn));
+      if (!(amt > 0)) throw new Error("amount_ngn must be above zero");
+      return {
+        common: { PRODUCT: "OTC" },
+        documents: [],
+        headline: { amount: amt, currency: "NGN", counterparty: "KongaPay facility (earmarked)" },
+        memo: { title: "Facility earmarked for the trade (P1)", rows: [["Applied to the trade", amt, "NGN"], ["Posts", "Nothing: the loan is on 25010 since P0", ""]] },
       };
     },
   },
@@ -1943,28 +2119,33 @@ export const RULES = [
     tradeStep: "P5", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "P5",
     product: "OTC",
-    title: "KongaPay facility repaid",
-    description: "Settyl repays the drawdown from own funds: Dr 25010 / Cr 10131 (HOLDER = OWN). Any interest paid with it clears 25020.",
+    title: "Pre-funded trade's facility released (or repaid to KongaPay)",
+    description: "The client's naira is back (P3, P4), so the facility P1 earmarked for the trade is free again and its interest (P6) stops. The loan stays on 25010: P5 posts only the interest paid with it, if any (Dr 25020 / Cr 10131, HOLDER = OWN). With repaid_to_kongapay = true the principal is paid back to KongaPay too: Dr 25010 / Cr 10131. Idle interest (P6I) then runs on the facility still outstanding.",
     entities: ["SETTYL"],
     required: ["amount_ngn"],
-    sample: { trade_id: "", amount_ngn: 9896549.25, interest_ngn: 7320.74, facility_ref: "KPAY/ICL/2026/001" },
+    sample: { trade_id: "", amount_ngn: 9896549.25, interest_ngn: 7320.74, facility_ref: "KPAY/ICL/2026/001", repaid_to_kongapay: false },
     build(p) {
       const amt = num(p.amount_ngn);
       const interest = num(p.interest_ngn);
+      const repaid = p.repaid_to_kongapay === true || p.repaid_to_kongapay === "true";
+      const lines = [
+        ...(repaid ? [L("25010", "D", "NGN", amt, {}, `Facility repaid to KongaPay ${p.facility_ref || ""}`.trim()), L("10131", "C", "NGN", amt, { HOLDER: "OWN" }, "Facility repayment")] : []),
+        L("25020", "D", "NGN", interest, {}, "Facility interest paid"),
+        L("10131", "C", "NGN", interest, { HOLDER: "OWN" }, "Facility interest paid"),
+      ];
+      if (!repaid && !(interest > 0))
+        return {
+          common: {},
+          documents: [],
+          memoOnly: true,
+          headline: { amount: amt, currency: "NGN", counterparty: "KongaPay facility (released)" },
+          memo: { title: "Facility released (P5)", rows: [["Released from the trade", r2(amt), "NGN"], ["Posts", "Nothing: the loan stays on 25010", ""]] },
+        };
       return {
         common: {},
-        documents: [
-          {
-            company: "SETTYL",
-            lines: [
-              L("25010", "D", "NGN", amt, {}, `Facility repaid ${p.facility_ref || ""}`.trim()),
-              L("10131", "C", "NGN", amt, { HOLDER: "OWN" }, "Facility repayment"),
-              L("25020", "D", "NGN", interest, {}, "Facility interest paid"),
-              L("10131", "C", "NGN", interest, { HOLDER: "OWN" }, "Facility interest paid"),
-            ],
-          },
-        ],
-        headline: { amount: amt + interest, currency: "NGN", counterparty: "KongaPay (related party)" },
+        documents: [{ company: "SETTYL", lines }],
+        headline: { amount: r2((repaid ? amt : 0) + interest), currency: "NGN", counterparty: "KongaPay (related party)" },
+        memo: { title: repaid ? "Facility repaid to KongaPay (P5)" : "Facility released (P5)", rows: [["Released from the trade", r2(amt), "NGN"], ["Principal repaid to KongaPay", repaid ? r2(amt) : 0, "NGN"], ["Interest paid", r2(interest), "NGN"]] },
       };
     },
   },
@@ -1997,34 +2178,109 @@ export const RULES = [
     },
   },
   {
+    code: "otc.facility_idle_interest",
+    step: "P6I",
+    product: "OTC",
+    title: "Daily idle interest on the KongaPay facility",
+    description: "Interest on the part of the KongaPay facility no trade is using: the loan outstanding on 25010 less what pre-funded trades are accruing under P6 that day (applied_ngn), at the same rate (the console's facility rate; rate_pa overrides it), actual/365. Settyl Dr 70110 / Cr 25020. own_use_ngn takes out any part Settyl uses for its own business, and interest_earned_ngn any interest Settyl earns on the idle cash. It belongs to no trade, so it carries no route or corridor, and P7 recharges it at cost on its own line. The interest schedule posts one a day from the facility's disbursement date. A catch-up (catch_up = true, days = n) accrues several days in one journal, dated the last of them. A day that's already accrued is refused.",
+    entities: ["SETTYL"],
+    required: ["outstanding_ngn"],
+    sample: { outstanding_ngn: 2000000000, applied_ngn: 600000000, days: 1 },
+    build(p, ctx) {
+      const rate = facilityRateOf(p, ctx);
+      const days = num(p.days, 1);
+      if (!(days >= 1)) throw new Error("days must be 1 or more");
+      const outstanding = r2(num(p.outstanding_ngn));
+      const applied = r2(num(p.applied_ngn));
+      const own = r2(num(p.own_use_ngn));
+      const idle = r2(Math.max(0, outstanding - applied - own));
+      // A catch-up across days whose applied balance changed can send the balance-days itself
+      const idleDays = p.idle_ngn_days !== undefined && p.idle_ngn_days !== null && p.idle_ngn_days !== "" ? num(p.idle_ngn_days) : idle * days;
+      const gross = r2((idleDays * rate) / 365);
+      const earned = r2(num(p.interest_earned_ngn));
+      const interest = r2(Math.max(0, gross - earned));
+      if (!(interest > 0)) throw new Error("No idle interest: the whole facility is applied to trades (or offset by interest earned)");
+      const label = p.catch_up === true || p.catch_up === "true" ? `Facility idle interest, catch-up (${days} days)` : "Facility idle interest";
+      return {
+        common: { PRODUCT: "OTC" },
+        documents: [{ company: "SETTYL", lines: [L("70110", "D", "NGN", interest, {}, label, { unattributed: true }), L("25020", "C", "NGN", interest, {}, "Accrued interest – KongaPay")] }],
+        headline: { amount: interest, currency: "NGN", counterparty: "KongaPay (related party)" },
+        memo: {
+          title: "Idle facility interest (actual/365)",
+          rows: [
+            ["Outstanding (25010)", outstanding, "NGN"],
+            ["Applied to trades (P6)", applied, "NGN"],
+            ...(own ? [["Settyl's own use", own, "NGN"]] : []),
+            ["Idle", idle, "NGN"],
+            ["Rate a year", `${r2(rate * 100)}%`, ""],
+            ["Days", days, ""],
+            ...(earned ? [["Interest earned on idle cash", earned, "NGN"]] : []),
+            ["Interest", interest, "NGN"],
+          ],
+        },
+      };
+    },
+  },
+  {
     code: "otc.cost_of_funds_recharge",
     step: "P7",
     product: "OTC",
     title: "Monthly cost-of-funds recharge",
-    description: "Settyl recharges the month's facility interest on pre-funded trades to Stabyl Payments, with the transfer-pricing markup (D10). It posts as one MEM intercompany journal: Settyl Dr 13012 / Cr 40520, and Stabyl Payments Dr 50160 (daily rate) / Cr 13013 (book rate). The markup is the console's cost-of-funds markup unless you send markup_pct. Allocate it by route and corridor from the Blotter's pre-funding days: allocations [{ route, corridor, interest_ngn }].",
+    description: "Settyl recharges the month's facility costs to Stabyl Payments (report §14, Step 2). It is a back-to-back intercompany loan, so the interest goes at cost, in up to three lines: interest on the funds trades used (P6), by route and corridor (allocations [{ route, corridor, interest_ngn }]); idle interest on the rest of the facility (P6I, idle_interest_ngn), on the line no trade is attributed; and a handling charge for Settyl's own cost of arranging and running the funding (handling_cost_ngn), with the console's handling markup (handling_markup_pct overrides it). Each line posts Settyl Cr 40520 and Stabyl Payments Dr 50160 (daily rate), against Settyl Dr 13012 and Stabyl Payments Cr 13013 (book rate).\n\nStabyl Payments withholds Canadian Part XIII tax on the interest it pays Settyl, and bears it: the interest lines are grossed up to interest ÷ (1 − rate), so Settyl still receives the interest in full. Stabyl Payments Dr 50160 the gross / Cr 13013 the interest / Cr 20180 the tax (USD, due to the CRA by the 15th of the next month); Settyl Dr 13012 the interest / Dr 11970 WHT Receivable the tax / Cr 40520 the gross. The rate is the console's for the value date (wht_pct overrides it). The handling charge isn't grossed up.",
     entities: ["SETTYL", "STABYL-PAY"],
-    required: ["interest_ngn"],
+    required: [],
     sample: {
       period: "2026-12",
-      interest_ngn: 21962.22,
       allocations: [
         { route: "A", corridor: "NGN-USD", interest_ngn: 14641.48 },
         { route: "B-DIRECT", corridor: "NGN-USD", interest_ngn: 7320.74 },
       ],
+      idle_interest_ngn: 45841051.48,
+      handling_cost_ngn: 250000,
     },
     build(p, ctx) {
-      const pct = num(p.markup_pct, chargesOf(ctx).costOfFundsMarkupPct);
-      const markup = pct / 100;
-      const base = allocate(p, "interest_ngn");
-      const baseTotal = r2(base.reduce((s, a) => s + a.amount, 0));
-      if (Math.abs(baseTotal - r2(num(p.interest_ngn))) > 0.005) throw new Error(`allocations total NGN ${baseTotal.toFixed(2)}, not interest_ngn ${r2(num(p.interest_ngn)).toFixed(2)}`);
-      const rows = base.map((a) => ({ ...a, amount: r2(a.amount * (1 + markup)) }));
-      const { total, documents } = icRecharge(ctx, rows, "40520", "50160", `Cost of funds ${p.period || ""}`.trim());
+      const c = chargesOf(ctx);
+      const warnings = [];
+      if (p.markup_pct !== undefined && p.markup_pct !== null && p.markup_pct !== "") warnings.push("markup_pct is no longer used: P7 recharges interest at cost; the markup is on the handling cost (handling_markup_pct)");
+      const hasApplied = (Array.isArray(p.allocations) && p.allocations.length) || num(p.interest_ngn) > 0;
+      const applied = hasApplied ? allocate(p, "interest_ngn") : [];
+      const appliedTotal = r2(applied.reduce((s, a) => s + a.amount, 0));
+      if (p.interest_ngn !== undefined && p.interest_ngn !== null && p.interest_ngn !== "" && Array.isArray(p.allocations) && p.allocations.length && Math.abs(appliedTotal - r2(num(p.interest_ngn))) > 0.005)
+        throw new Error(`allocations total NGN ${appliedTotal.toFixed(2)}, not interest_ngn ${r2(num(p.interest_ngn)).toFixed(2)}`);
+      const idle = r2(num(p.idle_interest_ngn));
+      const handlingCost = r2(num(p.handling_cost_ngn));
+      const handlingPct = num(p.handling_markup_pct, num(c.costOfFundsHandlingMarkupPct));
+      if (!(handlingPct >= 0)) throw new Error("handling_markup_pct must be zero or more");
+      const handling = r2(handlingCost * (1 + handlingPct / 100));
+      const whtPct = num(p.wht_pct, caInterestWhtPct(ctx.valueDate, c));
+      if (!(whtPct >= 0 && whtPct < 100)) throw new Error("wht_pct must be from 0 up to 100");
+      const period = `${p.period || ""}`.trim();
+      const rows = [
+        ...applied.map((a) => ({ ...a, wht: true, label: `Cost of funds ${period}: interest on funds applied`.replace("  ", " ") })),
+        ...(idle > 0 ? [{ amount: idle, unattributed: true, wht: true, label: `Cost of funds ${period}: idle interest`.replace("  ", " ") }] : []),
+        ...(handling > 0 ? [{ amount: handling, unattributed: true, wht: false, label: `Cost of funds ${period}: handling (cost + ${handlingPct}%)`.replace("  ", " ") }] : []),
+      ].filter((r) => r.amount);
+      if (!rows.length) throw new Error("Nothing to recharge: send allocations (or interest_ngn), idle_interest_ngn or handling_cost_ngn");
+      const r = icRecharge(ctx, rows, "40520", "50160", `Cost of funds ${period}`.trim(), { whtPct });
+      const grossOf = (pred) => r2(r.rows.filter(pred).reduce((s, x) => s + x.gross, 0));
       return {
         common: { PRODUCT: "OTC" },
-        documents,
-        headline: { amount: total, currency: "NGN", counterparty: "Settyl → Stabyl Payments" },
-        memo: { title: "Cost-of-funds recharge (D10)", rows: [["Facility interest", baseTotal, "NGN"], ["Markup", `${pct}%`, ""], ["Recharged", total, "NGN"]] },
+        documents: r.documents,
+        warnings,
+        headline: { amount: r.total, currency: "NGN", counterparty: "Settyl → Stabyl Payments" },
+        memo: {
+          title: "Cost-of-funds recharge (P7)",
+          rows: [
+            ["Interest on funds applied (P6), at cost", appliedTotal, "NGN"],
+            ["Idle interest (P6I), at cost", idle, "NGN"],
+            ...(handling ? [["Handling cost", handlingCost, "NGN"], ["Handling markup", `${handlingPct}%`, ""], ["Handling charge", handling, "NGN"]] : []),
+            ["Canadian withholding", `${whtPct}%`, ""],
+            ["Interest grossed up", grossOf((x) => x.wht), "NGN"],
+            ["Withholding tax (20180 / 11970)", r.tax, "NGN"],
+            ["Settyl receives (13012 / 13013)", r.net, "NGN"],
+            ["Recharged (40520 / 50160)", r.total, "NGN"],
+          ],
+        },
       };
     },
   },
@@ -3346,35 +3602,105 @@ export const RULES = [
     code: "ic.shared_cost_recharge",
     step: "ICR",
     product: null,
-    title: "Stabyl, Inc. recharges its shared costs to Stabyl Payments",
-    description: "Stabyl, Inc. pays its own shared costs from Mercury (US banking, compliance, staff) and recharges them to Stabyl Payments each month. Stabyl, Inc. books the cost and the recharge income, so its own accounts show both: Dr 61020 Shared Operating Costs / Cr 10510 (OWN) for the cost, and Dr 13011 Due From – Stabyl Payments / Cr 40530 Intercompany Service Income for the recharge, at cost plus the console's markup (markup_pct overrides it; 0% until the transfer-pricing policy sets one). Stabyl Payments Dr 61010 Shared Services – Stabyl, Inc. / Cr 13016 Due To – Stabyl, Inc. In the group 40530 and 61010 eliminate (49900) and 61020 is the cost. It's a fee recharge, so ic.settlement with balance RECHARGE pays it. product is TREASURY unless sent (OTC needs a corridor). This is the recharge the fixed-cost allocation control looks for.",
-    entities: ["STABYL-INC", "STABYL-PAY"],
+    title: "Stabyl, Inc. recharges its shared costs (by pool and key)",
+    description: "Stabyl, Inc. pays its own shared costs from Mercury (US banking, compliance, staff, technology) and recharges each company its share every month (D14). Stabyl, Inc. books the cost and the recharge income, so its own accounts show both: Dr 61020 Shared Operating Costs / Cr 10510 (OWN) for the cost, and Cr 40530 Intercompany Service Income for the recharge, at cost plus the pool's markup (the console's shared-services markup unless the pool has its own; markup_pct overrides both).\n\nThe cost belongs to a pool (PEOPLE, TECH, PROVIDER, PROFESSIONAL, PREMISES), and the pool's key for the period (the console's shared-cost pools: a share per company, dated by month) splits it; recipients { STABYL-PAY: n, SETTYL: n } sets the split directly, from the invoice or engagement letter. OWNER costs (board, fundraising, investor reporting) stay with the parent and are refused.\n\nStabyl Payments: Dr 61010 / Cr 13016, Stabyl, Inc. Dr 13011. Settyl, an imported service under the Nigeria Tax Act: Dr 61010 the gross / Cr 13016 the net / Cr 20170 the 10% WHT on non-resident fees (NG-WHT10, Stabyl, Inc.'s final Nigerian tax), and the 7.5% VAT it self-accounts, Dr 11960 / Cr 20165 (NG-IMPVAT); Stabyl, Inc. Dr 13013 the net / Dr 11975 the WHT. In the group 40530 and 61010 eliminate (49900) and 61020 is the cost. It's a fee recharge, so ic.settlement with balance RECHARGE pays it. product is TREASURY unless sent (OTC needs a corridor).",
+    entities: ["STABYL-INC", "STABYL-PAY", "SETTYL"],
     required: ["period", "amount_usd"],
-    sample: { period: "2026-12", amount_usd: 2500, description: "Mercury account, US compliance and payroll" },
+    sample: { period: "2026-12", pool: "PEOPLE", amount_usd: 2500, description: "Mercury account, US compliance and payroll" },
     build(p, ctx) {
       if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
       const cost = r2(num(p.amount_usd));
       if (!(cost > 0)) throw new Error("amount_usd must be above zero");
-      const pct = num(p.markup_pct, num(chargesOf(ctx).incRechargeMarkupPct));
+      const c = chargesOf(ctx);
+      const pool = String(p.pool || "PEOPLE").toUpperCase();
+      if (pool === "OWNER") throw new Error("OWNER costs (board, fundraising, investor reporting, group structuring) stay with Stabyl, Inc.: they aren't recharged");
+      const entry = entryOn(c.sharedCostPools, p.period, (e) => e.pool === pool);
+      const direct = p.recipients && typeof p.recipients === "object" && Object.keys(p.recipients).length ? p.recipients : null;
+      if (!entry && !direct) throw new Error(`No key for pool ${pool} in ${p.period}: set it under the console's shared-cost pools, or send recipients`);
+      const shares = Object.entries(direct || entry.shares || {}).map(([company, w]) => ({ company, w: num(w) })).filter((x) => x.w > 0);
+      for (const x of shares) if (![SP, "SETTYL"].includes(x.company)) throw new Error(`${x.company} can't receive a shared-cost recharge (STABYL-PAY or SETTYL)`);
+      if (!shares.length) throw new Error(`Pool ${pool}'s key for ${p.period} gives no company a share`);
+      const poolPct = entry && entry.markup_pct !== null && entry.markup_pct !== undefined && entry.markup_pct !== "" ? num(entry.markup_pct) : num(c.incRechargeMarkupPct);
+      const pct = num(p.markup_pct, poolPct);
       if (!(pct >= 0)) throw new Error("markup_pct must be zero or more");
       const total = r2(cost * (1 + pct / 100));
+      const split = splitByWeight(shares.map((x) => ({ route: x.company, w: x.w })), total, "w").map((x) => ({ company: x.route, amount: x.amount }));
       const what = p.description ? `: ${p.description}` : "";
+      const priced = pct ? ` (cost + ${pct}%)` : " at cost";
+      const ngnPerUsd = ctx.rate("NGN") / ctx.rate("USD");
+      const whtPct = num(c.importWhtPct);
+      const vatPct = num(c.importVatPct);
+      const wht = whtCodeFor("SETTYL", whtPct, "NG");
+      const inc = [L("61020", "D", "USD", cost, {}, `Shared costs ${p.period} (${pool})${what}`), L("10510", "C", "USD", cost, { HOLDER: "OWN" }, `Shared costs ${p.period} paid`)];
+      const docs = [];
+      const memo = [["Pool", pool, ""], ["Key", direct ? "recipients (direct)" : `${entry.key} from ${entry.from}`, ""], ["Cost (61020)", cost, "USD"], ["Markup", `${pct}%`, ""], ["Recharged (40530)", total, "USD"]];
+      for (const x of split) {
+        if (x.company === SP) {
+          inc.push(L(IC.DUE_FROM[SP], "D", "USD", x.amount, {}, `IC – shared costs ${p.period} recharged`, { ic_partner: SP }), L("40530", "C", "USD", x.amount, {}, `Shared costs ${p.period} recharged to Stabyl Payments${priced}`));
+          docs.push({ company: SP, lines: [L("61010", "D", "USD", x.amount, {}, `Shared services from Stabyl, Inc. ${p.period} (${pool})${what}`), L(IC.DUE_TO["STABYL-INC"], "C", "USD", x.amount, {}, `IC – Stabyl, Inc. shared costs ${p.period}`, { ic_partner: "STABYL-INC" })] });
+          memo.push(["To Stabyl Payments", x.amount, "USD"]);
+        } else {
+          const whtUsd = r2((x.amount * whtPct) / 100);
+          const net = r2(x.amount - whtUsd);
+          // The WHT in NGN is what's left between the two USD lines' LCY, so the document balances
+          // to the kobo; it is the 10% of the gross within the USD cents' rounding
+          const grossNgn = r2(x.amount * ngnPerUsd);
+          const whtNgn = r2(grossNgn - r2(net * ngnPerUsd));
+          const whtExact = Math.abs(whtNgn - r2((grossNgn * whtPct) / 100)) <= 0.01;
+          const vatNgn = r2((grossNgn * vatPct) / 100);
+          inc.push(
+            L(IC.DUE_FROM.SETTYL, "D", "USD", net, {}, `IC – shared costs ${p.period} recharged, net of Nigerian WHT`, { ic_partner: "SETTYL" }),
+            ...(whtUsd ? [L("11975", "D", "USD", whtUsd, {}, `Nigerian WHT ${whtPct}% deducted by Settyl`)] : []),
+            L("40530", "C", "USD", x.amount, {}, `Shared costs ${p.period} recharged to Settyl${priced}`),
+          );
+          // Settyl's lines: 61010 and 13016 in USD; the WHT and VAT in NGN at the daily rate. The NGN
+          // lines' LCY equals the USD lines' at that rate, so the document balances (cents to 79030).
+          docs.push({
+            company: "SETTYL",
+            lines: [
+              L("61010", "D", "USD", x.amount, {}, `Shared services from Stabyl, Inc. ${p.period} (${pool})${what}`),
+              L(IC.DUE_TO["STABYL-INC"], "C", "USD", net, {}, `IC – Stabyl, Inc. shared costs ${p.period}, net of WHT`, { ic_partner: "STABYL-INC" }),
+              ...(whtNgn ? [L("20170", "C", "NGN", whtNgn, {}, `WHT ${whtPct}% on Stabyl, Inc.'s fee (non-resident)`, wht ? { tax_code: wht.code, ...(whtExact ? { wht_base: grossNgn } : {}) } : {})] : []),
+              ...(vatNgn ? [L("11960", "D", "NGN", vatNgn, {}, `VAT ${vatPct}% self-accounted on an imported service (input)`, { tax_code: "NG-IMPVAT", self_accounted: "input", tax_base: grossNgn }), L("20165", "C", "NGN", vatNgn, {}, `VAT ${vatPct}% self-accounted on an imported service (output)`, { tax_code: "NG-IMPVAT", self_accounted: "output", tax_base: grossNgn })] : []),
+            ],
+          });
+          memo.push(["To Settyl (gross)", x.amount, "USD"], [`Settyl's WHT ${whtPct}% (20170 / 11975)`, whtUsd, "USD"], [`Settyl's self-accounted VAT ${vatPct}%`, vatNgn, "NGN"]);
+        }
+      }
       return {
         common: { PRODUCT: p.product || "TREASURY", ...(p.corridor ? { CORRIDOR: p.corridor } : {}) },
+        documents: [{ company: "STABYL-INC", lines: inc }, ...docs],
+        headline: { amount: total, currency: "USD", counterparty: `Stabyl, Inc. → ${split.map((x) => (x.company === SP ? "Stabyl Payments" : "Settyl")).join(" and ")}` },
+        memo: { title: `Stabyl, Inc. shared costs ${p.period} (${pool})`, rows: memo },
+      };
+    },
+  },
+  {
+    code: "ic.bridge_cost_recharge",
+    step: "ICB",
+    product: null,
+    title: "Stabyl Payments recharges Bridge's cost on Stabyl, Inc.'s GBP payouts (D23)",
+    description: "Bridge's contract is Stabyl Payments', so Bridge's fees on payouts Stabyl, Inc. makes through it (GBP, D23) land in Stabyl Payments' 50130. Stabyl Payments recharges them at cost, with no markup (a pass-through): Stabyl Payments Dr 13015 Due From – Stabyl, Inc. / Cr 50130 (RAIL = BRIDGE), and Stabyl, Inc. Dr 50130 (RAIL = BRIDGE) / Cr 13012 Due To – Stabyl Payments. Send the fees (fee_usd) and, for the monthly minimum's shortfall, Stabyl, Inc.'s share of it (minimum_share_usd: the shortfall × Stabyl, Inc.'s share of the USD volume through Bridge, the PROVIDER pool's key).",
+    entities: ["STABYL-PAY", "STABYL-INC"],
+    required: ["period"],
+    sample: { period: "2026-12", fee_usd: 120, minimum_share_usd: 0, corridor: "NGN-GBP", route: "B-INC" },
+    build(p) {
+      if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
+      const fee = r2(num(p.fee_usd));
+      const min = r2(num(p.minimum_share_usd));
+      if (fee < 0 || min < 0) throw new Error("fee_usd and minimum_share_usd must be zero or more");
+      const total = r2(fee + min);
+      if (!(total > 0)) throw new Error("Nothing to recharge: send fee_usd or minimum_share_usd");
+      const dims = { RAIL: "BRIDGE", ROUTE: p.route || "B-INC" };
+      const label = `Bridge cost on Stabyl, Inc.'s GBP payouts ${p.period}`;
+      return {
+        common: { PRODUCT: "OTC", CORRIDOR: p.corridor || "NGN-GBP" },
         documents: [
-          {
-            company: "STABYL-INC",
-            lines: [
-              L("61020", "D", "USD", cost, {}, `Shared costs ${p.period}${what}`),
-              L("10510", "C", "USD", cost, { HOLDER: "OWN" }, `Shared costs ${p.period} paid`),
-              L(IC.DUE_FROM[SP], "D", "USD", total, {}, `IC – shared costs ${p.period} recharged`, { ic_partner: SP }),
-              L("40530", "C", "USD", total, {}, `Shared costs ${p.period} recharged to Stabyl Payments${pct ? ` (cost + ${pct}%)` : " at cost"}`),
-            ],
-          },
-          { company: SP, lines: [L("61010", "D", "USD", total, {}, `Shared services from Stabyl, Inc. ${p.period}${what}`), L(IC.DUE_TO["STABYL-INC"], "C", "USD", total, {}, `IC – Stabyl, Inc. shared costs ${p.period}`, { ic_partner: "STABYL-INC" })] },
+          { company: SP, lines: [L(IC.DUE_FROM["STABYL-INC"], "D", "USD", total, {}, `IC – ${label}`, { ic_partner: "STABYL-INC" }), L("50130", "C", "USD", total, dims, `${label}, recharged at cost`)] },
+          { company: "STABYL-INC", lines: [L("50130", "D", "USD", total, dims, label), L(IC.DUE_TO[SP], "C", "USD", total, {}, `IC – Stabyl Payments (${label})`, { ic_partner: SP })] },
         ],
-        headline: { amount: total, currency: "USD", counterparty: "Stabyl, Inc. → Stabyl Payments" },
-        memo: { title: `Stabyl, Inc. shared costs ${p.period}`, rows: [["Cost (61020)", cost, "USD"], ["Markup", `${pct}%`, ""], ["Recharged (40530 / 61010)", total, "USD"]] },
+        headline: { amount: total, currency: "USD", counterparty: "Stabyl Payments → Stabyl, Inc." },
+        memo: { title: "Bridge cost recharged at cost (D23)", rows: [["Bridge fees", fee, "USD"], ["Share of the monthly minimum", min, "USD"], ["Recharged", total, "USD"]] },
       };
     },
   },
@@ -3571,10 +3897,12 @@ const RULE_OPTIONS = {
   "otc.client_deposit": { corridor: FORWARD, received_into: RECEIVED_INTO },
   "otc.client_funds_swept": { corridor: FORWARD, from: RECEIVED_INTO.filter((k) => k !== "KONGAPAY") },
   "otc.conversion_executed": { corridor: FORWARD, route: ROUTES, variant: ROUTE_A_VARIANTS },
-  "otc.margin_remitted": { corridor: FORWARD },
+  "otc.margin_remitted": { corridor: FORWARD, route: ROUTES },
+  "otc.settlement_fee_true_up": { corridor: FORWARD },
   "otc.agent_commission_paid": { corridor: FORWARD, route: ROUTES },
   "otc.desk_funded": { corridor: FORWARD, route: ["A"] },
-  "ic.shared_cost_recharge": { product: ["TREASURY", "OTC", "PRO", "CNGN"], corridor: FORWARD },
+  "ic.shared_cost_recharge": { product: ["TREASURY", "OTC", "PRO", "CNGN"], corridor: FORWARD, pool: ["PEOPLE", "TECH", "PROVIDER", "PROFESSIONAL", "PREMISES", "OWNER"] },
+  "ic.bridge_cost_recharge": { corridor: ["NGN-GBP", "NGN-USD", "NGN-EUR"], route: ROUTES },
   "otc.desk_purchase": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
   "otc.desk_arbitrage_sale": { corridor: FORWARD, route: ["A"], asset: DESK_COINS },
   "otc.conversion_rerouted": { corridor: FORWARD, route: B_ROUTES },

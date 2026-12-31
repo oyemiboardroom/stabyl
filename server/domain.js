@@ -86,7 +86,8 @@ export const ACCOUNTS = [
   // Tax (tax framework): input tax and WHT suffered, per company (TAX_CODES)
   A("11950", "Sales Tax Receivable (GST/HST ITC)", ["STABYL-PAY", "STABYL-INC"], null, [], { purpose: "Input tax credits on purchases (purchase tax codes)" }),
   A("11960", "VAT Input", ST, "NGN", [], { purpose: "Nigerian input VAT on purchases (purchase tax codes)" }),
-  A("11970", "WHT Receivable", ST, "NGN", [], { purpose: "WHT deducted from Settyl's income by its payers, until credit notes are used" }),
+  A("11970", "WHT Receivable", ST, "NGN", [], { purpose: "WHT deducted from Settyl's income by its payers (Canadian Part XIII on P7 interest included), until credit notes are used or the credit is written off" }),
+  A("11975", "Foreign WHT Receivable", INC, "USD", [], { purpose: "Nigerian WHT Settyl deducts from Stabyl, Inc.'s shared-cost recharge (10%, its final Nigerian tax), until credited in the US or written off" }),
   A("11910", "FX Forward Contracts – Fair Value", SP, null, [], { purpose: "Month-end mark-to-market of open rate locks settling later than T+2 (not regular-way); reverses on the 1st" }),
   // Intercompany: 13010 totals one Due From and one Due To account per counterparty entity.
   // Each company holds the four accounts for its two counterparties (also used by MEM Intercompany Setup).
@@ -103,7 +104,9 @@ export const ACCOUNTS = [
   A("20140", "Withholding Tax Payable", SP, "NGN", [], { purpose: "No longer posted: agent WHT is deducted by Settyl (20170), which pays the agents. Kept for history" }),
   A("20150", "Sales Tax Payable (GST/HST)", ["STABYL-PAY", "STABYL-INC"], null, [], { purpose: "Output GST/HST (sales tax codes), until filed and paid" }),
   A("20160", "VAT Output", ST, "NGN", [], { purpose: "Nigerian output VAT (sales tax codes), until remitted to FIRS" }),
-  A("20170", "WHT Payable", ST, "NGN", [], { purpose: "WHT Settyl deducts from payments (agent commission, AC), until remitted to FIRS" }),
+  A("20170", "WHT Payable", ST, "NGN", [], { purpose: "WHT Settyl deducts from payments (agent commission, AC; non-resident fees on Stabyl, Inc.'s recharge, ICR), until remitted to the NRS by the 21st" }),
+  A("20165", "VAT Output – Imported Services", ST, "NGN", [], { purpose: "VAT Settyl self-accounts on services from a foreign group company (ICR), until remitted by the 21st" }),
+  A("20180", "Non-resident Withholding Tax Payable (Part XIII)", SP, "USD", [], { purpose: "Canadian withholding on interest paid to Settyl (P7), until remitted to the CRA by the 15th of the next month; NR4 by 31 March" }),
   A("20120", "Accrued Bridge Fees", SP, "USD", [], { purpose: "Bridge fees accrued per transaction and the monthly minimum, until Bridge's monthly invoice moves them to 20110" }),
   A("21010", "Customer Funds Payable – NGN", SP, "NGN"),
   A("21011", "Customer Funds Payable – USD", SP, null, ["ASSET"], { purpose: "No longer posted: the USD-NGN OTC corridor (C2 at Bridge, U1–U4) is retired; client USD comes in as a Stabyl Pro on-ramp (D6). Kept for history" }),
@@ -142,7 +145,7 @@ export const ACCOUNTS = [
   A("50110", "Payout / Bank Rail Fees", ["STABYL-PAY", "SETTYL"], null, ["RAIL"]),
   A("50120", "LP Fees", SP, null, ["RAIL"]),
   A("50125", "Exchange Fees", SP, null),
-  A("50130", "Off-ramp Fees", SP, null, ["RAIL"]),
+  A("50130", "Off-ramp Fees", ["STABYL-PAY", "STABYL-INC"], null, ["RAIL"], { purpose: "Bridge and off-ramp fees; Stabyl, Inc.'s share of Bridge's cost on its GBP payouts (D23, ic.bridge_cost_recharge)" }),
   A("50135", "Stablecoin Conversion Spread", SP, null, ["RAIL", "ASSET"]),
   A("50140", "Network (Gas) Fees", SP, null, ["RAIL", "ASSET"]),
   A("50150", "IC Settlement Service Fee", SP, null),
@@ -151,7 +154,7 @@ export const ACCOUNTS = [
   A("50170", "Collection Fees", SP, null),
   A("50180", "Agent Commission", SP, null, [], { purpose: "OTC: commission to the agent a client was introduced by, accrued at each conversion (C3)" }),
   A("60110", "Credit Losses", SP, null),
-  A("61010", "Shared Services – Stabyl, Inc.", SP, "USD", [], { purpose: "Stabyl, Inc.'s shared costs as recharged to Stabyl Payments each month (ic.shared_cost_recharge); eliminated in the group" }),
+  A("61010", "Shared Services – Stabyl, Inc.", ["STABYL-PAY", "SETTYL"], "USD", [], { purpose: "Stabyl, Inc.'s shared costs as recharged to Stabyl Payments or Settyl each month (ic.shared_cost_recharge); eliminated in the group" }),
   A("61020", "Shared Operating Costs", INC, "USD", [], { purpose: "Stabyl, Inc.'s own costs (US banking, compliance, staff) that it recharges to Stabyl Payments (ic.shared_cost_recharge)" }),
   A("40530", "Intercompany Service Income – Stabyl, Inc.", INC, "USD", [], { purpose: "Stabyl, Inc.'s recharge of its shared costs to Stabyl Payments, at cost plus the console's markup; eliminated in the group" }),
   A("70110", "Interest Expense – Related Party", ST, null),
@@ -199,11 +202,11 @@ export const STATEMENT_LINES = [
   { parent: ["Assets", "Current Assets"], name: "Client Money Accounts", after: "Exchange and Partner Balances", cashFlow: "operating", accounts: ["10410", "10450"] },
   { parent: ["Assets", "Current Assets"], name: "Digital Assets (Stablecoins)", after: "Client Money Accounts", cashFlow: "operating", accounts: ["10321", "10322", "10323", "10324", "10325", "10326", "10340", "10411"] },
   { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11011", "11110", "11510", "11511", "11512", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
-  { parent: ["Assets", "Current Assets"], name: "Tax Receivables", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11950", "11960", "11970"] },
+  { parent: ["Assets", "Current Assets"], name: "Tax Receivables", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11950", "11960", "11970", "11975"] },
   { parent: ["Assets", "Current Assets"], name: "Derivative Assets", after: "Tax Receivables", cashFlow: "operating", accounts: ["11910"] },
   { parent: ["Assets", "Current Assets"], name: "Intercompany Receivables", after: "Derivative Assets", cashFlow: "operating", accounts: ["13011", "13013", "13015"] },
   // Balance sheet: liabilities
-  { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "20130", "20140", "20150", "20160", "20170", "21510", "25020"] },
+  { parent: ["Liabilities"], name: "Current Liabilities", standard: true, cashFlow: "operating", accounts: ["20110", "20120", "20130", "20140", "20150", "20160", "20165", "20170", "20180", "21510", "25020"] },
   { parent: ["Liabilities"], name: "Client Funds Payable", after: "Current Liabilities", cashFlow: "operating", accounts: ["21010", "21011", "21020", "21021", "21022", "21023", "21110", "21120"] },
   { parent: ["Liabilities"], name: "Intercompany Payables", after: "Client Funds Payable", cashFlow: "operating", accounts: ["13012", "13014", "13016"] },
   { parent: ["Liabilities"], name: "Related-Party Borrowings", after: "Intercompany Payables", cashFlow: "financing", accounts: ["25010"] },
@@ -344,18 +347,31 @@ export const GROUP_STATEMENT_LINES = [
 //         as an explicit deduction line; BC has no WHT, so no tax fields go)
 //   rate: a fraction (0.13 = 13%). exempt: a zero-rated or exempt supply, reported as such
 // Codes are at most 10 characters: BC's Tax Group and Tax Area codes are Code[20], jurisdiction Code[10].
-const TX = (code, kind, rate, extra) => ({ code, kind, rate, exempt: rate === 0, taxGroup: code, taxArea: code, jurisdiction: code, ...extra });
+// exempt: a zero rate that is an exempt (or non-taxable) supply; a zero-rated code (zeroRated) is a
+// taxable supply at 0%, reported as such, so input VAT stays reclaimable
+const TX = (code, kind, rate, extra) => ({ code, kind, rate, exempt: rate === 0 && !extra?.zeroRated, zeroRated: false, taxGroup: code, taxArea: code, jurisdiction: code, ...extra });
 export const TAX_CODES = {
   "STABYL-PAY": [
     TX("CA-EXEMPT", "tax", 0, { name: "Canada – exempt financial service", payable: "20150", receivable: "11950", country: "CA" }),
     TX("CA-GST5", "tax", 0.05, { name: "Canada – GST 5%", payable: "20150", receivable: "11950", country: "CA" }),
     TX("CA-HST13", "tax", 0.13, { name: "Canada – HST 13% (Ontario)", payable: "20150", receivable: "11950", country: "CA" }),
+    // Part XIII withholding Stabyl Payments deducts from interest paid to Settyl (P7): treaty and full rate
+    TX("CA-NR12.5", "wht", 0.125, { name: "Canada – Part XIII WHT 12.5% (treaty)", payable: "20180", receivable: "11950", country: "CA" }),
+    TX("CA-NR25", "wht", 0.25, { name: "Canada – Part XIII WHT 25%", payable: "20180", receivable: "11950", country: "CA" }),
   ],
   SETTYL: [
     TX("NG-VAT7.5", "tax", 0.075, { name: "Nigeria – VAT 7.5%", payable: "20160", receivable: "11960", country: "NG" }),
     TX("NG-EXEMPT", "tax", 0, { name: "Nigeria – VAT exempt", payable: "20160", receivable: "11960", country: "NG" }),
+    // An exported service (NTA 2025 s.202: rendered to a non-resident outside Nigeria): VAT at 0%,
+    // still a taxable supply on the VAT return, so Settyl's input VAT stays reclaimable
+    TX("NG-EXPORT", "tax", 0, { name: "Nigeria – exported service, zero-rated", payable: "20160", receivable: "11960", country: "NG", zeroRated: true }),
     TX("NG-WHT5", "wht", 0.05, { name: "Nigeria – WHT 5%", payable: "20170", receivable: "11970", country: "NG" }),
     TX("NG-WHT10", "wht", 0.1, { name: "Nigeria – WHT 10%", payable: "20170", receivable: "11970", country: "NG" }),
+    // VAT Settyl self-accounts on a service from a foreign group company (ICR): output to 20165, input to 11960
+    TX("NG-IMPVAT", "tax", 0.075, { name: "Nigeria – VAT on imported services (self-accounted)", payable: "20165", receivable: "11960", country: "NG", selfAccounted: true }),
+    // Canadian withholding Settyl suffers on P7 interest from Stabyl Payments
+    TX("CA-WHT12.5", "wht", 0.125, { name: "Canada – Part XIII WHT suffered 12.5%", payable: "20170", receivable: "11970", country: "CA" }),
+    TX("CA-WHT25", "wht", 0.25, { name: "Canada – Part XIII WHT suffered 25%", payable: "20170", receivable: "11970", country: "CA" }),
   ],
   "STABYL-INC": [TX("US-NONTAX", "tax", 0, { name: "United States – non-taxable", payable: "20150", receivable: "11950", country: "US" })],
 };
@@ -364,7 +380,8 @@ export const taxDirection = (account) => (account?.category === "revenue" ? "out
 export const taxCodesFor = (companyId) => TAX_CODES[companyId] || [];
 export const taxCodeOf = (companyId, code) => taxCodesFor(companyId).find((t) => t.code === code) || null;
 // The WHT code for a percentage (AC's wht_pct): NG-WHT5 for 5
-export const whtCodeFor = (companyId, pct) => taxCodesFor(companyId).find((t) => t.kind === "wht" && Math.abs(t.rate * 100 - Number(pct)) < 1e-9) || null;
+// (country: only that country's codes; the company's own country's come first otherwise)
+export const whtCodeFor = (companyId, pct, country = null) => taxCodesFor(companyId).find((t) => t.kind === "wht" && (!country || t.country === country) && Math.abs(t.rate * 100 - Number(pct)) < 1e-9) || null;
 
 // Default tax code per company and account: the code a line on that account carries unless the
 // rule line sets tax_code (null switches the default off). Every revenue account starts on its

@@ -13,6 +13,7 @@ import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
 import { fitsFill, monthPrincipalByRoute, monthVolumeByRoute, p2Terms, reconcileFxAccounts } from "./service.js";
+import * as tp from "./transferPricing.js";
 import { bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
 import { cbnNgnOn } from "./cbn.js";
@@ -22,6 +23,7 @@ import { clientProfitability } from "./clientProfitability.js";
 import { bridgeFeeFor, bridgeMinimumFor, normaliseBridgeRow, reconcileBridgeInvoice } from "./bridgeFees.js";
 import { BRIDGE_ACTIVITY_2026_10_11, BRIDGE_INVOICE_NOV_2026, BRIDGE_INVOICE_OCT_2026 } from "./fixtures/bridge-2026-10-11.js";
 
+const SP_ID = "STABYL-PAY";
 // A trade step takes the trade's stamp (fixed here); anything else a placeholder
 const STAMP = "1765843200";
 const DOCNO = ({ tradeId, stage, fill }) => (tradeId ? stbDocumentNo(STAMP, stage, fill) : "TEST");
@@ -370,8 +372,12 @@ check("OTC charges from the console: KongaPay fee schedule and markup, P7 markup
   assert.equal(lines(later, "SETTYL").find((l) => l.account_no === "10131").amount_fcy, 100, "schedule's next entry from 10 Dec");
   const override = run("otc.desk_funded", { amount_ngn: 1435000, rate: 1435, corridor: "NGN-USD", route: "A", kongapay_fee_ngn: 60, kongapay_fee_markup_pct: 0 });
   assert.equal(lines(override, "STABYL-PAY").find((l) => l.account_no === "50110").amount_fcy, 60, "payload overrides the console");
-  const p7 = run("otc.cost_of_funds_recharge", { interest_ngn: 10000, route: "B-DIRECT", corridor: "NGN-USD" });
-  assert.equal(lines(p7, "STABYL-PAY").find((l) => l.account_no === "50160").amount_fcy, 10800, "P7 uses the console's 8%");
+  // P7: interest at cost (no markup on it), grossed up for the console's Canadian withholding; the
+  // console's handling markup on the handling cost
+  const p7 = buildJournal({ event_type: "otc.cost_of_funds_recharge", external_id: "T", value_date: "2026-12-09", payload: { interest_ngn: 8750, handling_cost_ngn: 1000, route: "B-DIRECT", corridor: "NGN-USD" } }, { ...opts, charges: { ...charges, costOfFundsHandlingMarkupPct: 8, caInterestWhtSchedule: [{ from: "2026-01-01", pct: 12.5 }] } });
+  assert.deepEqual(p7.errors, []);
+  assert.deepEqual(lines(p7, "STABYL-PAY").filter((l) => l.account_no === "50160").map((l) => l.amount_fcy), [10000, 1080], "interest 8,750 grossed up to 10,000; handling 1,000 + 8%");
+  assert.equal(lines(p7, "SETTYL").find((l) => l.account_no === "11970").amount_fcy, 1250, "Settyl's WHT receivable");
   const c5 = run("otc.settlement_service_fee", { allocations: [{ route: "A", corridor: "NGN-USD", principal_ngn: 1 }, { route: "B-VIA", corridor: "NGN-USD", principal_ngn: 2 }] });
   assert.deepEqual(c5.errors, []);
   assert.deepEqual(lines(c5, "STABYL-PAY").filter((l) => l.account_no === "50150").map((l) => l.amount_fcy), [666666.67, 1333333.33], "C5 uses the console's monthly fee, split by principal");
@@ -438,9 +444,10 @@ check("21010, 13013 and 10310 clear in USD when the daily rate moves between C2,
   assert.deepEqual(netOf(later, SP, "21010"), [0, 0], "21010 clears in NGN and USD");
 });
 
-check("pre-funded trade (P1, P2, C3 prefunded, P3, P4, C4, P5, P6, P7): 11010 clears; client naira passes through to own funds", () => {
+check("pre-funded trade (P0, P1, P2, C3 prefunded, P3, P4, C4, P5, P6, P7): 11010 clears; client naira passes through to own funds", () => {
   const SP = "STABYL-PAY";
   const js = chain([
+    ["otc.facility_disbursed", { amount_ngn: 9896549.25 }, 1450],
     ["otc.facility_drawdown", { amount_ngn: 9896549.25 }, 1450],
     ["otc.prefunded_funding", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", usd_due: 6896.55, corridor: "NGN-USD" }, 1450],
     ["otc.conversion_executed", { principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", prefunded: true }, 1450],
@@ -449,9 +456,11 @@ check("pre-funded trade (P1, P2, C3 prefunded, P3, P4, C4, P5, P6, P7): 11010 cl
     ["otc.prefunded_released", { amount_ngn: 10005000 }, 1462],
     ["otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD", prefunded: true }, 1462],
     ["otc.facility_interest", { principal_ngn: 9896549.25, days: 3, corridor: "NGN-USD" }, 1462],
-    ["otc.facility_repaid", { amount_ngn: 9896549.25, interest_ngn: 21962.21 }, 1462],
-    ["otc.cost_of_funds_recharge", { interest_ngn: 21962.21, markup_pct: 5, route: "B-DIRECT", corridor: "NGN-USD" }, 1465],
+    ["otc.facility_repaid", { amount_ngn: 9896549.25, interest_ngn: 21962.21, repaid_to_kongapay: true }, 1462],
+    ["otc.cost_of_funds_recharge", { interest_ngn: 21962.21, route: "B-DIRECT", corridor: "NGN-USD" }, 1465],
   ]);
+  assert.equal(js[1].memoOnly, true, "P1 earmarks the facility: nothing posts");
+  assert.equal(js[1].documents.length, 0);
   assert.deepEqual(netOf(js, SP, "11010"), [0, 0], "11010");
   assert.deepEqual(netOf(js, SP, "21010"), [0, 0], "21010 never used");
   assert.deepEqual(netOf(js, SP, "11510"), [0, 0], "11510");
@@ -465,20 +474,23 @@ check("pre-funded trade (P1, P2, C3 prefunded, P3, P4, C4, P5, P6, P7): 11010 cl
   assert.ok(settylLines.filter((l) => l.account_no === "10131").every((l) => l.dims.HOLDER === "OWN"));
   assert.deepEqual(netOf(js, "SETTYL", "25010"), [0, 0]);
   assert.deepEqual(netOf(js, "SETTYL", "25020"), [0, 0]);
-  // Intercompany: what's left is the P7 recharge, NGN-for-NGN in both companies (23,060.32 = 21,962.21 × 1.05)
-  assert.deepEqual(netOf(js, "SETTYL", "13012"), [23060.32, 23060.32]);
-  assert.equal(netOf(js, SP, "13013")[0], -23060.32);
-  const p3 = js[4].documents.find((d) => d.company === SP);
+  // Intercompany: what's left is the P7 recharge, NGN-for-NGN in both companies: the interest at cost
+  // (Settyl receives it in full), grossed up for 12.5% Canadian withholding (25,099.67 = 21,962.21 ÷ 0.875)
+  assert.deepEqual(netOf(js, "SETTYL", "13012"), [21962.21, 21962.21]);
+  assert.equal(netOf(js, SP, "13013")[0], -21962.21);
+  const p3 = js[5].documents.find((d) => d.company === SP);
   assert.ok(line(p3, "79010"), "P3 realises FX on the pre-funded receivable");
-  const p6 = js[9].documents.find((d) => d.company === SP);
-  assert.equal(line(p6, "50160").amount_fcy, 23060.32);
-  assert.equal(line(p6, "50160").dims.ROUTE, "B-DIRECT");
+  const p7 = js[10].documents.find((d) => d.company === SP);
+  assert.equal(line(p7, "50160").amount_fcy, 25099.67);
+  assert.equal(line(p7, "50160").dims.ROUTE, "B-DIRECT");
+  assert.equal(line(p7, "20180").tax_code, "CA-NR12.5");
+  assert.equal(line(js[10].documents.find((d) => d.company === "SETTYL"), "11970").amount_fcy, 3137.46, "Settyl's WHT receivable: 25,099.67 − 21,962.21");
 });
 
 check("IC settlement clears the Due To / Due From pair in both companies, either direction; over-settling is refused", () => {
   const SP = "STABYL-PAY";
   // Stabyl Payments pays Settyl the P7 recharge at a later daily rate: 13013 clears at book, the rest is 79010
-  const recharge = ["otc.cost_of_funds_recharge", { interest_ngn: 7320.74, markup_pct: 5, route: "B-DIRECT", corridor: "NGN-USD" }, 1435];
+  const recharge = ["otc.cost_of_funds_recharge", { interest_ngn: 7686.78, wht_pct: 0, route: "B-DIRECT", corridor: "NGN-USD" }, 1435];
   const spPays = chain([recharge, ["ic.settlement", { partner: "SETTYL", payer: SP, amount_ngn: 7686.78 }, 1368]]);
   assert.deepEqual(netOf(spPays, "SETTYL", "13012"), [0, 0]);
   assert.deepEqual(netOf(spPays, SP, "13013"), [0, 0], "13013 clears in NGN and USD");
@@ -2196,6 +2208,7 @@ check("LP: 11510 and 21510 by LP vs the LP's statement, matched by ticket", () =
 check("Settyl own money: facility and pre-funding explain 10131; anything else does not", () => {
   const s = ledgerState(
     posted([
+      ["otc.facility_disbursed", { amount_ngn: 9896549.25 }],
       ["otc.facility_drawdown", { amount_ngn: 9896549.25 }],
       ["otc.prefunded_funding", { kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", corridor: "NGN-USD", trade_id: "TRD-P" }],
     ]),
@@ -2231,14 +2244,16 @@ check("fixed-cost allocation: C5 posted and split, but the Stabyl, Inc. recharge
   const r = runCtl(s, "otc.fixed_cost_allocation", "2026-12-09");
   assert.equal(r.period, "2026-11");
   assert.equal(r.rows[0].pass, true);
-  assert.equal(r.rows[2].pass, false);
+  assert.equal(r.rows.find((x) => x.label.startsWith("Stabyl, Inc. recharge")).pass, false);
 });
 
 check("Stabyl, Inc. shared-cost recharge (ICR): Inc books its cost (61020) and recharge income (40530) at cost + markup, Stabyl Payments 61010; the group eliminates 40530 / 61010; it clears the fixed-cost control", () => {
-  const j = build("ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500 }, "2026-11-30");
+  const j = build("ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500, markup_pct: 0 }, "2026-11-30");
   assert.deepEqual(j.errors, []);
   const inc = j.documents.find((d) => d.company === "STABYL-INC"), sp = j.documents.find((d) => d.company === "STABYL-PAY");
-  assert.deepEqual([line(inc, "61020").debit, line(inc, "10510").credit, line(inc, "13011").debit, line(inc, "40530").credit, line(sp, "61010").debit, line(sp, "13016").credit], [2500, 2500, 2500, 2500, 2500, 2500], "at cost by default");
+  assert.deepEqual([line(inc, "61020").debit, line(inc, "10510").credit, line(inc, "13011").debit, line(inc, "40530").credit, line(sp, "61010").debit, line(sp, "13016").credit], [2500, 2500, 2500, 2500, 2500, 2500], "at cost with markup_pct 0");
+  const dflt = build("ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500 }, "2026-11-30");
+  assert.equal(line(dflt.documents.find((d) => d.company === "STABYL-PAY"), "61010").debit, 2625, "the console's shared-services markup (5%) by default; the PEOPLE pool's key sends it all to Stabyl Payments");
   assert.equal(line(sp, "61010").dims.PRODUCT, "TREASURY");
   const m = build("ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500, markup_pct: 5 }, "2026-11-30");
   const mi = m.documents.find((d) => d.company === "STABYL-INC"), ms = m.documents.find((d) => d.company === "STABYL-PAY");
@@ -2253,7 +2268,8 @@ check("Stabyl, Inc. shared-cost recharge (ICR): Inc books its cost (61020) and r
   assert.equal(gView.income_statement.net_profit, -2500, "the group's cost is Stabyl, Inc.'s 2,500; the recharge cancels");
   const s = ledgerState(posted([["otc.settlement_service_fee", RULES.find((x) => x.code === "otc.settlement_service_fee").sample, "2026-11-30"], ["ic.shared_cost_recharge", { period: "2026-11", amount_usd: 2500 }, "2026-11-30"]]));
   const r = runCtl(s, "otc.fixed_cost_allocation", "2026-12-09");
-  assert.equal(r.rows[2].pass, true, r.rows[2].explain);
+  const icr = r.rows.find((x) => x.label.startsWith("Stabyl, Inc. recharge"));
+  assert.equal(icr.pass, true, icr.explain);
 });
 
 check("Bridge minimum: the shortfall is split across the month's routes and corridors by USD volume (as C5 by principal); the server works the split out from the month's C3s", () => {
@@ -2893,6 +2909,201 @@ check("tax.lines control: clean when every tax line holds; flags drift and a lin
   assert.equal(out.pass, false);
   assert.deepEqual(out.rows.map((r) => r.kind).sort(), ["rate", "untagged"]);
   assert.equal(ctl.runOne({ ...base, journals: [postedJ(hst(), "J1", "2026-11-09")] }, "tax.lines", { asOf: "2026-12-31" }).rows.length, 0, "only the month of as_of");
+});
+
+console.log("\nShared costs and transfer pricing (report §14)");
+
+// Journals as the service stores them, each at its own value date (and so its own rules: a C4 in 2027
+// takes the settlement fee)
+const at = (event_type, payload, value_date, id, charges = null) => {
+  const j = buildJournal({ event_type, external_id: id, value_date, payload }, { ...ctx, charges });
+  assert.deepEqual(j.errors, [], `${event_type} ${value_date}`);
+  return { id, status: "posted", value_date, event_type, payload, documents: j.documents, memoOnly: j.memoOnly, history: [] };
+};
+const docOf = (j, c) => j.documents.find((d) => d.company === c);
+const sumLines = (j, c, acct) => r2t(docOf(j, c).lines.filter((l) => l.account_no === acct).reduce((t, l) => t + l.amount_fcy, 0));
+const r2t = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+check("facility booked once (P0): P1 earmarks and posts nothing; P5 releases, and repays 25010 only when repaid_to_kongapay", () => {
+  const p0 = at("otc.facility_disbursed", { amount_ngn: 2000000000 }, "2026-11-01", "J1");
+  assert.deepEqual([line(docOf(p0, "SETTYL"), "10131").debit, line(docOf(p0, "SETTYL"), "25010").credit], [2000000000, 2000000000]);
+  assert.equal(tp.facilityShortfall([p0], {}, 2000000000), 0, "nothing missing once P0 is in");
+  assert.equal(tp.facilityShortfall([], { SETTYL: { 25010: -500000000 } }, 2000000000), 1500000000, "P0 proposes what 25010 is missing (an opening balance counts)");
+  const p1 = build("otc.facility_drawdown", { amount_ngn: 600000000, trade_id: T });
+  assert.deepEqual([p1.errors, p1.memoOnly, p1.documents.length], [[], true, 0]);
+  const release = build("otc.facility_repaid", { amount_ngn: 600000000 });
+  assert.equal(release.memoOnly, true, "a release with no interest posts nothing");
+  const withInterest = build("otc.facility_repaid", { amount_ngn: 600000000, interest_ngn: 1000 });
+  assert.deepEqual(docOf(withInterest, "SETTYL").lines.map((l) => l.account_no), ["25020", "10131"], "interest paid only: the loan stays on 25010");
+  const repaid = build("otc.facility_repaid", { amount_ngn: 600000000, interest_ngn: 1000, repaid_to_kongapay: true });
+  assert.equal(line(docOf(repaid, "SETTYL"), "25010").debit, 600000000);
+  assert.match(build("otc.facility_disbursed", { amount_ngn: 0 }).errors[0], /already holds the whole facility/);
+});
+
+check("idle interest (P6I): the facility outstanding less what trades use that day; NGN 1.4B idle at 27% is 1,035,616.44 a day; Nov–Dec catch-up 90,246,575.34", () => {
+  const p0 = at("otc.facility_disbursed", { amount_ngn: 2000000000 }, "2026-11-01", "J1");
+  const p6 = at("otc.facility_interest", { trade_id: T, principal_ngn: 600000000, days: 2, corridor: "NGN-USD" }, "2026-12-09", "J2");
+  assert.deepEqual(tp.idleOn([p0, p6], {}, "2026-12-10"), { outstanding: 2000000000, applied: 600000000, idle: 1400000000 }, "P6 for 2 days covers 9 and 10 Dec");
+  assert.equal(tp.idleOn([p0, p6], {}, "2026-12-11").idle, 2000000000);
+  assert.equal(tp.idleOn([p0], {}, "2026-10-31").outstanding, 0, "nothing before the disbursement");
+  const one = build("otc.facility_idle_interest", { outstanding_ngn: 2000000000, applied_ngn: 600000000 });
+  assert.equal(line(docOf(one, "SETTYL"), "70110").debit, 1035616.44);
+  assert.equal(line(docOf(one, "SETTYL"), "70110").dims.ROUTE, undefined, "no route: it belongs to no trade");
+  const span = tp.idleSpan([p0], {}, "2026-12-31", 61);
+  assert.equal(span.idle_ngn_days, 2000000000 * 61);
+  const catchUp = build("otc.facility_idle_interest", { catch_up: true, days: 61, outstanding_ngn: 2000000000, idle_ngn_days: span.idle_ngn_days }, "2026-12-31");
+  assert.equal(line(docOf(catchUp, "SETTYL"), "70110").debit, 90246575.34);
+  // Less the applied interest already booked: the days a trade used 600M accrue on 1.4B only
+  const less = tp.idleSpan([p0, p6], {}, "2026-12-31", 61);
+  assert.equal(less.idle_ngn_days, 2000000000 * 61 - 600000000 * 2);
+  const done = tp.idleDaysAccrued([at("otc.facility_idle_interest", { outstanding_ngn: 2000000000, days: 3, catch_up: true }, "2026-12-03", "J3")]);
+  assert.deepEqual([...done].sort(), ["2026-12-01", "2026-12-02", "2026-12-03"], "a catch-up's days end on its value date");
+  assert.match(build("otc.facility_idle_interest", { outstanding_ngn: 1000, applied_ngn: 1000 }).errors[0], /No idle interest/);
+});
+
+check("P7: applied interest by route, idle interest unattributed and handling with its markup, all at cost; interest grossed up for 12.5% Canadian withholding (90,246,575.34 → 103,138,943.25)", () => {
+  const j = build("otc.cost_of_funds_recharge", { period: "2026-12", idle_interest_ngn: 90246575.34 }, "2026-12-31");
+  assert.deepEqual(j.errors, []);
+  const st = docOf(j, "SETTYL"), sp = docOf(j, SP_ID);
+  assert.equal(sumLines(j, SP_ID, "50160"), 103138943.25);
+  assert.equal(line(st, "11970").amount_fcy, 12892367.91, "the tax, Settyl's WHT receivable");
+  assert.equal(line(st, "11970").tax_code, "CA-WHT12.5");
+  assert.equal(line(st, "13012").amount_fcy, 90246575.34, "Settyl receives the interest in full");
+  assert.equal(line(sp, "13013").amount_fcy, 90246575.34, "both sides of the intercompany agree");
+  assert.equal(line(sp, "20180").tax_code, "CA-NR12.5");
+  assert.equal(line(sp, "50160").unattributed, true);
+  assert.equal(st.totals.debit, st.totals.credit);
+  assert.equal(sp.totals.debit, sp.totals.credit);
+  assert.equal(consolidationAccountOf("SETTYL", "40520"), IC_RECHARGE_ELIMINATION);
+  // Three lines, the handling not grossed up
+  const three = build("otc.cost_of_funds_recharge", { allocations: [{ route: "A", corridor: "NGN-USD", interest_ngn: 8750 }], idle_interest_ngn: 875, handling_cost_ngn: 1000, handling_markup_pct: 5 });
+  assert.deepEqual(docOf(three, SP_ID).lines.filter((l) => l.account_no === "50160").map((l) => [l.amount_fcy, l.dims.ROUTE || null]), [[10000, "A"], [1000, null], [1050, null]]);
+  // Proposal from the ledger: the month's P6 by the route of its trade's payout (P2), and its P6I
+  const p2 = { id: "J1", status: "posted", value_date: "2026-12-01", event_type: "otc.prefunded_funding", payload: { trade_id: T, route: "B-DIRECT", corridor: "NGN-USD" }, documents: [] };
+  const p6 = at("otc.facility_interest", { trade_id: T, principal_ngn: 365000, corridor: "NGN-USD" }, "2026-12-01", "J2");
+  const p6i = at("otc.facility_idle_interest", { outstanding_ngn: 365000, applied_ngn: 0 }, "2026-12-02", "J3");
+  assert.deepEqual(tp.costOfFundsProposal([p2, p6, p6i], "2026-12"), { period: "2026-12", allocations: [{ route: "B-DIRECT", corridor: "NGN-USD", interest_ngn: 270 }], interest_ngn: 270, idle_interest_ngn: 270 });
+  assert.match(build("otc.cost_of_funds_recharge", { period: "2026-12", interest_ngn: 1, markup_pct: 5, route: "A", corridor: "NGN-USD" }).warnings.join(" "), /markup_pct is no longer used/);
+});
+
+check("settlement fee at C4 from its start date: a share of the margin to Settyl (40510 / 50150), none on a zero margin; the client-funds test still passes; C5 is refused for those months", () => {
+  const c4 = build("otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD", route: "B-DIRECT" }, "2027-01-05");
+  assert.deepEqual(c4.errors, []);
+  const st = docOf(c4, "SETTYL"), sp = docOf(c4, SP_ID);
+  assert.equal(line(st, "40510").amount_fcy, 10845.08, "10% (the indicative fee) of the margin");
+  assert.equal(line(st, "10130").amount_fcy, 108450.75, "the whole margin leaves client money");
+  assert.equal(line(st, "10131").amount_fcy, 10845.08, "Settyl's fee to its own funds");
+  assert.deepEqual([line(sp, "10210").amount_fcy, line(sp, "50150").amount_fcy, line(sp, "50150").dims.ROUTE], [97605.67, 10845.08, "B-DIRECT"]);
+  assert.equal(line(sp, "13013").amount_fcy, line(st, "13012").amount_fcy, "intercompany agrees");
+  const before = build("otc.margin_remitted", { amount_ngn: 108450.75, corridor: "NGN-USD", route: "B-DIRECT" }, "2026-12-31");
+  assert.equal(line(docOf(before, "SETTYL"), "40510"), undefined, "no fee before the schedule starts");
+  const zero = build("otc.margin_remitted", { amount_ngn: 0.01, corridor: "NGN-USD", route: "A", fee_pct: 0 }, "2027-01-05");
+  assert.equal(line(docOf(zero, "SETTYL"), "40510"), undefined);
+  assert.match(build("otc.margin_remitted", { amount_ngn: 1000, corridor: "NGN-USD" }, "2027-01-05").errors[0], /route is required/);
+  // fee_pct from the budget: 12m × 1.08 ÷ 129.6m expected margin = 10%
+  const charges = { settlementFeeSchedule: [{ from: "2027-01-01", fee_pct: null, markup_pct: 8, budget_cost_ngn: 12000000, expected_margin_ngn: 129600000 }] };
+  const byBudget = buildJournal({ event_type: "otc.margin_remitted", external_id: "T", value_date: "2027-02-01", payload: { amount_ngn: 1000, corridor: "NGN-USD", route: "A" } }, { ...ctx, charges });
+  assert.equal(line(docOf(byBudget, "SETTYL"), "40510").amount_fcy, 100);
+  assert.match(build("otc.settlement_service_fee", { period: "2027-01", amount_ngn: 1000, route: "A", corridor: "NGN-USD" }, "2027-01-31").errors[0], /there is no monthly C5 for 2027-01/);
+  assert.deepEqual(build("otc.settlement_service_fee", { period: "2026-12", amount_ngn: 1000, route: "A", corridor: "NGN-USD" }, "2026-12-31").errors, [], "December 2026 still has its C5");
+});
+
+check("C5T true-up: up when the fees fall short of the cost base + markup, down when they exceed it; the proposal reads Settyl's ledger", () => {
+  const up = build("otc.settlement_fee_true_up", { year: "2027", cost_base_ngn: 10000000, imported_ngn: 500000, fees_charged_ngn: 9000000, markup_pct: 8, route: "A", corridor: "NGN-USD" }, "2027-12-31");
+  assert.deepEqual(up.errors, []);
+  assert.equal(line(docOf(up, "SETTYL"), "40510").credit > 0, true);
+  assert.equal(line(docOf(up, "SETTYL"), "40510").amount_fcy, 2300000, "10m × 1.08 + 0.5m − 9m");
+  const down = build("otc.settlement_fee_true_up", { year: "2027", cost_base_ngn: 1000000, fees_charged_ngn: 2000000, markup_pct: 8, allocations: [{ route: "A", corridor: "NGN-USD", principal_ngn: 1 }, { route: "B-DIRECT", corridor: "NGN-USD", principal_ngn: 3 }] }, "2027-12-31");
+  assert.deepEqual(down.errors, []);
+  assert.deepEqual(docOf(down, SP_ID).lines.filter((l) => l.account_no === "50150").map((l) => [l.amount_fcy, l.credit > 0]), [[230000, true], [690000, true]], "920,000 credited back, split by the year's fees");
+  assert.equal(line(docOf(down, SP_ID), "13013").debit > 0, true);
+  // The proposal: Settyl's expense accounts less pass-throughs, interest and group charges; fees from C4 / C5
+  const c4 = at("otc.margin_remitted", { amount_ngn: 100000, corridor: "NGN-USD", route: "A" }, "2027-01-05", "J1");
+  const cost = at("manual.journal", { company: "SETTYL", product: "OTC", narration: "Settyl payroll", lines: [{ account_no: "61010", debit: 0.01, currency: "USD", dims: { PRODUCT: "OTC", CORRIDOR: "NGN-USD" } }, { account_no: "13016", credit: 0.01, currency: "USD", ic_partner: "STABYL-INC" }] }, "2027-03-31", "J2");
+  const x = tp.trueUpProposal([c4, cost], "2027");
+  assert.deepEqual([x.fees_charged_ngn, x.cost_base_ngn, x.allocations], [10000, 0, [{ route: "A", corridor: "NGN-USD", principal_ngn: 10000 }]]);
+  assert.equal(x.imported_ngn, line(docOf(cost, "SETTYL"), "61010").debit, "61010 at cost, outside the marked-up base");
+});
+
+check("shared costs (ICR) by pool and key: Settyl's share is an imported service, 10% WHT and 7.5% self-accounted VAT; OWNER costs stay with the parent; the group eliminates every pair", () => {
+  const j = build("ic.shared_cost_recharge", { period: "2026-12", pool: "TECH", amount_usd: 2500, markup_pct: 5, recipients: { "STABYL-PAY": 70, SETTYL: 30 } });
+  assert.deepEqual(j.errors, []);
+  const inc = docOf(j, "STABYL-INC"), st = docOf(j, "SETTYL"), sp = docOf(j, SP_ID);
+  assert.equal(sumLines(j, "STABYL-INC", "40530"), 2625);
+  assert.deepEqual([line(sp, "61010").amount_fcy, line(st, "61010").amount_fcy], [1837.5, 787.5]);
+  assert.deepEqual([line(st, "13016").amount_fcy, line(inc, "13013").amount_fcy, line(inc, "11975").amount_fcy], [708.75, 708.75, 78.75], "net of the 10% WHT on both sides");
+  assert.equal(line(st, "20170").tax_code, "NG-WHT10");
+  assert.deepEqual([line(st, "11960").tax_code, line(st, "20165").tax_code, line(st, "11960").amount_fcy], ["NG-IMPVAT", "NG-IMPVAT", line(st, "20165").amount_fcy]);
+  assert.equal(st.totals.debit, st.totals.credit);
+  // The key from the console's pool, dated by month
+  const charges = { sharedCostPools: [{ pool: "TECH", from: "2026-01", key: "users", shares: { "STABYL-PAY": 1 }, markup_pct: 5 }, { pool: "TECH", from: "2026-12", key: "users", shares: { "STABYL-PAY": 3, SETTYL: 1 }, markup_pct: 5 }] };
+  const keyed = (period) => buildJournal({ event_type: "ic.shared_cost_recharge", external_id: "T", value_date: "2026-12-09", payload: { period, pool: "TECH", amount_usd: 1000 } }, { ...ctx, charges });
+  assert.equal(keyed("2026-11").documents.length, 2, "November's key: all to Stabyl Payments");
+  assert.deepEqual(docOf(keyed("2026-12"), "SETTYL") && line(docOf(keyed("2026-12"), "SETTYL"), "61010").amount_fcy, 262.5, "December's: a quarter to Settyl");
+  assert.match(build("ic.shared_cost_recharge", { period: "2026-12", pool: "OWNER", amount_usd: 100 }).errors[0], /stay with Stabyl, Inc/);
+  // Tax report: Settyl's WHT deducted and self-accounted VAT (output and input, net nil)
+  const r = taxReport({ rates: DEFAULT_RATES, journals: [postedJ(j, "J1")] }, { company: "SETTYL", from: "2026-12-01", to: "2026-12-31" });
+  const v = r.codes.find((c) => c.code === "NG-IMPVAT");
+  assert.equal(v.lcy.output_tax, v.lcy.input_tax);
+  assert.equal(r.codes.find((c) => c.code === "NG-WHT10").lcy.wht_deducted, line(st, "20170").credit);
+  // Group: Settyl / Inc eliminate on 13093, the recharge on 49900
+  const net = {};
+  for (const d of j.documents) for (const l of d.lines) {
+    const to = consolidationAccountOf(d.company, l.account_no);
+    net[to] = (net[to] || 0) + (l.debit - l.credit) / (companyById(d.company).lcy === "NGN" ? DEFAULT_RATES.NGN : 1);
+  }
+  for (const a of ["13092", "13093"]) assert.ok(Math.abs(net[a] || 0) < 0.05, `${a} left ${net[a]}`);
+});
+
+check("NG-EXPORT: Settyl's settlement income zero-rated (0%, a taxable supply), reported apart from exempt supplies; D23 recharges Bridge's GBP cost at cost", () => {
+  const tc = taxCodeOf("SETTYL", "NG-EXPORT");
+  assert.deepEqual([tc.rate, tc.exempt, tc.zeroRated], [0, false, true]);
+  const c5 = withDefault("SETTYL", "40510", "NG-EXPORT", () => build("otc.settlement_service_fee", RULES.find((r) => r.code === "otc.settlement_service_fee").sample));
+  assert.equal(line(docOf(c5, "SETTYL"), "20160"), undefined, "no VAT carved out");
+  const r = taxReport({ rates: DEFAULT_RATES, journals: [postedJ(c5, "J1", "2026-11-30")] }, { company: "SETTYL", from: "2026-11-01", to: "2026-11-30" });
+  assert.deepEqual([r.totals.lcy.zero_rated_supplies, r.totals.lcy.exempt_supplies, r.totals.lcy.taxable_supplies], [1250000, 0, 1250000]);
+  const state = { settings: {} };
+  setTaxDefaults(state, { company: "SETTYL", changes: [{ account_no: "40510", tax_code: "NG-EXPORT" }] }, "test");
+  assert.equal(taxDefaultsOf(state).SETTYL["40510"], "NG-EXPORT");
+  const d23 = build("ic.bridge_cost_recharge", { period: "2026-12", fee_usd: 120, minimum_share_usd: 30 });
+  assert.deepEqual(d23.errors, []);
+  assert.deepEqual([line(docOf(d23, SP_ID), "50130").credit, line(docOf(d23, "STABYL-INC"), "50130").debit], [150, 150]);
+});
+
+check("fixed-cost control from the fee's start: C4s without a fee fail, P7 must recharge the month's P6 + P6I, markups outside their ranges fail, December needs its C5T; the export lists every charge by pair", () => {
+  const settings = { otcCharges: { settlementFeeSchedule: [{ from: "2026-11-01", fee_pct: 10, markup_pct: 8 }], incRechargeMarkupPct: 5, costOfFundsHandlingMarkupPct: 20 } };
+  const c4 = at("otc.margin_remitted", { amount_ngn: 100000, corridor: "NGN-USD", route: "A", fee_pct: 0 }, "2026-12-05", "J1");
+  const p6i = at("otc.facility_idle_interest", { outstanding_ngn: 365000 }, "2026-12-02", "J2");
+  const icr = at("ic.shared_cost_recharge", { period: "2026-12", amount_usd: 1000 }, "2026-12-31", "J3");
+  const s = ledgerState([c4, p6i, icr], { settings: { makerChecker: true, ...settings } });
+  const r = runCtl(s, "otc.fixed_cost_allocation", "2026-12-31");
+  const rowOf = (start) => r.rows.find((x) => x.label.startsWith(start));
+  assert.equal(r.rows.some((x) => x.label.startsWith("C5")), false, "no monthly C5 once the fee is charged at C4");
+  assert.equal(rowOf("Settlement fee at C4").pass, false, "a C4 with a margin and no fee");
+  assert.equal(rowOf("P7 recharges the month's interest").pass, false, "P6I accrued, nothing recharged");
+  assert.match(rowOf("Markups inside").explain, /P7 handling markup 20% is outside 3–10%/);
+  assert.equal(rowOf("Settlement fee true-up").pass, false, "December: C5T missing");
+  assert.equal(rowOf("Stabyl, Inc. recharge").pass, true);
+  const p7 = at("otc.cost_of_funds_recharge", { period: "2026-12", idle_interest_ngn: 270 }, "2026-12-31", "J4");
+  const ok = runCtl(ledgerState([p6i, icr, p7], { settings: { makerChecker: true, ...settings } }), "otc.fixed_cost_allocation", "2026-12-31");
+  assert.equal(ok.rows.find((x) => x.label.startsWith("P7 recharges")).pass, true);
+  assert.equal(ok.rows.find((x) => x.label.startsWith("P7 cost-of-funds")).pass, true, "the idle line needs no route");
+  // Export: one row per charge, by company pair
+  const rows = tp.icChargesExport([c4, p7, icr, at("otc.margin_remitted", { amount_ngn: 100000, corridor: "NGN-USD", route: "A" }, "2027-01-05", "J5")], "2026");
+  assert.deepEqual(rows.map((x) => [x.pair, x.type, x.amount]), [["SETTYL → STABYL-PAY", "Cost of funds (P7)", 308.57], ["STABYL-INC → STABYL-PAY", "Shared services (ICR)", 1050]], "a C4 with no fee charges nothing; 2027's C4 is in 2027's export");
+  assert.match(tp.icChargesCsv(rows).split("\n")[0], /^month,pair,type/);
+});
+
+check("facility control: 25010 holds the facility (P0) less repayments; the month's P6 + P6I against KongaPay's interest charge when keyed", () => {
+  const p0 = at("otc.facility_disbursed", { amount_ngn: 2000000000 }, "2026-11-01", "J1");
+  const p6i = at("otc.facility_idle_interest", { outstanding_ngn: 2000000000 }, "2026-12-01", "J2");
+  const s = ledgerState([p0, p6i]);
+  key(s, { type: "FACILITY", source: "KONGAPAY", balance: 2000000000, interest: line(docOf(p6i, "SETTYL"), "25020").credit, interest_charged: line(docOf(p6i, "SETTYL"), "25020").credit });
+  const r = runCtl(s, "otc.facility");
+  assert.equal(r.rows.find((x) => x.label.startsWith("25010 holds")).pass, true);
+  assert.equal(r.rows.find((x) => x.label.startsWith("Interest accrued")).pass, true);
+  const short = runCtl(ledgerState([p6i]), "otc.facility");
+  assert.match(short.rows.find((x) => x.label.startsWith("25010 holds")).explain, /book the disbursement \(P0/);
 });
 
 console.log(`\n${passed} checks passed`);

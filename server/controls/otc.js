@@ -2,7 +2,7 @@
 // context from lib.context() and returns result(): { id, status, pass, rows, … }.
 // The outside side of a reconciliation comes from statements keyed in for the same date.
 import { accountByNo, DFNS_WALLETS, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
-import { bridgeRailOf, c3Economics, LP_RECEIVABLE, PAYOUT_PAYABLE, paymentRailOf } from "../rules.js";
+import { bridgeRailOf, c3Economics, entryOn, LP_RECEIVABLE, OTC_CHARGE_DEFAULTS, PAYOUT_PAYABLE, paymentRailOf, settlementFeeOn } from "../rules.js";
 import { bridgeFeeFor } from "../bridgeFees.js";
 import { BRIDGE_EVENTS, bridgeLedger } from "./bridgeInvoice.js";
 import { addBusinessDays, balance, linesOf, matchItems, missing, monthEnd, monthOf, near, num, openItems, previousMonth, r2, result, row, signed, statementFor } from "./lib.js";
@@ -11,6 +11,10 @@ import { reconcile } from "./recon.js";
 const SP = "STABYL-PAY";
 const ST = "SETTYL";
 const isOtc = (l) => l.dims?.PRODUCT === "OTC";
+// The console's OTC charges (rules.js OTC_CHARGE_DEFAULTS under the settings)
+const chargesOf = (cx) => ({ ...OTC_CHARGE_DEFAULTS, ...(cx.state.settings?.otcCharges || {}) });
+// Settyl's facility interest (70110) a set of journals posted
+const interestOf = (js) => r2(js.flatMap((j) => j.documents.filter((d) => d.company === ST).flatMap((d) => d.lines)).filter((l) => l.account_no === "70110").reduce((t, l) => t + l.debit - l.credit, 0));
 const C3 = "otc.conversion_executed";
 
 // One outside-source reconciliation: statement ± reconciling items = ledger. Fails on anything
@@ -130,11 +134,15 @@ export function clientFunds(cx, def) {
 // 10131 explained by what may move it: facility drawdowns and repayments, pre-funded trades
 // (out in P2, back in P4), margin paid from own funds (C4 pre-funded) and the opening balance.
 const OWN_MONEY_SOURCES = {
-  "otc.facility_drawdown": "Facility drawdowns (P1)",
+  "otc.facility_disbursed": "Facility disbursed (P0)",
+  // P1 earmarks the facility and posts nothing; drawdowns it posted before P0 existed stay here
+  "otc.facility_drawdown": "Facility drawdowns (P1, before P0)",
   "otc.facility_repaid": "Facility repaid, with interest (P5)",
   "otc.prefunded_funding": "Pre-funded trades paid out (P2)",
   "otc.prefunded_released": "Settled pre-funded receivables in (P4)",
-  "otc.margin_remitted": "Margin remitted from own funds (C4, pre-funded)",
+  "otc.margin_remitted": "Margin remitted from own funds (C4, pre-funded), and Settyl's settlement fee kept at C4",
+  // AC pays the agent the net from own funds (recharged to Stabyl Payments on 13011)
+  "otc.agent_commission_paid": "Agent commissions paid (AC)",
   // KongaPay's payout fee is paid from own funds and recharged to Stabyl Payments on 13011
   "otc.desk_funded": "KongaPay payout fees, desk payouts (A1)",
   "otc.lp_funded": "KongaPay payout fees, LP payouts (B1)",
@@ -408,6 +416,21 @@ export function facility(cx, def) {
   const rows = [
     recRow(cx, { rec: "FACILITY:principal", label: "25010 principal vs KongaPay facility statement", account: "25010", currency: "NGN", ledger: principal, statement: s ? r2(num(s.balance)) : null, found, missingLabel: "KongaPay facility", tol, external_label: "KongaPay", ok: "Equal", diff: "a drawdown (P1) or repayment (P5) not posted" }),
     recRow(cx, { rec: "FACILITY:interest", label: "25020 accrued interest vs KongaPay facility statement", account: "25020", currency: "NGN", ledger: interest, statement: s ? r2(num(s.interest)) : null, found, missingLabel: "KongaPay facility", tol, external_label: "KongaPay", ok: "Equal", diff: "daily interest (P6) or interest paid (P5) differs" }),
+    // The loan is booked once (P0) and falls only when KongaPay is repaid (P5 repaid_to_kongapay)
+    (() => {
+      const size = num(chargesOf(cx).facilitySizeNgn);
+      const repaid = r2(cx.posted.filter((j) => j.event_type === "otc.facility_repaid" && (j.payload?.repaid_to_kongapay === true || j.payload?.repaid_to_kongapay === "true")).reduce((t, j) => t + num(j.payload?.amount_ngn), 0));
+      const want = r2(size - repaid);
+      return row({ label: "25010 holds the facility disbursed (P0), less what KongaPay was repaid", account: "25010", currency: "NGN", ledger: principal, external: want, external_label: "Facility − repaid", pass: near(principal, want, tol), explain: near(principal, want, tol) ? "Equal" : principal < want ? "Short: book the disbursement (P0, Dr 10131 / Cr 25010) for what 25010 is missing" : "Above the facility: a P1 still crediting 25010, or a repayment not posted" });
+    })(),
+    // P6 (trades) + P6I (idle) for the month to date = KongaPay's interest charge for it, when keyed
+    (() => {
+      const m = monthOf(cx.asOf);
+      const accrued = interestOf(cx.posted.filter((j) => ["otc.facility_interest", "otc.facility_idle_interest"].includes(j.event_type) && monthOf(j.value_date) === m));
+      const charged = s && s.interest_charged !== undefined && s.interest_charged !== null && s.interest_charged !== "" ? r2(num(s.interest_charged)) : null;
+      if (charged == null) return row({ label: `Interest accrued in ${m} (P6 + P6I) vs KongaPay's charge`, account: "70110", currency: "NGN", ledger: accrued, status: "info", pass: true, explain: "Key interest_charged (the month's interest to date) on the KongaPay facility statement to check it" });
+      return row({ label: `Interest accrued in ${m} (P6 + P6I) vs KongaPay's charge`, account: "70110", currency: "NGN", ledger: accrued, external: charged, external_label: "KongaPay", pass: near(accrued, charged, tol), explain: near(accrued, charged, tol) ? "Equal" : accrued < charged ? "Short: a day's idle interest (P6I) or a trade's P6 not posted" : "Above KongaPay's charge: check the rate and the days accrued" });
+    })(),
     row({ label: "Pre-funded trades vs 11010 client trade receivable", account: "11010", currency: "NGN", ledger: balance11010, external: r2(receivable.filter((i) => i.prefunded).reduce((t, i) => t + i.open, 0)), external_label: "Open pre-funded trades", pass: !stray.length && near(balance11010, receivable.reduce((t, i) => t + i.open, 0), tol), explain: stray.length ? `${stray.length} item(s) on 11010 with no pre-funding (P2)` : receivable.length ? `${receivable.length} pre-funded trade(s) awaiting the client's naira (P3)` : "Nothing open", items: receivable }),
   ];
   return result(def, cx, rows);
@@ -515,19 +538,27 @@ export function routeMargin(cx, def) {
   return result(def, cx, rows, { period_from: from, period_to: cx.asOf });
 }
 
-// ── 12. Fixed-cost allocation (monthly) ──────────────────────────────────────────────────────
-// For a month: Settyl's service fee (C5) and cost of funds (P7) posted with every line split by
-// ROUTE and CORRIDOR, and Stabyl, Inc.'s recharge to Stabyl Payments posted (Cr 13016).
+// ── 12. Fixed-cost allocation and transfer pricing (monthly) ─────────────────────────────────
+// For a month: Settyl's settlement fee (the monthly C5, or from the fee schedule's start the fee at
+// C4 on every trade with a margin), its cost of funds (P7) recharging the month's P6 and P6I with every
+// trade-caused line split by ROUTE and CORRIDOR, Stabyl, Inc.'s recharge posted (Cr 13016), each
+// markup inside its agreed range, and in December the settlement fee's true-up (C5T) before the close.
 export function fixedCostAllocation(cx, def, { period } = {}) {
   // Mid-month, the month to check is the last closed one
   const p = period || (cx.asOf === monthEnd(monthOf(cx.asOf)) ? monthOf(cx.asOf) : previousMonth(monthOf(cx.asOf)));
   const close = monthEnd(p);
+  const charges = chargesOf(cx);
   const all = cx.state.journals.filter((j) => (j.payload?.period || String(j.value_date).slice(0, 7)) === p);
+  const inMonth = cx.state.journals.filter((j) => String(j.value_date).slice(0, 7) === p && j.status !== "rejected");
+  const terms = settlementFeeOn(close, charges);
+  const feeAtC4 = terms && String(terms.from).slice(0, 7) <= p;
   const rows = [];
-  for (const [code, step, acct] of [["otc.settlement_service_fee", "C5", "50150"], ["otc.cost_of_funds_recharge", "P7", "50160"]]) {
+  const steps = [...(feeAtC4 ? [] : [["otc.settlement_service_fee", "C5", "50150"]]), ["otc.cost_of_funds_recharge", "P7", "50160"]];
+  for (const [code, step, acct] of steps) {
     const js = all.filter((j) => j.event_type === code && j.status !== "rejected");
     const posted = js.filter((j) => j.status === "posted");
-    const unallocated = posted.flatMap((j) => j.documents.filter((d) => d.company === SP).flatMap((d) => d.lines)).filter((l) => l.account_no === acct && (!l.dims?.ROUTE || !l.dims?.CORRIDOR));
+    // P7's idle interest and handling lines belong to no trade (unattributed): no route needed
+    const unallocated = posted.flatMap((j) => j.documents.filter((d) => d.company === SP).flatMap((d) => d.lines)).filter((l) => l.account_no === acct && !l.unattributed && (!l.dims?.ROUTE || !l.dims?.CORRIDOR));
     const pending = js.filter((j) => j.status !== "posted");
     rows.push(
       row({
@@ -541,9 +572,46 @@ export function fixedCostAllocation(cx, def, { period } = {}) {
       }),
     );
   }
+  if (feeAtC4) {
+    // Every trade with a margin carries Settyl's fee (40510 on its C4)
+    const c4s = inMonth.filter((j) => j.event_type === "otc.margin_remitted" && num(j.payload?.amount_ngn) > 0);
+    const noFee = c4s.filter((j) => !j.documents.some((d) => d.company === ST && d.lines.some((l) => l.account_no === "40510")));
+    const fees = r2(c4s.flatMap((j) => j.documents.filter((d) => d.company === ST).flatMap((d) => d.lines)).filter((l) => l.account_no === "40510").reduce((t, l) => t + l.credit - l.debit, 0));
+    rows.push(row({ label: `Settlement fee at C4 for ${p} (${terms.fee_pct}% of the margin from ${terms.from})`, account: "40510", currency: "NGN", ledger: fees, pass: !noFee.length, explain: noFee.length ? `${noFee.length} C4(s) with a margin and no settlement fee: they were staged before the fee started, or sent fee_pct 0` : c4s.length ? `${c4s.length} C4(s), each with its fee` : "No margin remitted this month", items: noFee.map((j) => ({ journal_id: j.id, status: j.status, value_date: j.value_date })) }));
+  }
+  // P7 recharges what Settyl accrued: the month's P6 and P6I interest at cost (before the gross-up)
+  const accrued = r2(
+    inMonth
+      .filter((j) => j.status === "posted" && ["otc.facility_interest", "otc.facility_idle_interest"].includes(j.event_type))
+      .flatMap((j) => j.documents.filter((d) => d.company === ST).flatMap((d) => d.lines))
+      .filter((l) => l.account_no === "70110")
+      .reduce((t, l) => t + l.debit - l.credit, 0),
+  );
+  const p7s = all.filter((j) => j.event_type === "otc.cost_of_funds_recharge" && j.status === "posted");
+  const recharged = r2(p7s.reduce((t, j) => t + num(j.payload?.interest_ngn ?? (j.payload?.allocations || []).reduce((s, a) => s + num(a.interest_ngn), 0)) + num(j.payload?.idle_interest_ngn), 0));
+  if (accrued || recharged)
+    rows.push(row({ label: `P7 recharges the month's interest (P6 + P6I) for ${p}`, account: "50160", currency: "NGN", ledger: recharged, external: accrued, external_label: "Accrued (70110)", pass: near(recharged, accrued, num(cx.settings.ngn_tolerance) || 1), explain: near(recharged, accrued, num(cx.settings.ngn_tolerance) || 1) ? "Recharged in full, at cost" : recharged < accrued ? "Not all of the month's interest is recharged: stage P7 (the form takes P6 and P6I from the ledger)" : "P7 recharges more interest than Settyl accrued" }));
+  // Markups inside their agreed ranges (the console's markupRanges)
+  const ranges = charges.markupRanges || {};
+  const inRange = (k, v) => !ranges[k] || (v >= ranges[k][0] - 1e-9 && v <= ranges[k][1] + 1e-9);
+  const marks = [
+    ...(terms ? [["settlement", "Settlement fee markup", terms.markup_pct]] : []),
+    ["handling", "P7 handling markup", num(charges.costOfFundsHandlingMarkupPct)],
+    ["shared", "Shared-services markup", num(charges.incRechargeMarkupPct)],
+    ...(charges.sharedCostPools || []).filter((e) => e.pool !== "OWNER" && e.markup_pct !== null && e.markup_pct !== undefined && entryOn(charges.sharedCostPools, p, (x) => x.pool === e.pool) === e && num(e.markup_pct) > 0).map((e) => ["shared", `Shared-cost pool ${e.pool} markup`, num(e.markup_pct)]),
+  ];
+  const out = marks.filter(([k, , v]) => !inRange(k, v));
+  rows.push(row({ label: `Markups inside their agreed ranges (${p})`, pass: !out.length, explain: out.length ? out.map(([k, n, v]) => `${n} ${v}% is outside ${ranges[k][0]}–${ranges[k][1]}%`).join("; ") : marks.map(([, n, v]) => `${n} ${v}%`).join(", "), items: marks.map(([k, n, v]) => ({ name: n, markup_pct: v, range: ranges[k] || null })) }));
+  // December: the year's settlement fee trued up (C5T) before the close
+  if (p.endsWith("-12") && feeAtC4) {
+    const year = p.slice(0, 4);
+    const tu = cx.state.journals.filter((j) => j.event_type === "otc.settlement_fee_true_up" && String(j.payload?.year) === year && j.status !== "rejected");
+    const ok = tu.some((j) => j.status === "posted" && j.value_date <= close);
+    rows.push(row({ label: `Settlement fee true-up (C5T) for ${year}`, account: "40510", pass: ok, explain: ok ? "Posted before the close" : tu.length ? `${tu.map((j) => `${j.id} (${j.status})`).join(", ")}: post it before the close` : `Not posted: true up the year's fees to Settyl's cost base + ${terms.markup_pct}% before the close`, items: tu.map((j) => ({ journal_id: j.id, status: j.status, value_date: j.value_date })) }));
+  }
   const recharge = all.filter((j) => j.status === "posted" && !String(j.event_type).startsWith("otc.mercury") && j.documents.some((d) => d.company === SP && d.lines.some((l) => l.account_no === IC.DUE_TO["STABYL-INC"] && l.credit > 0)));
-  rows.push(row({ label: `Stabyl, Inc. recharge to Stabyl Payments for ${p}`, account: IC.DUE_TO["STABYL-INC"], pass: recharge.length > 0 && recharge.every((j) => j.value_date <= close), explain: recharge.length ? "Posted" : "Not posted: recharge Stabyl, Inc.'s shared costs (ic.shared_cost_recharge: Stabyl Payments Dr 61010 / Cr 13016) before the close; Mercury payout fees are recharged on each B2-Inc payout", items: recharge.map((j) => ({ journal_id: j.id, value_date: j.value_date })) }));
-  return result(def, cx, rows, { period: p, close_date: close });
+  rows.push(row({ label: `Stabyl, Inc. recharge to Stabyl Payments for ${p}`, account: IC.DUE_TO["STABYL-INC"], pass: recharge.length > 0 && recharge.every((j) => j.value_date <= close), explain: recharge.length ? `Posted (${[...new Set(recharge.map((j) => j.payload?.pool || "PEOPLE"))].join(", ")})` : "Not posted: recharge Stabyl, Inc.'s shared costs (ic.shared_cost_recharge, by pool and key: Stabyl Payments Dr 61010 / Cr 13016) before the close; Mercury payout fees are recharged on each B2-Inc payout", items: recharge.map((j) => ({ journal_id: j.id, value_date: j.value_date })) }));
+  return result(def, cx, rows, { period: p, close_date: close, settlement_fee: feeAtC4 ? terms : null });
 }
 
 // ── 13. FX sanity ────────────────────────────────────────────────────────────────────────────

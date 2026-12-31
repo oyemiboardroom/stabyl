@@ -69,16 +69,18 @@ const EVENTS = [
   // OTC – pre-funded trade (section 8): rate locked, Settyl pays the LP from the facility on 8 Dec,
   // the client pays on 9 Dec, the facility is repaid and the month's interest recharged (staged)
   ["otc.rate_agreed", "BLT-LOCK-20261208-0060", "2026-12-08", { trade_id: "TRD-20261208-0060", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, expected_settlement_date: "2026-12-09", route: "B-DIRECT", corridor: "NGN-USD" }, "record"],
-  ["otc.facility_drawdown", "KPAY-FAC-0019", "2026-12-08", { amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001" }, "post"],
+  // The NGN 2B facility is on 25010 since its disbursement (P0); P1 earmarks part of it for the trade
+  ["otc.facility_disbursed", "KPAY-FAC-DISB-001", "2026-11-01", { amount_ngn: 2000000000, facility_ref: "KPAY/ICL/2026/001", disbursed_on: "2026-11-01" }, "post"],
+  ["otc.facility_drawdown", "KPAY-FAC-0019", "2026-12-08", { amount_ngn: 9896549.25, facility_ref: "KPAY/ICL/2026/001", trade_id: "TRD-20261208-0060" }, "record"],
   ["otc.prefunded_funding", "KPAY-MAN-881990", "2026-12-08", { amount_ngn: 9896549.25, rate: 1435, route: "B-DIRECT", lp_code: "LP01", usd_due: 6896.55, corridor: "NGN-USD", trade_id: "TRD-20261208-0060" }, "post"],
   ["otc.conversion_executed", "TRD-20261208-0060", "2026-12-08", { trade_id: "TRD-20261208-0060", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", principal_ngn: 10000000, fee_ngn: 5000, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01", corridor: "NGN-USD", prefunded: true }, "post"],
   ["otc.lp_confirmed", "LP01-CONF-20261208-0060", "2026-12-08", { trade_id: "TRD-20261208-0060", usd_amount: 6896.55, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, "post"],
-  ["otc.facility_interest", "KPAY-FAC-INT-20261208", "2026-12-08", { principal_ngn: 9896549.25, rate_pa: 0.27, days: 1, corridor: "NGN-USD" }, "post"],
+  ["otc.facility_interest", "KPAY-FAC-INT-20261208", "2026-12-08", { trade_id: "TRD-20261208-0060", principal_ngn: 9896549.25, rate_pa: 0.27, days: 1, corridor: "NGN-USD" }, "post"],
   ["otc.prefunded_client_paid", "KPAY-STL-882402", "2026-12-09", { client_id: "CL-1101", client_name: "Delta Cocoa Exporters", amount_ngn: 10005000, corridor: "NGN-USD", trade_id: "TRD-20261208-0060" }, "post"],
   ["otc.prefunded_released", "KPAY-MAN-882405", "2026-12-09", { amount_ngn: 10005000, client_id: "CL-1101", trade_id: "TRD-20261208-0060" }, "post"],
   ["otc.margin_remitted", "KPAY-MAN-882408", "2026-12-09", { amount_ngn: 108450.75, corridor: "NGN-USD", trade_id: "TRD-20261208-0060", prefunded: true }, "post"],
   ["otc.facility_repaid", "KPAY-FAC-RPY-0019", "2026-12-09", { amount_ngn: 9896549.25, interest_ngn: 7320.74, facility_ref: "KPAY/ICL/2026/001" }, "post"],
-  ["otc.cost_of_funds_recharge", "SETTYL-COF-2026-12", "2026-12-09", { period: "2026-12", interest_ngn: 7320.74, markup_pct: 5, route: "B-DIRECT", corridor: "NGN-USD" }, "stage"],
+  ["otc.cost_of_funds_recharge", "SETTYL-COF-2026-12", "2026-12-09", { period: "2026-12", interest_ngn: 7320.74, route: "B-DIRECT", corridor: "NGN-USD" }, "stage"],
   // OTC – USDT off-ramp through Augustus (route A variant BANK): Delta Cocoa sends USDT, it's converted to USDC,
   // off-ramped at Augustus and paid to the beneficiary in USD (payout staged)
   ["otc.offramp_agreed", "BLT-OFR-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", client_id: "CL-1101", client_name: "Delta Cocoa Exporters", destination_amount: 49855, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "2026-12-11" }, "record"],
@@ -214,6 +216,7 @@ export function seed() {
   } }, MAKER, { source: "console" });
 
   seedStatements(state);
+  svc.applyPolicySettings("seed");
   store.save();
   return state;
 }
