@@ -176,7 +176,7 @@ function ClientCard({ c, credit, expanded, onToggle }) {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
           {c.issues.length > 0 && (
             <span className="tag tone-bad text-caption">
               <AlertTriangle className="h-2.5 w-2.5" /> {c.issues.length} failed
@@ -355,7 +355,7 @@ function CreditCard({ t }) {
             ) : null}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
           {t.overdue && (
             <span className="tag tone-bad text-caption">
               <AlertTriangle className="h-2.5 w-2.5" /> Overdue

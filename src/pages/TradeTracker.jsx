@@ -148,7 +148,7 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
         <div className="col-span-2 col-start-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-auto sm:row-start-auto">
           <FillBar t={t} base={base} />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
           {t.issues.length > 0 && (
             <span className="tag tone-bad text-caption">
               <AlertTriangle className="h-2.5 w-2.5" /> {t.issues.length} failed

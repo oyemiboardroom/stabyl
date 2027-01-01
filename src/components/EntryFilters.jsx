@@ -36,10 +36,10 @@ export default function EntryFilters({ filters, accounts = [], onChange, totals,
             </option>
           ))}
         </select>
-        <span className="flex items-center gap-1.5 text-caption text-fg-secondary">
-          <input type="date" value={filters.dateFrom} onChange={(event) => set({ dateFrom: event.target.value })} className={FIELD} aria-label="From date" />
+        <span className="flex w-full items-center gap-1.5 text-caption text-fg-secondary sm:w-auto">
+          <input type="date" value={filters.dateFrom} onChange={(event) => set({ dateFrom: event.target.value })} className={`${FIELD} min-w-0 flex-1 sm:flex-none`} aria-label="From date" />
           <span>to</span>
-          <input type="date" value={filters.dateTo} onChange={(event) => set({ dateTo: event.target.value })} className={FIELD} aria-label="To date" />
+          <input type="date" value={filters.dateTo} onChange={(event) => set({ dateTo: event.target.value })} className={`${FIELD} min-w-0 flex-1 sm:flex-none`} aria-label="To date" />
         </span>
         {active ? (
           <button type="button" onClick={() => onChange(EMPTY_FILTERS)} className="text-caption text-fg-secondary underline-offset-4 hover:text-fg-primary hover:underline">

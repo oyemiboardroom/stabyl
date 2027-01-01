@@ -238,12 +238,12 @@ function RowView({ x, asOf, onChange }) {
       )}
       {show && (
         <div className="mt-2 overflow-x-auto">
-        <table className="w-full text-caption tabular">
-          <tbody>
+        <table className="w-full text-caption tabular max-sm:block">
+          <tbody className="max-sm:block">
             {items.map((it, i) => (
-              <tr key={i} className="border-t border-stroke-soft">
+              <tr key={i} className="border-t border-stroke-soft max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto_auto] max-sm:gap-x-2">
                 <td className="py-1 pr-2">{it.key || it.ref || it.trade_id || it.journal_id}</td>
-                <td className="py-1 pr-2 text-fg-secondary">{[it.value_date, it.client_name || it.customer || it.client, it.source || it.route, it.status, it.event_type].filter(Boolean).join(" · ")}</td>
+                <td className="py-1 pr-2 text-fg-secondary max-sm:col-span-full max-sm:row-start-2 max-sm:pt-0">{[it.value_date, it.client_name || it.customer || it.client, it.source || it.route, it.status, it.event_type].filter(Boolean).join(" · ")}</td>
                 <td className="py-1 text-right">{it.open ?? it.amount ?? it.outstanding ?? it.charged ?? ""}</td>
                 <td className="py-1 pl-2">
                   {it.journal_id && (
@@ -303,15 +303,15 @@ function Workpaper({ x, asOf, onChange }) {
       )}
       {rc.items.length > 0 && (
         <div className="mt-2 overflow-x-auto">
-        <table className="w-full text-caption tabular">
-          <tbody>
+        <table className="w-full text-caption tabular max-sm:block">
+          <tbody className="max-sm:block">
             {rc.items.map((it) => (
-              <tr key={it.id} className="border-t border-stroke-soft align-top">
+              <tr key={it.id} className="border-t border-stroke-soft align-top max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto_auto] max-sm:gap-x-2">
                 <td className="py-1 pr-2">
                   {it.generated ? "unmatched" : it.id}
                   {(it.overdue || it.stale) && <span className="ml-1 text-warning-text">{it.overdue ? "overdue" : "old"}</span>}
                 </td>
-                <td className="py-1 pr-2 font-sans text-fg-secondary">
+                <td className="py-1 pr-2 font-sans text-fg-secondary max-sm:col-span-full max-sm:row-start-2 max-sm:pt-0">
                   {CATS[it.category]?.[1] || it.category} · {it.reference || ""} · {it.reason} · {it.age_days}d{it.expected_clear ? ` · clears by ${it.expected_clear}` : ""}
                 </td>
                 <td className="py-1 text-right">{money(it.amount, ccy)}</td>

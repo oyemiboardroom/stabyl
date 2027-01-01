@@ -241,3 +241,17 @@
     font-size: 16px;
   }
 }
+
+/* A grid item's minimum width defaults to its content's, so one wide table, code block or
+   no-wrap line widens the whole single-column phone layout past the screen. Let items shrink;
+   their own overflow-x-auto wrappers scroll. Utilities (min-w-[…]) still win: same specificity,
+   later in the cascade. */
+@layer base {
+  .grid > * {
+    min-width: 0;
+  }
+  /* A select is as wide as its longest option; never wider than its box. */
+  select {
+    max-width: 100%;
+  }
+}
