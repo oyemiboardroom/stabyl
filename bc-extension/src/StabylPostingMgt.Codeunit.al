@@ -4,6 +4,7 @@ codeunit 50100 "Stabyl Posting Mgt."
 
     var
         CustomerDimTok: Label 'CUSTOMER', Locked = true;
+        EntityCodeFieldTok: Label 'Company Code', Locked = true;
         UnknownDimValueErr: Label 'Dimension value %1 does not exist for dimension %2.', Comment = '%1 = value code, %2 = dimension code';
         OnlyGLAccountErr: Label 'accountType must be "G/L Account" (got "%1").', Comment = '%1 = account type sent';
         GenPostingTypeErr: Label 'genPostingType must be "Sale", "Purchase" or blank (got "%1").', Comment = '%1 = value sent';
@@ -104,6 +105,7 @@ codeunit 50100 "Stabyl Posting Mgt."
     var
         GenJnlLine: Record "Gen. Journal Line";
         TempDimSetEntry: Record "Dimension Set Entry" temporary;
+        GLSetup: Record "General Ledger Setup";
         DimMgt: Codeunit DimensionManagement;
     begin
         GenJnlLine.Get(TemplateName, BatchName, LineNo);
@@ -118,9 +120,39 @@ codeunit 50100 "Stabyl Posting Mgt."
         TempDimSetEntry.Validate("Dimension Value Code", DimValueCode);
         TempDimSetEntry.Insert();
 
-        GenJnlLine."Dimension Set ID" := DimMgt.GetDimensionSetID(TempDimSetEntry);
-        DimMgt.UpdateGlobalDimFromDimSetID(GenJnlLine."Dimension Set ID", GenJnlLine."Shortcut Dimension 1 Code", GenJnlLine."Shortcut Dimension 2 Code");
+        GLSetup.Get();
+        if (GLSetup."Global Dimension 1 Code" <> '') and (DimCode = GLSetup."Global Dimension 1 Code") then begin
+            // Through the field's validation, so extensions that follow the entity dimension (Binary
+            // Stream MEM fills its Company Code from it) see the value; it also updates the dimension set
+            GenJnlLine.Validate("Shortcut Dimension 1 Code", DimValueCode);
+            FillEntityCode(GenJnlLine, DimValueCode);
+        end else begin
+            GenJnlLine."Dimension Set ID" := DimMgt.GetDimensionSetID(TempDimSetEntry);
+            DimMgt.UpdateGlobalDimFromDimSetID(GenJnlLine."Dimension Set ID", GenJnlLine."Shortcut Dimension 1 Code", GenJnlLine."Shortcut Dimension 2 Code");
+        end;
         GenJnlLine.Modify(true);
+    end;
+
+    /// <summary>
+    /// MEM's Company Code (a field another extension adds to the journal line) is the entity: the
+    /// entity dimension's value. Found by name, so this extension needn't depend on MEM; left alone
+    /// when MEM isn't installed or has already filled it.
+    /// </summary>
+    local procedure FillEntityCode(var GenJnlLine: Record "Gen. Journal Line"; EntityCode: Code[20])
+    var
+        RecRef: RecordRef;
+        FldRef: FieldRef;
+        i: Integer;
+    begin
+        RecRef.GetTable(GenJnlLine);
+        for i := 1 to RecRef.FieldCount() do begin
+            FldRef := RecRef.FieldIndex(i);
+            if (FldRef.Name = EntityCodeFieldTok) and (FldRef.Number >= 50000) then
+                if Format(FldRef.Value) = '' then begin
+                    FldRef.Validate(EntityCode);
+                    RecRef.SetTable(GenJnlLine);
+                end;
+        end;
     end;
 
     /// <summary>Posts every line in the batch without UI (no confirm dialog).</summary>
