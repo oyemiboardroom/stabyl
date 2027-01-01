@@ -12,7 +12,8 @@ import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport } from "./tax
 import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
-import { fitsFill, monthPrincipalByRoute, monthVolumeByRoute, p2Terms, reconcileFxAccounts } from "./service.js";
+import { augustusDailyBalances, augustusMonthFees, fitsFill, monthPrincipalByRoute, monthVolumeByRoute, p2Terms, reconcileFxAccounts } from "./service.js";
+import { augustusFeeFor, augustusTermsOn, clientRatePct, conversionFee, dailyInterest, depositTierFor, fboAccountFeesFor, minimumBalanceRuns, monthInterest, platformFeeFor } from "./augustusFees.js";
 import * as tp from "./transferPricing.js";
 import { bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
@@ -875,14 +876,20 @@ check("Route A variant BANK: USDC → Augustus 10450 → payout; 10310, 10322, 1
     ["otc.bank_offramp", { usdc_sent: 6896.55, usd_received: 6896.55, gas_usd: 0.4, ...a }],
     ["otc.bank_payout", { usd_amount: 6896.55, fee_usd: 0, ...a }],
   ]);
-  for (const acct of ["10310", "10322", "10450", "21020"]) assert.deepEqual(netOf(js, SP, acct), [0, 0], acct);
+  for (const acct of ["10310", "10322", "21020"]) assert.deepEqual(netOf(js, SP, acct), [0, 0], acct);
+  // What is left on 10450 is what Augustus charged: the off-ramp fee (7 bps = 4.83, so the $5 minimum) and $2 for the on-chain receipt
+  assert.equal(netOf(js, SP, "10450")[0], -7, "10450 keeps only the fees Augustus debited");
   assert.match(js[1].memo.rows[0][0], /Augustus/, "C3 memo names the variant");
   const off = js[4].documents[0];
   assert.deepEqual([line(off, "10450").dims.HOLDER, line(off, "50140").dims.RAIL, line(off, "50140").dims.ROUTE], ["OWN", "AUGUSTUS", "A"]);
-  assert.ok(js[4].warnings.some((w) => w.includes("Q1 2027")), "Augustus opens in Q1 2027");
-  const fee = build("otc.bank_payout", { usd_amount: 100, fee_usd: 15, ...a }).documents[0];
-  assert.equal(line(fee, "50110").debit, 15);
+  assert.equal(Math.round(off.lines.filter((l) => l.account_no === "50130").reduce((x, l) => x + l.debit, 0) * 100) / 100, 5, "off-ramp fee: the $5 minimum");
+  assert.equal(line(off, "50110").debit, 2, "on-chain USDC receipt $2");
+  assert.ok(js[4].warnings.some((w) => w.includes("no final approval")), "no final approval yet: warned");
+  const fee = build("otc.bank_payout", { usd_amount: 100, ...a }).documents[0];
+  assert.equal(line(fee, "50110").debit, 15, "Fedwire by default: $15 (Schedule A)");
   assert.equal(line(fee, "50110").dims.RAIL, "AUGUSTUS");
+  assert.equal(line(build("otc.bank_payout", { usd_amount: 100, payment_rail: "RTP", ...a }).documents[0], "50110").debit, 2, "RTP $2");
+  assert.equal(line(build("otc.bank_payout", { usd_amount: 100, fee_usd: 20, ...a }).documents[0], "50110").debit, 20, "fee_usd overrides");
   const short = build("otc.bank_offramp", { usdc_sent: 100, usd_received: 99.5, ...a }).documents[0];
   assert.equal(line(short, "50135").debit, 0.5);
   assert.ok(build("otc.bank_offramp", { usdc_sent: 1, usd_received: 1, route: "A", corridor: "NGN-USD" }).errors.some((e) => e.includes("variant BANK")), "BRIDGE trade refused");
@@ -1021,14 +1028,112 @@ check("W1 gross matches Stabyl Pro guide example; KongaPay fee steps to NGN 250 
 });
 
 // ── Stabyl Pro guide ──
-check("D2 USD deposit: Bridge 10330 (CLIENT); AUGUSTUS posts to 10450 and warns before Q1 2027", () => {
+check("D2 USD deposit: Bridge 10330 (CLIENT); AUGUSTUS posts to the FBO 10451, its rail fee from the DDA 10450; warns until Augustus is live", () => {
   const b = build("pro.usd_deposit", { amount_usd: 50000 }).documents[0];
   assert.equal(line(b, "10330").dims.HOLDER, "CLIENT");
   assert.equal(line(b, "21110").dims.ASSET, "USD");
-  const a = build("pro.usd_deposit", { amount_usd: 50000, account: "AUGUSTUS" });
-  assert.equal(line(a.documents[0], "10450").debit, 50000);
-  assert.ok(a.warnings.some((w) => w.includes("Q1 2027")));
-  assert.ok(!build("pro.usd_deposit", { amount_usd: 1, account: "AUGUSTUS" }, "2027-01-04").warnings.some((w) => w.includes("Q1 2027")));
+  const a = build("pro.usd_deposit", { amount_usd: 50000, account: "AUGUSTUS", payment_rail: "FEDWIRE" });
+  const d = a.documents[0];
+  assert.equal(line(d, "10451").debit, 50000);
+  assert.equal(line(d, "10451").dims.HOLDER, "CLIENT");
+  assert.equal(line(d, "50110").debit, 15, "incoming Fedwire $15, Stabyl's cost");
+  assert.equal(line(d, "10450").credit, 15);
+  assert.equal(line(d, "10450").dims.HOLDER, "OWN");
+  assert.equal(line(d, "21110").credit, 50000, "the client is credited in full");
+  assert.ok(a.warnings.some((w) => w.includes("no final approval")));
+  const live = (date, liveFrom) => buildJournal({ event_type: "pro.usd_deposit", external_id: "T", value_date: date, payload: { amount_usd: 1, account: "AUGUSTUS" } }, { ...ctx, charges: { augustusLiveFrom: liveFrom } }).warnings;
+  assert.ok(!live("2027-03-04", "2027-03-01").some((w) => w.includes("Augustus")), "no warning once live");
+  assert.ok(live("2027-02-27", "2027-03-01").some((w) => w.includes("starts on 2027-03-01")), "before the live date: warned");
+});
+
+// ── Augustus National Bank (pilot agreement, Schedule A / B) ──
+check("Augustus Schedule A: rail fees, on/off-ramp tiers on month-to-date volume (marginal), the $5 minimum", () => {
+  const t = augustusTermsOn("2027-03-01");
+  const fee = (o) => augustusFeeFor("2027-03-01", o).total;
+  assert.deepEqual([fee({ kind: "RAIL_OUT", rail: "FEDWIRE" }), fee({ kind: "RAIL_OUT", rail: "SWIFT" }), fee({ kind: "RAIL_IN", rail: "ACH" }), fee({ kind: "RAIL_OUT", rail: "BOOK" }), fee({ kind: "ACH_RETURN" })], [15, 35, 0.5, 0, 30]);
+  assert.equal(conversionFee(t, 100000, 0).total, 70, "7 bps up to 10M");
+  assert.equal(conversionFee(t, 1000, 0).total, 5, "0.70 → the $5 minimum");
+  assert.equal(conversionFee(t, 1000, 0).minimum_applied, true);
+  assert.equal(conversionFee(t, 200000, 9900000).total, 130, "100k at 7 bps + 100k at 6 bps across 10M");
+  assert.equal(conversionFee(t, 1000000, 30000000).total, 400, "4 bps above 25M");
+  assert.equal(fee({ kind: "OFFRAMP", usd: 200000, mtdUsd: 24900000 }), 100 * 6 / 10000 * 1000 + 100 * 4 / 10000 * 1000, "across 25M");
+  assert.throws(() => augustusFeeFor("2027-03-01", { kind: "RAIL_OUT", rail: "CARRIER_PIGEON" }));
+});
+
+check("Augustus deposits: tier by last month's average ADB; Client Rate = min(yield × EFFR, EFFR − 0.25), floored at 0; ACT/360 rounded down", () => {
+  const t = augustusTermsOn("2027-03-01");
+  assert.deepEqual([4999999.99, 5000000, 25000000, 60000000].map((b) => depositTierFor(b, t).yieldParticipationPct), [0, 30, 35, 40]);
+  assert.deepEqual([4999999.99, 5000000, 60000000].map((b) => depositTierFor(b, t).txnDiscountPct), [0, 5, 15]);
+  assert.equal(clientRatePct(4.33, 30), 1.299);
+  assert.equal(clientRatePct(0.25, 40), 0, "EFFR at the spread: nothing");
+  assert.equal(Math.round(clientRatePct(0.3, 40) * 1e6) / 1e6, 0.05, "the spread cap binds: EFFR − 0.25");
+  assert.equal(clientRatePct(4.33, 0), 0, "below 5M: no yield participation");
+  assert.equal(dailyInterest(1000000, 1.299), 36.08, "36.0833 rounded down");
+  assert.equal(dailyInterest(100, 1), 0, "under a cent a day is nothing");
+  const m = monthInterest("2027-06", { adbByDay: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`2027-06-${String(i + 1).padStart(2, "0")}`, 6000000])), effrPct: 4.33, tier: depositTierFor(6000000, t), stopFrom: "2027-06-21" });
+  assert.equal(m.total, 216.5 * 20, "20 days at 216.50; none from the notice");
+  assert.equal(m.average_adb, 6000000);
+});
+
+check("Augustus platform fee: not before it falls due, 3 months waived, then less the tier's discount unless removed; FBO account fees", () => {
+  const tier = depositTierFor(6000000, augustusTermsOn("2027-06-01"));
+  assert.equal(platformFeeFor("2027-02", { dueFrom: "2027-03", tier }).due, false);
+  assert.equal(platformFeeFor("2027-06", {}).due, false, "no approval: nothing due");
+  for (const p of ["2027-03", "2027-04", "2027-05"]) assert.equal(platformFeeFor(p, { dueFrom: "2027-03", tier }).waived, true, p);
+  assert.equal(platformFeeFor("2027-06", { dueFrom: "2027-03", tier }).total, 15000, "50% tier discount");
+  assert.equal(platformFeeFor("2027-06", { dueFrom: "2027-03", tier, discountsRemoved: true }).total, 30000);
+  assert.equal(platformFeeFor("2027-06", { dueFrom: "2027-03", tier: depositTierFor(1000000, augustusTermsOn("2027-06-01")) }).total, 30000);
+  assert.deepEqual(fboAccountFeesFor("2027-06", { opened: 10, openAtMonthEnd: 50 }), { issuance: 20, maintenance: 50, total: 70 });
+  const days = (n, v) => Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`2027-06-${String(i + 1).padStart(2, "0")}`, i < n ? v : 3000000]));
+  assert.equal(minimumBalanceRuns(days(9, 1000000), augustusTermsOn("2027-06-01")).breach_on, null, "9 days below: no breach");
+  assert.equal(minimumBalanceRuns(days(10, 1000000), augustusTermsOn("2027-06-01")).breach_on, "2027-06-10", "the 10th day in a row");
+});
+
+check("Augustus month-end rules AU1–AU4: platform fee, interest, transaction-fee discount, FBO account fees", () => {
+  const au = (code, payload) => build(code, payload, "2027-06-30");
+  const pf = au("augustus.platform_fee", { period: "2027-06", fees_due_from: "2027-03", prior_avg_adb_usd: 6000000 });
+  assert.deepEqual(pf.errors, []);
+  assert.equal(line(pf.documents[0], "61030").debit, 15000);
+  assert.equal(line(pf.documents[0], "10450").credit, 15000);
+  assert.equal(line(pf.documents[0], "61030").dims.RAIL, "AUGUSTUS");
+  assert.ok(au("augustus.platform_fee", { period: "2027-04", fees_due_from: "2027-03" }).errors.some((e) => /waived/i.test(e)), "a waived month posts nothing");
+  const it = au("augustus.interest", { period: "2027-06", effr_pct: 4.33, prior_avg_adb_usd: 6000000, adb_by_day: { "2027-06-01": 6000000 } });
+  assert.deepEqual(it.errors, []);
+  assert.equal(line(it.documents[0], "40330").credit, 6495, "30 days × 216.50: the balance carries forward");
+  assert.equal(line(it.documents[0], "10450").debit, 6495);
+  assert.ok(au("augustus.interest", { period: "2027-06", effr_pct: 4.33, prior_avg_adb_usd: 1000000, adb_by_day: { "2027-06-01": 1000000 } }).errors.length, "below 5M: no interest to post");
+  const dc = au("augustus.txn_fee_discount", { period: "2027-06", prior_avg_adb_usd: 6000000, rail_fees_usd: 100, conversion_fees_usd: 300 });
+  assert.deepEqual(dc.errors, []);
+  assert.equal(line(dc.documents[0], "10450").debit, 20, "5% of 400");
+  assert.equal(line(dc.documents[0], "50110").credit, 5);
+  assert.equal(line(dc.documents[0], "50130").credit, 15);
+  assert.ok(au("augustus.txn_fee_discount", { period: "2027-06", prior_avg_adb_usd: 6000000, rail_fees_usd: 100, discounts_removed: true }).errors.length, "no discount once removed");
+  const fb = au("augustus.fbo_account_fees", { period: "2027-06", accounts_opened: 10, accounts_open: 50 });
+  assert.deepEqual(fb.errors, []);
+  assert.equal(line(fb.documents[0], "50110").debit, 70);
+  for (const j of [pf, it, dc, fb]) assert.ok(j.documents[0].lines.every((l) => l.dims.PRODUCT === "TREASURY"), j.rule.code);
+});
+
+check("A3d off-ramp fee on the month's running volume (augustusMtdUsd); R1 ACH return $30 at Augustus", () => {
+  const a = { route: "A", variant: "BANK", corridor: "NGN-USD" };
+  const j = buildJournal({ event_type: "otc.bank_offramp", external_id: "T", value_date: "2027-03-15", payload: { usdc_sent: 200000, usd_received: 200000, ...a } }, { ...ctx, augustusMtdUsd: 9900000 });
+  assert.deepEqual(j.errors, []);
+  assert.equal(sumOf(j.documents[0], "50130"), 130, "70 + 60 across 10M");
+  assert.equal(sumOf(build("otc.bank_offramp", { usdc_sent: 200000, usd_received: 200000, mtd_volume_usd: 0, ...a }).documents[0], "50130"), 140, "mtd_volume_usd in the payload wins");
+});
+
+check("Augustus service helpers: each day's ADB across 10450 + 10451 with the opening; the month's rail and conversion fees", () => {
+  const a = { route: "A", variant: "BANK", corridor: "NGN-USD" };
+  const postedJ = (j, id, value_date) => ({ ...j, id, status: "posted", value_date, event_type: j.rule.code, documents: j.documents });
+  const j1 = postedJ(build("pro.usd_deposit", { amount_usd: 50000, account: "AUGUSTUS", payment_rail: "FEDWIRE" }, "2027-06-03"), "J1", "2027-06-03");
+  const j2 = postedJ(build("otc.bank_offramp", { usdc_sent: 100000, usd_received: 100000, ...a }, "2027-06-05"), "J2", "2027-06-05");
+  const adb = augustusDailyBalances([j1, j2], "2027-06", { 10450: 2000000 });
+  assert.equal(adb["2027-06-01"], 2000000);
+  assert.equal(adb["2027-06-03"], 2000000 + 50000 - 15);
+  assert.equal(adb["2027-06-30"], 2000000 + 50000 - 15 + 100000 - 70 - 2);
+  assert.equal(Object.keys(adb).length, 30);
+  assert.deepEqual(augustusMonthFees([j1, j2], "2027-06"), { rail_fees_usd: 17, conversion_fees_usd: 70 });
+  assert.deepEqual(augustusMonthFees([j1, j2], "2027-07"), { rail_fees_usd: 0, conversion_fees_usd: 0 });
 });
 
 check("D5 Multigate GHS deposit: gross to 21110, 0.3% pay-in fee from OWN to 50170, client deposit fee to 40220; XOF 0.25%", () => {
@@ -1517,12 +1622,13 @@ check("W4 Multigate payout: GHS 10 / XOF 1,100 fee to 50110 (RAIL = MULTIGATE) f
   assert.equal(line(build("pro.multigate_payout", { asset: "XOF", amount: 500000 }).documents[0], "50110").amount_fcy, 1100);
 });
 
-check("T3 sweeps GHS fees CLIENT → OWN inside 10440, and USD from Augustus 10450 when asked", () => {
+check("T3 sweeps GHS fees CLIENT → OWN inside 10440, and USD from the Augustus FBO 10451 when asked", () => {
   const g = build("pro.fee_sweep", { asset: "GHS", amount: 450 }).documents[0];
   assert.deepEqual(g.lines.map((l) => [l.account_no, l.dims.HOLDER, l.dims.ASSET]), [["10440", "OWN", "GHS"], ["10440", "CLIENT", "GHS"]]);
-  const u = build("pro.fee_sweep", { asset: "USD", amount: 10, client_account: "10450" }).documents[0];
-  assert.deepEqual(u.lines.map((l) => l.account_no), ["10220", "10450"]);
+  const u = build("pro.fee_sweep", { asset: "USD", amount: 10, client_account: "10451" }).documents[0];
+  assert.deepEqual(u.lines.map((l) => l.account_no), ["10220", "10451"]);
   assert.ok(build("pro.fee_sweep", { asset: "USD", amount: 10, client_account: "10410" }).errors.some((e) => e.includes("not a client-money account")));
+  assert.ok(build("pro.fee_sweep", { asset: "USD", amount: 10, client_account: "10450" }).errors.some((e) => e.includes("not a client-money account")), "the DDA holds Stabyl's own money only");
 });
 
 check("T1 credit → T4: a credit-backed order paid later clears 11710 in NGN and USD; the rate move goes to 79010", () => {
@@ -1693,7 +1799,7 @@ check("BR3 switches 10325 from USDB to OUSD at carrying value; a value differenc
 });
 
 // What Business Central receives for each treasury event (bc.js buildBcRequest), checked offline
-const TREASURY_RAIL = { "treasury.rewards_transfer": "BRIDGE", "treasury.ousd_conversion": "CODEX", "treasury.bridge_rewards": "BRIDGE", "treasury.bridge_usdb_to_ousd": "BRIDGE" };
+const TREASURY_RAIL = { "treasury.rewards_transfer": "BRIDGE", "treasury.ousd_conversion": "CODEX", "treasury.bridge_rewards": "BRIDGE", "treasury.bridge_usdb_to_ousd": "BRIDGE", "augustus.platform_fee": "AUGUSTUS", "augustus.interest": "AUGUSTUS", "augustus.txn_fee_discount": "AUGUSTUS", "augustus.fbo_account_fees": "AUGUSTUS" };
 const ASSET_TAGGED = ["10323", "10325", "10326", "40310", "40320", "50135", "50140"];
 for (const rule of RULES.filter((r) => r.product === "TREASURY")) {
   check(`BC request for ${rule.step} (${rule.code}): TREASURY batch, coin currencies, dimensions, balanced in LCY`, () => {
@@ -2309,11 +2415,38 @@ check("statements are validated; saved runs need a different checker and a note 
   assert.throws(() => key(s, { type: "WALLET", account: "10999", balance: 1 }), /account must be/);
   assert.throws(() => key(s, { type: "PENDING_PAYOUTS", source: "IFX", balance: 10, items: [{ ref: "X", amount: 9 }] }), /items total/);
   const run = ctl.saveRun(s, "otc-daily", { asOf: "2026-12-09", actor: "ada" });
-  assert.equal(run.total, 13);
+  assert.equal(run.total, 14, "13 daily controls and Augustus");
   assert.throws(() => ctl.signOff(s, run.id, { actor: "ada", note: "ok" }), /Maker-checker/);
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: "" }), /exception/);
   assert.equal(ctl.signOff(s, run.id, { actor: "tunde", note: "Statements to follow" }).signoff.by, "tunde");
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: "again" }), /already|was signed/);
+});
+
+check("Augustus control: 10450 / 10451 vs statements, the $2M minimum over 31 days, statement differences reported within 30 days", () => {
+  const live = (openings10450, extra = {}) => ledgerState([], { openings: { "STABYL-PAY": { 10450: openings10450 }, SETTYL: {}, "STABYL-INC": {} }, settings: { makerChecker: true, otcCharges: { augustusLiveFrom: "2027-01-01" } }, ...extra });
+  // Not live: informs, doesn't fail
+  const off = runCtl(ledgerState([]), "otc.augustus", "2027-03-31");
+  assert.equal(off.status, "pass");
+  assert.ok(off.rows[0].explain.includes("no final approval"));
+  // Live, balance kept, statements agree
+  const ok = live(2500000);
+  ctl.addStatement(ok, { type: "AUGUSTUS", account: "10450", as_of: "2027-03-31", balance: 2500000 }, "ops");
+  ctl.addStatement(ok, { type: "AUGUSTUS", account: "10451", as_of: "2027-03-31", balance: 0, items: [] }, "ops");
+  assert.equal(runCtl(ok, "otc.augustus", "2027-03-31").status, "pass");
+  // Below the minimum for 31 days
+  const low = live(1000000);
+  ctl.addStatement(low, { type: "AUGUSTUS", account: "10450", as_of: "2027-03-31", balance: 1000000 }, "ops");
+  ctl.addStatement(low, { type: "AUGUSTUS", account: "10451", as_of: "2027-03-31", balance: 0 }, "ops");
+  const r = runCtl(low, "otc.augustus", "2027-03-31");
+  assert.equal(r.status, "fail");
+  assert.ok(r.rows.find((x) => x.label.startsWith("Aggregate Daily Balance")).explain.includes("10 days in a row"));
+  // A statement 40 days old still different from the ledger, with nothing since
+  const stale = live(2500000);
+  ctl.addStatement(stale, { type: "AUGUSTUS", account: "10450", as_of: "2027-02-19", balance: 2500100 }, "ops");
+  const d = runCtl(stale, "otc.augustus", "2027-03-31").rows.find((x) => x.label.startsWith("Statement differences"));
+  assert.equal(d.pass, false);
+  assert.ok(d.explain.includes("past the 30-day deadline"));
+  assert.throws(() => ctl.addStatement(stale, { type: "AUGUSTUS", account: "10330", as_of: "2027-03-31", balance: 1 }, "ops"), /10450 .* or 10451/);
 });
 
 check("daily rates into BC: per-company cross rates, existing dates kept", () => {

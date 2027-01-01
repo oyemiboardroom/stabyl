@@ -53,17 +53,24 @@ export const BRIDGE_FEE_SCHEDULE = [
   { from: "2026-10-20", note: "Order form amendment of 20 Oct 2026 (GBP exchange, IBAN accounts)", gbpFxBps: 25 },
 ];
 
-const sorted = (schedule) => [...(Array.isArray(schedule) && schedule.length ? schedule : BRIDGE_FEE_SCHEDULE)].sort((a, b) => String(a.from).localeCompare(String(b.from)));
+/** A dated schedule in date order (`fallback` when it is empty). */
+export const sortedSchedule = (schedule, fallback) => [...(Array.isArray(schedule) && schedule.length ? schedule : fallback)].sort((a, b) => String(a.from).localeCompare(String(b.from)));
+const sorted = (schedule) => sortedSchedule(schedule, BRIDGE_FEE_SCHEDULE);
 
-/** The terms in force on a date: every entry from on or before it, merged in order (the first entry for an earlier date). */
-export function bridgeTermsOn(date, schedule) {
-  const rows = sorted(schedule);
+/**
+ * The terms of a dated schedule in force on a date: every entry from on or before it, merged in
+ * order (the first entry for an earlier date). Objects merge key by key; arrays and values replace.
+ */
+export function termsOn(date, schedule, fallback) {
+  const rows = sortedSchedule(schedule, fallback);
   const upto = rows.filter((e) => String(e.from) <= String(date));
   const merged = {};
   for (const e of upto.length ? upto : rows.slice(0, 1))
     for (const [k, v] of Object.entries(e)) merged[k] = v && typeof v === "object" && !Array.isArray(v) ? { ...(merged[k] || {}), ...v } : v;
   return merged;
 }
+/** The Bridge order form's terms in force on a date. */
+export const bridgeTermsOn = (date, schedule) => termsOn(date, schedule, BRIDGE_FEE_SCHEDULE);
 
 /** OUSD on-ramp orchestration under terms `t`: ousdOnrampBps of the deposit, capped at ousdOnrampCapUsd (defaults 0.5% and $0.01, for a schedule saved before they existed). */
 export const ousdOnrampTerms = (t) => ({ bps: num(t?.ousdOnrampBps ?? 50), cap: num(t?.ousdOnrampCapUsd ?? 0.01) });

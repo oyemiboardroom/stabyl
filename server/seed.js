@@ -87,7 +87,7 @@ const EVENTS = [
   ["otc.offramp_received", "DFNS-OFR-0x4be1c2a9", "2026-12-11", { trade_id: "TRD-20261211-0081", amount_received: 49974.65, tx_hash: "0x4be1…c2a9", variant: "BANK" }, "post"],
   ["otc.stablecoin_conversion", "CODEX-OFR-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", from_asset: "USDT", to_asset: "USDC", amount_sent: 49974.65, amount_received: 49974.65, gas_usd: 1.2, rail: "CODEX", route: "A", corridor: "USDT-USD" }, "post"],
   ["otc.bank_offramp", "AUG-OFR-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", usdc_sent: 49974.65, usd_received: 49974.65, gas_usd: 0.4, route: "A", variant: "BANK", corridor: "USDT-USD" }, "post"],
-  ["otc.bank_payout", "AUG-PO-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", usd_amount: 49855, fee_usd: 15, beneficiary: "LOTUSMONT LIMITED", route: "A", variant: "BANK", corridor: "USDT-USD" }, "stage"],
+  ["otc.bank_payout", "AUG-PO-20261211-0081", "2026-12-11", { trade_id: "TRD-20261211-0081", usd_amount: 49855, payment_rail: "FEDWIRE", beneficiary: "LOTUSMONT LIMITED", route: "A", variant: "BANK", corridor: "USDT-USD" }, "stage"],
   // OTC – Settyl's November settlement service fee (D10), split by route
   ["otc.settlement_service_fee", "SETTYL-SVC-2026-11", "2026-11-30", { period: "2026-11", amount_ngn: 1250000, allocations: [{ route: "A", corridor: "NGN-USD", amount_ngn: 750000 }, { route: "B-DIRECT", corridor: "NGN-USD", amount_ngn: 500000 }] }, "post"],
   // Stabyl Pro

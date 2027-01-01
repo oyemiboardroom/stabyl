@@ -4565,7 +4565,7 @@
     },
     {
       "name": "04e USDT off-ramp via Augustus or an external LP",
-      "description": "O2 picks the route A variant the client's USDT goes out by. BANK (Augustus): A3a USDT → USDC, A3d USDC to the Augustus FBO account (10450), A4b Augustus pays the beneficiary (fee to 50110). A Bridge step on that trade is refused. LP: A3l sends the USDT to LP01 (Dr 11510), B2-direct confirms LP01 paid the beneficiary (Dr 21020 / Cr 11510). An LP O2 without the LP's code is refused.",
+      "description": "O2 picks the route A variant the client's USDT goes out by. BANK (Augustus): A3a USDT → USDC, A3d USDC to Augustus, off-ramped into Stabyl Payments' deposit account (10450; the off-ramp fee, 7 bps with a $5 minimum, to 50130 and the $2 on-chain receipt to 50110), A4b Augustus pays the beneficiary by Fedwire ($15 to 50110, from Schedule A). A Bridge step on that trade is refused. LP: A3l sends the USDT to LP01 (Dr 11510), B2-direct confirms LP01 paid the beneficiary (Dr 21020 / Cr 11510). An LP O2 without the LP's code is refused.",
       "item": [
         {
           "name": "O1 Off-ramp agreed (USD 5,000, fee 0.24%), via Augustus",
@@ -4883,6 +4883,9 @@
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10450 Augustus\", () => pm.expect(dr('10450')).to.eql(5000));",
                   "pm.test(\"corridor from O2\", () => pm.expect(r.payload.corridor).to.eql(\"USDT-USD\"));",
+                  "pm.test(\"off-ramp fee: the $5 minimum to 50130\", () => pm.expect(dr('50130')).to.eql(5));",
+                  "pm.test(\"on-chain receipt $2 to 50110\", () => pm.expect(dr('50110')).to.eql(2));",
+                  "pm.test(\"fees paid from 10450\", () => pm.expect(cr('10450')).to.eql(7));",
                   "}",
                   "if (!pm.response || !pm.response.code || pm.collectionVariables.get(\"resendQueued\") === pm.info.requestId) {} // no response, or a timed-out save: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -4954,7 +4957,7 @@
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21020 the USD owed\", () => pm.expect(dr('21020')).to.eql(5000));",
-                  "pm.test(\"fee to 50110\", () => pm.expect(dr('50110')).to.eql(15));",
+                  "pm.test(\"Fedwire $15 to 50110 (Schedule A)\", () => pm.expect(dr('50110')).to.eql(15));",
                   "}",
                   "if (!pm.response || !pm.response.code || pm.collectionVariables.get(\"resendQueued\") === pm.info.requestId) {} // no response, or a timed-out save: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -4984,7 +4987,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bank_payout\",\n  \"external_id\": \"PM-SC-04e-A4b-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04e}}\",\n    \"usd_amount\": 5000,\n    \"fee_usd\": 15,\n    \"beneficiary\": \"LOTUSMONT LIMITED\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bank_payout\",\n  \"external_id\": \"PM-SC-04e-A4b-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t04e}}\",\n    \"usd_amount\": 5000,\n    \"payment_rail\": \"FEDWIRE\",\n    \"beneficiary\": \"LOTUSMONT LIMITED\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -5373,7 +5376,7 @@
     },
     {
       "name": "05 Route A via Augustus (BANK)",
-      "description": "Variant BANK: the desk buys USDC, sends it to Augustus FBO (10450), which off-ramps and pays the beneficiary.",
+      "description": "Variant BANK: the desk buys USDC and sends it to Augustus, which off-ramps it into Stabyl Payments' deposit account (10450) and pays the beneficiary. Augustus's fees come from Schedule A: the off-ramp fee on the month's running volume ($5 minimum) and the on-chain receipt at A3d, the payment rail's fee at A4b (RTP $2 here).",
       "item": [
         {
           "name": "C2 Client deposit",
@@ -5680,6 +5683,8 @@
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10450 Augustus\", () => pm.expect(dr('10450')).to.eql(6896.55));",
+                  "pm.test(\"off-ramp fee to 50130 (RAIL AUGUSTUS)\", () => pm.expect(lines('50130').every((l) => l.dims.RAIL === 'AUGUSTUS') && dr('50130') >= 5).to.eql(true));",
+                  "pm.test(\"a warning while Augustus isn't live\", () => pm.expect((r.warnings || []).some((w) => /Augustus/.test(w))).to.eql(true));",
                   "}",
                   "if (!pm.response || !pm.response.code || pm.collectionVariables.get(\"resendQueued\") === pm.info.requestId) {} // no response, or a timed-out save: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -5751,6 +5756,7 @@
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 21020\", () => pm.expect(dr('21020')).to.eql(6896.55));",
+                  "pm.test(\"RTP $2 to 50110\", () => pm.expect(dr('50110')).to.eql(2));",
                   "}",
                   "if (!pm.response || !pm.response.code || pm.collectionVariables.get(\"resendQueued\") === pm.info.requestId) {} // no response, or a timed-out save: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -5780,7 +5786,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bank_payout\",\n  \"external_id\": \"PM-SC-05-A4b-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t05}}\",\n    \"usd_amount\": 6896.55,\n    \"fee_usd\": 15,\n    \"beneficiary\": \"Shenzhen Parts Co.\",\n    \"route\": \"A\",\n    \"variant\": \"BANK\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"otc.bank_payout\",\n  \"external_id\": \"PM-SC-05-A4b-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"trade_id\": \"{{t05}}\",\n    \"usd_amount\": 6896.55,\n    \"payment_rail\": \"RTP\",\n    \"beneficiary\": \"Shenzhen Parts Co.\",\n    \"route\": \"A\",\n    \"variant\": \"BANK\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -16445,7 +16451,10 @@
                   "const crNet = (no, co) => sumOf(lines(no, co).filter((l) => l.credit > 0), net);",
                   "const has = (no) => lines(no).length > 0;",
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
-                  "pm.test(\"Dr 10450\", () => pm.expect(dr('10450')).to.eql(25000));",
+                  "pm.test(\"Dr 10451 FBO (CLIENT)\", () => pm.expect(dr('10451')).to.eql(25000));",
+                  "pm.test(\"Cr 21110 the client in full\", () => pm.expect(cr('21110')).to.eql(25000));",
+                  "pm.test(\"incoming Fedwire $15 to 50110\", () => pm.expect(dr('50110')).to.eql(15));",
+                  "pm.test(\"paid from the DDA 10450\", () => pm.expect(cr('10450')).to.eql(15));",
                   "}",
                   "if (!pm.response || !pm.response.code || pm.collectionVariables.get(\"resendQueued\") === pm.info.requestId) {} // no response, or a timed-out save: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",
@@ -16475,7 +16484,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.usd_deposit\",\n  \"external_id\": \"PM-SC-P2-D2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2214\",\n    \"client_name\": \"Harbor Freight Imports\",\n    \"amount_usd\": 25000,\n    \"account\": \"AUGUSTUS\"\n  }\n}",
+              "raw": "{\n  \"direct\": true,\n  \"event_type\": \"pro.usd_deposit\",\n  \"external_id\": \"PM-SC-P2-D2-2-{{runTag}}\",\n  \"value_date\": \"{{d0}}\",\n  \"payload\": {\n    \"client_id\": \"CL-2214\",\n    \"client_name\": \"Harbor Freight Imports\",\n    \"amount_usd\": 25000,\n    \"account\": \"AUGUSTUS\",\n    \"payment_rail\": \"FEDWIRE\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -21199,7 +21208,7 @@
     },
     {
       "name": "T1 Treasury: Open Standard fee, OUSD and Bridge rewards",
-      "description": "Stabyl Payments' treasury. The Open Standard programme fee is accrued for the month (OS2, Dr 11610 / Cr 40310), trued up to the statement (OS4), received in OUSD into the rewards wallet (OS3, 10326) and swept to the DFNS treasury wallet (OS5, gas to 50140). USDC is converted to OUSD through Codex (OS6, the spread to 50135). Bridge's USDB rewards ended on 31 Oct 2026 (BR2): a December BR1 is refused, and October's is previewed. BR3 converts Bridge USDB to OUSD.",
+      "description": "Stabyl Payments' treasury. Augustus month-end (previewed, with June 2027 figures): AU1 platform fee less the deposit tier's discount, AU2 interest at the Client Rate, AU3 the tier's transaction-fee discount, AU4 FBO account fees; a waived month's platform fee is refused. The Open Standard programme fee is accrued for the month (OS2, Dr 11610 / Cr 40310), trued up to the statement (OS4), received in OUSD into the rewards wallet (OS3, 10326) and swept to the DFNS treasury wallet (OS5, gas to 50140). USDC is converted to OUSD through Codex (OS6, the spread to 50135). Bridge's USDB rewards ended on 31 Oct 2026 (BR2): a December BR1 is refused, and October's is previewed. BR3 converts Bridge USDB to OUSD.",
       "item": [
         {
           "name": "OS2 Open Standard fee accrued for the month",
@@ -21756,6 +21765,294 @@
               ]
             },
             "description": "treasury.bridge_usdb_to_ousd — posts to Business Central."
+          }
+        },
+        {
+          "name": "AU1 Augustus platform fee for June 2027 (preview): 50% tier discount",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;",
+                  "pm.test(\"no errors\", () => pm.expect(errs).to.eql(\"\"));",
+                  "pm.test(\"Dr 61030 / Cr 10450 USD 15,000\", () => { pm.expect(sum(\"61030\", \"debit\")).to.eql(15000); pm.expect(sum(\"10450\", \"credit\")).to.eql(15000); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"augustus.platform_fee\",\n  \"external_id\": \"PM-SC-T1-PLATFORM_FEE-{{runTag}}\",\n  \"value_date\": \"2027-06-30\",\n  \"payload\": {\n    \"period\": \"2027-06\",\n    \"fees_due_from\": \"2027-03\",\n    \"prior_avg_adb_usd\": 6000000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "AU2 Augustus interest for June 2027 (preview): 30% of EFFR, ACT/360",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;",
+                  "pm.test(\"no errors\", () => pm.expect(errs).to.eql(\"\"));",
+                  "pm.test(\"Dr 10450 / Cr 40330 USD 6,495 (30 × 216.50)\", () => { pm.expect(sum(\"40330\", \"credit\")).to.eql(6495); pm.expect(sum(\"10450\", \"debit\")).to.eql(6495); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"augustus.interest\",\n  \"external_id\": \"PM-SC-T1-INTEREST-{{runTag}}\",\n  \"value_date\": \"2027-06-30\",\n  \"payload\": {\n    \"period\": \"2027-06\",\n    \"effr_pct\": 4.33,\n    \"prior_avg_adb_usd\": 6000000,\n    \"adb_by_day\": {\n      \"2027-06-01\": 6000000\n    }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "AU3 Augustus transaction-fee discount for June 2027 (preview): 5% back",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;",
+                  "pm.test(\"no errors\", () => pm.expect(errs).to.eql(\"\"));",
+                  "pm.test(\"Dr 10450 20 / Cr 50110 5 and 50130 15\", () => { pm.expect(sum(\"10450\", \"debit\")).to.eql(20); pm.expect(sum(\"50110\", \"credit\")).to.eql(5); pm.expect(sum(\"50130\", \"credit\")).to.eql(15); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"augustus.txn_fee_discount\",\n  \"external_id\": \"PM-SC-T1-TXN_FEE_DISCOUNT-{{runTag}}\",\n  \"value_date\": \"2027-06-30\",\n  \"payload\": {\n    \"period\": \"2027-06\",\n    \"prior_avg_adb_usd\": 6000000,\n    \"rail_fees_usd\": 100,\n    \"conversion_fees_usd\": 300\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "AU4 Augustus FBO account fees for June 2027 (preview)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;",
+                  "pm.test(\"no errors\", () => pm.expect(errs).to.eql(\"\"));",
+                  "pm.test(\"Dr 50110 USD 70 (10 × $2 + 50 × $1)\", () => pm.expect(sum(\"50110\", \"debit\")).to.eql(70));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"augustus.fbo_account_fees\",\n  \"external_id\": \"PM-SC-T1-FBO_ACCOUNT_FEES-{{runTag}}\",\n  \"value_date\": \"2027-06-30\",\n  \"payload\": {\n    \"period\": \"2027-06\",\n    \"accounts_opened\": 10,\n    \"accounts_open\": 50\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "AU1 in a waived month: refused (nothing to post)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(\" | \");",
+                  "const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);",
+                  "const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;",
+                  "pm.test(\"refused: waived\", () => pm.expect(errs).to.match(/waived/i));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_type\": \"augustus.platform_fee\",\n  \"external_id\": \"PM-SC-T1-PLATFORM_FEE-{{runTag}}\",\n  \"value_date\": \"2027-06-30\",\n  \"payload\": {\n    \"period\": \"2027-04\",\n    \"fees_due_from\": \"2027-03\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "preview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Augustus control",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"10450 and 10451 rows\", () => pm.expect((r.rows || []).map((x) => x.rec).filter(Boolean)).to.include.members([\"AUGUSTUS:10450\", \"AUGUSTUS:10451\"]));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/run/otc.augustus?as_of={{d2}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "run",
+                "otc.augustus"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{d2}}"
+                }
+              ]
+            }
           }
         },
         {

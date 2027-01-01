@@ -67,7 +67,11 @@ export const ACCOUNTS = [
   A("10410", "KongaPay Client Virtual Accounts – NGN", SP, "NGN", ["HOLDER"]),
   A("10411", "DFNS Revenue Wallet", SP, null, ["HOLDER", "ASSET"]),
   A("10440", "Multigate Virtual Accounts – GHS, XOF", SP, null, ["HOLDER", "ASSET"], { purpose: "GHS and XOF collections and payouts (in development)" }),
-  A("10450", "Augustus FBO – USD", SP, "USD", ["HOLDER"], { purpose: "Stabyl Payments Limited FBO its clients (from Q1 2027)" }),
+  // Augustus National Bank (pilot signed 20 Oct 2026; no banking service until its final approval,
+  // augustusLiveFrom). 10450 is the ordinary deposit account (DDA): Stabyl Payments' own money only
+  // (GBTC 1.5, 8.3c). Client money goes to the separate For-Benefit-Of programme (Schedule B), 10451.
+  A("10450", "Operating Bank – Augustus (USD)", SP, "USD", ["HOLDER"], { purpose: "Stabyl Payments' own USD at Augustus (DDA): route A variant BANK off-ramps (A3d) and pays (A4b) from here; Augustus debits its fees here" }),
+  A("10451", "Augustus FBO – USD", SP, "USD", ["HOLDER"], { purpose: "Client USD held at Augustus for the benefit of Stabyl's clients (Schedule B FBO programme); Stabyl keeps the deposit ledger (D2)" }),
   A("10510", "Mercury – USD", INC, "USD", ["HOLDER"]),
   // Receivables
   A("11010", "Client Trade Receivable – NGN", SP, "NGN"),
@@ -135,6 +139,7 @@ export const ACCOUNTS = [
   A("40270", "Credit Default Fee Revenue", SP, null, [], { purpose: "Stabyl Pro: the default fee charged when an unpaid credit-backed order is closed out at spot after its terms (T5)" }),
   A("40310", "Treasury Revenue – Open Standard Fee", SP, null, ["ASSET"]),
   A("40320", "Treasury Revenue – Bridge USDB Rewards", SP, null, ["ASSET"]),
+  A("40330", "Treasury Revenue – Deposit Interest", SP, "USD", ["RAIL"], { purpose: "Interest a bank credits on Stabyl's USD deposits (Augustus: Client Rate on the Aggregate Daily Balance, GBTC 2.5)" }),
   A("40410", "cNGN Revenue – Vantage Incentive", SP, null),
   A("40420", "cNGN Revenue – Polytope Rebate", SP, null),
   A("40430", "cNGN Revenue – Deposit Fee", SP, null),
@@ -156,6 +161,7 @@ export const ACCOUNTS = [
   A("60110", "Credit Losses", SP, null),
   A("61010", "Shared Services – Stabyl, Inc.", ["STABYL-PAY", "SETTYL"], "USD", [], { purpose: "Stabyl, Inc.'s shared costs as recharged to Stabyl Payments or Settyl each month (ic.shared_cost_recharge); eliminated in the group" }),
   A("61020", "Shared Operating Costs", INC, "USD", [], { purpose: "Stabyl, Inc.'s own costs (US banking, compliance, staff) that it recharges to Stabyl Payments (ic.shared_cost_recharge)" }),
+  A("61030", "Banking Platform Fees", SP, "USD", ["RAIL"], { purpose: "A bank's monthly platform fee (Augustus Schedule A: $30,000 a month after a 3-month waiver, less the deposit tier's discount)" }),
   A("40530", "Intercompany Service Income – Stabyl, Inc.", INC, "USD", [], { purpose: "Stabyl, Inc.'s recharge of its shared costs to Stabyl Payments, at cost plus the console's markup; eliminated in the group" }),
   A("70110", "Interest Expense – Related Party", ST, null),
   A("79010", "Realized FX Gain or Loss", ALL, null),
@@ -197,9 +203,9 @@ export const OTC_CORRIDOR_ACCOUNTS = ["21010", "21011", "21020", "21021", "21022
 // posting account is on exactly one line.
 export const STATEMENT_LINES = [
   // Balance sheet: assets
-  { parent: ["Assets", "Current Assets"], name: "Cash", standard: true, cashFlow: "cash", accounts: ["10130", "10131", "10140", "10141", "10210", "10220", "10510"] },
+  { parent: ["Assets", "Current Assets"], name: "Cash", standard: true, cashFlow: "cash", accounts: ["10130", "10131", "10140", "10141", "10210", "10220", "10450", "10510"] },
   { parent: ["Assets", "Current Assets"], name: "Exchange and Partner Balances", after: "Cash", cashFlow: "cash", accounts: ["10310", "10330", "10350", "10440"] },
-  { parent: ["Assets", "Current Assets"], name: "Client Money Accounts", after: "Exchange and Partner Balances", cashFlow: "operating", accounts: ["10410", "10450"] },
+  { parent: ["Assets", "Current Assets"], name: "Client Money Accounts", after: "Exchange and Partner Balances", cashFlow: "operating", accounts: ["10410", "10451"] },
   { parent: ["Assets", "Current Assets"], name: "Digital Assets (Stablecoins)", after: "Client Money Accounts", cashFlow: "operating", accounts: ["10321", "10322", "10323", "10324", "10325", "10326", "10340", "10411"] },
   { parent: ["Assets", "Current Assets"], name: "Accounts Receivable", standard: true, cashFlow: "operating", accounts: ["11010", "11011", "11110", "11510", "11511", "11512", "11610", "11620", "11630", "11640", "11650", "11710", "11810"] },
   { parent: ["Assets", "Current Assets"], name: "Tax Receivables", after: "Accounts Receivable", cashFlow: "operating", accounts: ["11950", "11960", "11970", "11975"] },
@@ -216,7 +222,7 @@ export const STATEMENT_LINES = [
   { parent: ["Income"], name: "OTC Revenue", accounts: ["40110", "40120", "40130", "40190"] },
   { parent: ["Income"], name: "Stabyl Pro Trading Fees", after: "OTC Revenue", accounts: ["40210", "40270"] },
   { parent: ["Income"], name: "Deposit and Withdrawal Fees", after: "Stabyl Pro Trading Fees", accounts: ["40220", "40230", "40240", "40250", "40260"] },
-  { parent: ["Income"], name: "Treasury Revenue", after: "Deposit and Withdrawal Fees", accounts: ["40310", "40320"] },
+  { parent: ["Income"], name: "Treasury Revenue", after: "Deposit and Withdrawal Fees", accounts: ["40310", "40320", "40330"] },
   { parent: ["Income"], name: "cNGN Revenue", after: "Treasury Revenue", accounts: ["40410", "40420", "40430"] },
   { parent: ["Income"], name: "Rebalancing Revenue", after: "cNGN Revenue", accounts: ["40610"] },
   { parent: ["Income"], name: "Intercompany Service Income", after: "Rebalancing Revenue", accounts: ["40510", "40520", "40530"] },
@@ -229,6 +235,7 @@ export const STATEMENT_LINES = [
   // Income statement: operating and other expenses
   { parent: ["Expense"], name: "Bad Debt Expense", standard: true, accounts: ["60110"] },
   { parent: ["Expense"], name: "Shared Services", after: "Bad Debt Expense", accounts: ["61010", "61020"] },
+  { parent: ["Expense"], name: "Banking Platform Fees", after: "Shared Services", accounts: ["61030"] },
   { parent: ["Expense"], name: "Interest Expense", standard: true, accounts: ["70110"] },
   { parent: ["Expense"], name: "Foreign Exchange Gains and Losses", after: "Other Income & Expenses", accounts: ["79010", "79020", "79030", "79050"] },
   { parent: ["Expense"], name: "Other Income & Expenses", standard: true, accounts: ["79040"] },
@@ -466,7 +473,7 @@ export const DFNS_WALLETS = Object.values(WALLET_BY_ASSET);
 // 10325 holds client OUSD too (Treasury guide). 10440 holds GHS and XOF: its ASSET tells them apart.
 export const CLIENT_MONEY_ACCOUNTS = {
   NGN: ["10410"],
-  USD: ["10330", "10450"],
+  USD: ["10330", "10451"],
   USDT: ["10321"],
   USDC: ["10322"],
   OUSD: ["10323", "10325"],

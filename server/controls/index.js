@@ -18,6 +18,7 @@ export const CONTROLS = [
   { id: "otc.lp", name: "LP", frequency: "daily", run: otc.lp, test: "11510 (11511 / 11512 for EUR / GBP), 11520 and 21510 vs LP confirmations and statements", pass_condition: "Matched by ticket", statements: ["LP_STATEMENT"] },
   { id: "otc.desk_wallets", name: "Desk and wallets", frequency: "daily", run: otc.deskAndWallets, test: "10310 vs Stabyl Pro desk ledger; 10321–10323 and 10340 vs on-chain balances, by hot and treasury wallet", pass_condition: "Equal by asset", statements: ["DESK_LEDGER", "WALLET"] },
   { id: "otc.bridge", name: "Bridge", frequency: "daily", run: otc.bridge, test: "10330 vs Bridge statement; fees accrued to 50130 / 20120 vs the order form; 20120 open by month", pass_condition: "Equal; fees on the order form; every closed month invoiced", statements: ["BRIDGE_BALANCE"] },
+  { id: "otc.augustus", name: "Augustus", frequency: "daily", run: otc.augustus, test: "10450 (Stabyl Payments' deposit account) and 10451 (FBO programme) vs Augustus statements, the FBO statement's virtual accounts adding up to it; the Aggregate Daily Balance vs the USD 2M minimum over the last 31 days; statement differences still open 30 days after the statement", pass_condition: "Equal; never 10 days in a row below the minimum; every difference reported within 30 days", statements: ["AUGUSTUS"] },
   { id: "otc.margin_remittance", name: "Margin remittance", frequency: "daily", run: otc.marginRemittance, test: "C4 amount vs C3 margin for the day", pass_condition: "Equal; none of Stabyl's margin left in Settyl's client funds" },
   { id: "otc.facility", name: "Facility", frequency: "daily", run: otc.facility, test: "25010 and 25020 vs KongaPay facility statement; 25010 holds the facility (P0); the month's P6 + P6I vs KongaPay's interest charge; pre-funded trades vs 11010", pass_condition: "Equal", statements: ["FACILITY"] },
   { id: "otc.execution_variance", name: "Execution variance", frequency: "daily", run: otc.executionVariance, test: "40190 by route, LP/Maker and day, in bps of USD volume", pass_condition: "Alert above the agreed threshold" },
@@ -113,6 +114,7 @@ export const STATEMENT_TYPES = {
   DESK_LEDGER: { label: "Stabyl Pro desk ledger (NGN)", currency: "NGN", sources: ["STABYLPRO"], control: "otc.desk_wallets" },
   WALLET: { label: "On-chain wallet balance", currency: null, sources: ["wallet name or address"], account: true, control: "otc.desk_wallets" },
   BRIDGE_BALANCE: { label: "Bridge statement (USD)", currency: "USD", sources: ["BRIDGE"], control: "otc.bridge" },
+  AUGUSTUS: { label: "Augustus statement (USD): 10450 deposit account, or 10451 FBO with its virtual accounts as items", currency: "USD", sources: ["AUGUSTUS"], account: true, items: true, control: "otc.augustus" },
   FACILITY: { label: "KongaPay facility statement", currency: "NGN", sources: ["KONGAPAY"], interest: true, control: "otc.facility" },
   KONGAPAY: { label: "KongaPay account statement (Settyl)", currency: "NGN", sources: ["KONGAPAY"], account: true, control: "otc.client_funds" },
   BANK: { label: "Settyl NGN collection bank statement (Wema, Providus)", currency: "NGN", sources: ["WEMA", "PROVIDUS"], account: true, control: "otc.client_funds" },
@@ -128,6 +130,7 @@ export function addStatement(state, body, actor) {
   if (b.type === "WALLET" && !WALLET_ACCOUNT_ASSET[b.account]) throw fail(400, `account must be one of ${Object.keys(WALLET_ACCOUNT_ASSET).join(", ")}`);
   if (b.type === "KONGAPAY" && !KONGAPAY_ACCOUNTS.includes(String(b.account))) throw fail(400, "account must be 10130 (settlement) or 10131 (manual settlement)");
   if (b.type === "BANK" && !otc.BANK_ACCOUNTS[String(b.account)]) throw fail(400, "account must be 10140 (Wema) or 10141 (Providus)");
+  if (b.type === "AUGUSTUS" && !otc.AUGUSTUS_STATEMENT_ACCOUNTS[String(b.account)]) throw fail(400, "account must be 10450 (deposit account) or 10451 (FBO programme)");
   // Default only a single fixed source (a pattern such as "LP01…LP99" must be given); a wallet defaults to its account.
   const fixed = spec.sources.length === 1 && /^[A-Z0-9_-]+$/.test(spec.sources[0]) ? spec.sources[0] : b.type === "WALLET" ? String(b.account) : b.type === "BANK" ? otc.BANK_ACCOUNTS[String(b.account)] : "";
   const source = String(b.source || fixed).trim().toUpperCase();

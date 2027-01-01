@@ -2486,6 +2486,74 @@ function resolveFacility(event, excludeId) {
   return { errors, warnings };
 }
 
+// Augustus (augustusFees.js) takes its figures from the ledger (staged, queued and posted journals):
+// A3d the month's conversion volume before it (its tier), AU1–AU3 the previous month's average
+// Aggregate Daily Balance (the deposit tier), AU2 each day's balance, AU3 the month's fees. One of
+// each month-end event per month.
+const AUGUSTUS_MONTHLY = ["augustus.platform_fee", "augustus.interest", "augustus.txn_fee_discount", "augustus.fbo_account_fees"];
+export const AUGUSTUS_ACCOUNTS = ["10450", "10451"];
+const usdLines = (journals, pred) => journals.flatMap((j) => (j.documents || []).filter((d) => d.company === "STABYL-PAY").flatMap((d) => (d.lines || []).filter((l) => l.currency === "USD" && pred(l, j)).map((l) => ({ ...l, value_date: j.value_date, event_type: j.event_type }))));
+const signedUsd = (l) => (l.debit > 0 ? 1 : -1) * Number(l.amount_fcy || 0);
+const periodDays = (period) => {
+  const n = new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0)).getUTCDate();
+  return Array.from({ length: n }, (_, i) => `${period}-${String(i + 1).padStart(2, "0")}`);
+};
+const prevPeriod = (period) => {
+  const d = new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)) - 2, 1));
+  return d.toISOString().slice(0, 7);
+};
+/** Each day's closing balance of 10450 + 10451 (the Aggregate Daily Balance, before holds) in a month. */
+export function augustusDailyBalances(journals, period, openings = {}) {
+  const lines = usdLines(journals, (l) => AUGUSTUS_ACCOUNTS.includes(l.account_no));
+  const opening = AUGUSTUS_ACCOUNTS.reduce((x, a) => x + Number(openings[a] || 0), 0);
+  const out = {};
+  for (const date of periodDays(period)) out[date] = r2(opening + lines.filter((l) => String(l.value_date) <= date).reduce((x, l) => x + signedUsd(l), 0));
+  return out;
+}
+/** The month's Augustus fees by kind, from its fee lines (RAIL = AUGUSTUS): rail (50110, not the FBO account fees) and conversion (50130). */
+export function augustusMonthFees(journals, period) {
+  const inMonth = (l, j) => String(j.value_date).slice(0, 7) === period && l.dims?.RAIL === "AUGUSTUS" && !AUGUSTUS_MONTHLY.includes(j.event_type);
+  const sum = (acct) => r2(usdLines(journals, (l, j) => l.account_no === acct && inMonth(l, j)).reduce((x, l) => x + signedUsd(l), 0));
+  return { rail_fees_usd: sum("50110"), conversion_fees_usd: sum("50130") };
+}
+function resolveAugustus(event, excludeId) {
+  const t = event.event_type;
+  const out = { errors: [], mtd: 0, derived: null };
+  const isOfframp = t === "otc.bank_offramp";
+  if (!isOfframp && !AUGUSTUS_MONTHLY.includes(t)) return out;
+  const live = liveJournals(excludeId);
+  const p = { ...(event.payload || {}) };
+  if (isOfframp) {
+    const date = String(event.value_date || "");
+    const before = (j) => String(j.value_date) < date || (String(j.value_date) === date && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
+    const mine = live.filter((j) => j.event_type === "otc.bank_offramp" && String(j.value_date).slice(0, 7) === date.slice(0, 7) && before(j));
+    out.mtd = r2(usdLines(mine, (l) => l.account_no === "10450" && l.debit > 0).reduce((x, l) => x + Number(l.amount_fcy || 0), 0));
+    return out;
+  }
+  if (!/^\d{4}-\d{2}$/.test(p.period || "")) return out;
+  const other = live.find((j) => j.event_type === t && j.payload?.period === p.period);
+  if (other) out.errors.push(`${other.id} already books ${t} for ${p.period}: correct or reject it`);
+  const openings = S().openings["STABYL-PAY"] || {};
+  const derived = [];
+  if (!hasValue(p.prior_avg_adb_usd) && t !== "augustus.fbo_account_fees") {
+    const prev = augustusDailyBalances(live, prevPeriod(p.period), openings);
+    const vals = Object.values(prev);
+    p.prior_avg_adb_usd = r2(vals.reduce((x, v) => x + v, 0) / vals.length);
+    derived.push("prior_avg_adb_usd");
+  }
+  if (t === "augustus.interest" && !p.adb_by_day) {
+    p.adb_by_day = augustusDailyBalances(live, p.period, openings);
+    derived.push("adb_by_day");
+  }
+  if (t === "augustus.txn_fee_discount") {
+    const f = augustusMonthFees(live, p.period);
+    for (const k of ["rail_fees_usd", "conversion_fees_usd"]) if (!hasValue(p[k])) { p[k] = f[k]; derived.push(k); }
+  }
+  event.payload = p;
+  out.derived = Object.fromEntries(derived.map((k) => [k, p[k]]));
+  return out;
+}
+
 // Bridge fees (BI, BP, BM) take the month's figures from the ledger (staged, queued and posted
 // journals): BI the fees and minimum accrued for its billing month, BM the month's fees (the
 // invoice total once its BI is in), BP the invoice's total. One of each per month or invoice.
@@ -2988,6 +3056,7 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   const variantErrors = [...arbErrors, ...resolveFillDims(event, excludeId), ...resolveVariant(event, excludeId), ...resolveAccrual(event, excludeId)];
   const repayment = resolveRepayment(event, excludeId);
   const bridge = resolveBridge(event, excludeId);
+  const augustus = resolveAugustus(event, excludeId);
   const facility = resolveFacility(event, excludeId);
   resolveServiceFee(event, excludeId);
   const offramp = resolveOfframp(event, excludeId);
@@ -2999,10 +3068,10 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   event.payload = link.payload;
   const agent = resolveAgent(event, excludeId);
   const sweepFill = fillSweep(event, excludeId);
-  const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {} });
+  const built = build(event, state, { docNoFactory, book: link.book, lotBooks: link.lotBooks || {}, augustusMtdUsd: augustus.mtd });
   if (sweepFill.errors.length) built.errors = built.errors.filter((e) => !e.includes("amount is required"));
   if (proCredit.errors.length && event.event_type === PRO.T5) built.errors = built.errors.filter((e) => !/nothing is open on 11710|counterparty_id is required|not the OTC desk|the defaulting client/.test(e)); // the service said it
-  built.errors.unshift(...sweepFill.errors, ...(sweepFill.errors.length ? [] : checkSweep(event, excludeId)), ...client.errors, ...variantErrors, ...bridge.errors, ...facility.errors, ...offramp.errors, ...proCredit.errors, ...deposit.errors, ...link.errors, ...agent.errors);
+  built.errors.unshift(...sweepFill.errors, ...(sweepFill.errors.length ? [] : checkSweep(event, excludeId)), ...client.errors, ...variantErrors, ...bridge.errors, ...augustus.errors, ...facility.errors, ...offramp.errors, ...proCredit.errors, ...deposit.errors, ...link.errors, ...agent.errors);
   built.warnings.push(...client.warnings, ...lockWarnings, ...facility.warnings, ...deposit.warnings, ...offramp.warnings, ...proCredit.warnings, ...repayment, ...(link.warnings || []), ...agent.warnings);
   if (built.documents?.length) built.errors.push(...creditLimitCheck(event, built, excludeId));
   // A withdrawal can't take more than the client has; a short hot wallet is a warning
@@ -3019,7 +3088,7 @@ function buildLinked(event, state, docNoFactory, excludeId, source = "api") {
   built.clientToAdd = client.add;
   built.funding = link.funding;
   built.assignedTradeId = started || link.assigned || null;
-  built.derived = link.derived || bridge.derived || sweepFill.derived || null;
+  built.derived = link.derived || bridge.derived || augustus.derived || sweepFill.derived || null;
   built.warnings.push(...sweepFill.warnings);
   // Arbitrage: the fields the server set, shown read-only in the console (as FROM_C3's are)
   if (event.event_type === C3R || event.event_type === ARB) {
@@ -4647,7 +4716,13 @@ export const otcCharges = (state = S()) => {
   const multigate = Object.fromEntries(Object.entries(OTC_CHARGE_DEFAULTS.multigate).map(([a, d]) => [a, { ...d, ...(c.multigate?.[a] || {}) }]));
   // bridgeFee was a flat fee before the dated order form (bridgeFeeSchedule): no longer used
   const { bridgeFee, ...rest } = c;
-  return { ...OTC_CHARGE_DEFAULTS, ...rest, bridgeFeeSchedule: Array.isArray(c.bridgeFeeSchedule) && c.bridgeFeeSchedule.length ? c.bridgeFeeSchedule : OTC_CHARGE_DEFAULTS.bridgeFeeSchedule, multigate };
+  return {
+    ...OTC_CHARGE_DEFAULTS,
+    ...rest,
+    bridgeFeeSchedule: Array.isArray(c.bridgeFeeSchedule) && c.bridgeFeeSchedule.length ? c.bridgeFeeSchedule : OTC_CHARGE_DEFAULTS.bridgeFeeSchedule,
+    augustusFeeSchedule: Array.isArray(c.augustusFeeSchedule) && c.augustusFeeSchedule.length ? c.augustusFeeSchedule : OTC_CHARGE_DEFAULTS.augustusFeeSchedule,
+    multigate,
+  };
 };
 // The Bridge order form, by amendment date (bridgeFees.js). Each entry: from (YYYY-MM-DD), note, and
 // any of the terms; a term left out carries forward from the entry before.
@@ -4807,6 +4882,33 @@ export function otcChargesPut(body, actor = null) {
   }
   if (body?.bridgeFee !== undefined) throw new ApiError(400, "bridgeFee is replaced by bridgeFeeSchedule: the Bridge order form by the date each amendment took effect");
   if (body?.bridgeFeeSchedule !== undefined) next.bridgeFeeSchedule = cleanBridgeSchedule(body.bridgeFeeSchedule);
+  // Augustus: the day its final approval lets banking start, the month platform fees start (GBTC
+  // 5.4), and Schedule A by date (augustusFees.js). null clears a date.
+  if (body?.augustusLiveFrom !== undefined) {
+    const v = body.augustusLiveFrom;
+    if (v !== null && v !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(String(v))) throw new ApiError(400, "augustusLiveFrom must be a date (YYYY-MM-DD), or null while Augustus has no final approval");
+    next.augustusLiveFrom = v || null;
+  }
+  if (body?.augustusFeesDueFrom !== undefined) {
+    const v = body.augustusFeesDueFrom;
+    if (v !== null && v !== "" && !/^\d{4}-\d{2}$/.test(String(v))) throw new ApiError(400, "augustusFeesDueFrom must be a month (YYYY-MM): the month after production approval");
+    next.augustusFeesDueFrom = v || null;
+  }
+  if (body?.augustusFeeSchedule !== undefined) {
+    const rows = body.augustusFeeSchedule;
+    if (!Array.isArray(rows) || !rows.length) throw new ApiError(400, "augustusFeeSchedule needs at least one { from, … } entry");
+    const seen = new Set();
+    for (const r of rows) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(r?.from || "")) throw new ApiError(400, "Each Augustus Schedule A entry needs a start date (from: YYYY-MM-DD)");
+      if (seen.has(r.from)) throw new ApiError(400, `Two Augustus Schedule A entries start on ${r.from}`);
+      seen.add(r.from);
+      for (const k of ["achReturnUsd", "conversionMinUsd", "platformFeeUsd", "platformWaiverMonths", "minimumDepositUsd", "minimumBreachDays", "clientRateSpreadPct"])
+        if (r[k] !== undefined && !(Number.isFinite(Number(r[k])) && Number(r[k]) >= 0)) throw new ApiError(400, `Augustus ${k} (${r.from}) must be zero or more`);
+      for (const k of ["railInUsd", "railOutUsd"])
+        for (const [rail, v] of Object.entries(r[k] || {})) if (!(Number.isFinite(Number(v)) && Number(v) >= 0)) throw new ApiError(400, `Augustus ${k}.${rail} (${r.from}) must be zero or more`);
+    }
+    next.augustusFeeSchedule = rows.map((r) => JSON.parse(JSON.stringify(r)));
+  }
   if (body?.bridgeFloatMinUsd !== undefined) {
     const v = Number(body.bridgeFloatMinUsd);
     if (!Number.isFinite(v) || v < 0) throw new ApiError(400, "bridgeFloatMinUsd must be a USD amount of zero or more");

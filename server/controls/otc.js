@@ -4,6 +4,7 @@
 import { accountByNo, DFNS_WALLETS, IC, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING } from "../domain.js";
 import { bridgeRailOf, c3Economics, entryOn, LP_RECEIVABLE, OTC_CHARGE_DEFAULTS, PAYOUT_PAYABLE, paymentRailOf, settlementFeeOn } from "../rules.js";
 import { bridgeFeeFor } from "../bridgeFees.js";
+import { augustusTermsOn, minimumBalanceRuns } from "../augustusFees.js";
 import { BRIDGE_EVENTS, bridgeLedger } from "./bridgeInvoice.js";
 import { addBusinessDays, balance, linesOf, matchItems, missing, monthEnd, monthOf, near, num, openItems, previousMonth, r2, result, row, signed, statementFor } from "./lib.js";
 import { reconcile } from "./recon.js";
@@ -368,6 +369,62 @@ export function bridge(cx, def) {
     row({ label: "50130 Bridge fees accrued vs the order form", account: "50130", currency: "USD", ledger: r2(checked.reduce((s, f) => s + f.charged, 0)), external: r2(checked.reduce((s, f) => s + f.expected, 0)), external_label: "Order form", pass: !off.length, explain: off.length ? `${off.length} transaction(s) accrued off the order form: correct them or check the order form under Accounts → Rates & BC` : checked.length ? "On the order form" : "No Bridge fees accrued", items: fees }),
     row({ label: "20120 Accrued Bridge fees by month", account: "20120", currency: "USD", ledger: r2(byMonth.reduce((s, m) => s + m.open, 0)), pass: true, status: overdue.length ? "alert" : undefined, explain: overdue.length ? `${overdue.map((m) => m.period).join(", ")}: no invoice posted (BI) 10 days after month end: key Bridge's invoice` : byMonth.length ? "Every closed month invoiced, or still within 10 days" : "Nothing accrued", items: byMonth }),
   ];
+  return result(def, cx, rows);
+}
+// ── 7b. Augustus National Bank ───────────────────────────────────────────────────────────────
+// Stabyl Payments' deposit account (DDA, 10450) and the FBO programme (10451) against Augustus's
+// statements; the FBO statement's virtual accounts (items) add up to it (Schedule B 2.3(d)); the
+// Minimum Deposit Balance over the last days (GBTC 5.5); and a statement difference must be reported
+// within 30 days of the statement or the statement counts as accepted (GBTC 4.2).
+export const AUGUSTUS_STATEMENT_ACCOUNTS = { 10450: "Augustus DDA", 10451: "Augustus FBO" };
+const AUGUSTUS_REPORT_DAYS = 30;
+export function augustus(cx, def) {
+  const tol = cx.settings.usd_tolerance;
+  const c = chargesOf(cx);
+  const live = !!c.augustusLiveFrom && cx.asOf >= c.augustusLiveFrom;
+  const ledgerOn = (acct, date) => balance(cx, SP, acct, (l) => String(l.value_date) <= date, { opening: true });
+  const rows = Object.entries(AUGUSTUS_STATEMENT_ACCOUNTS).map(([acct, label]) => {
+    const found = statementFor(cx, "AUGUSTUS", "AUGUSTUS", acct);
+    const ext = found.statement ? r2(num(found.statement.balance)) : null;
+    const r = recRow(cx, { rec: `AUGUSTUS:${acct}`, label: `${acct} vs ${label} statement`, account: acct, currency: "USD", ledger: balance(cx, SP, acct, () => true, { opening: true }), statement: ext, found, missingLabel: `${label} ${acct}`, tol, external_label: "Augustus", diff: acct === "10451" ? "a client deposit or withdrawal not posted, or the deposit ledger out of step" : "an off-ramp, payout, fee or interest credit not posted" });
+    // Not live yet (or nothing there and no statement): informs rather than fails
+    if (!live && ext == null && Math.abs(r.ledger) < tol) return { ...r, pass: true, status: "info", explain: c.augustusLiveFrom ? `Augustus banking starts on ${c.augustusLiveFrom}` : "Augustus has no final approval yet: nothing to reconcile" };
+    if (acct === "10451" && found.statement?.items?.length) {
+      const sum = r2(found.statement.items.reduce((x, i) => x + num(i.amount), 0));
+      r.explain += `; ${found.statement.items.length} virtual account(s) total ${sum}`;
+    }
+    return r;
+  });
+  // The oldest statement still different from the ledger at its date, with nothing reconciling it
+  const stale = cx.statements
+    .filter((st) => st.type === "AUGUSTUS" && st.as_of <= cx.asOf)
+    .map((st) => ({ account: st.account, as_of: st.as_of, statement: r2(num(st.balance)), ledger: ledgerOn(st.account, st.as_of) }))
+    .map((x) => ({ ...x, difference: r2(x.ledger - x.statement), deadline: addDaysIso(x.as_of, AUGUSTUS_REPORT_DAYS) }))
+    .filter((x) => Math.abs(x.difference) >= tol && !cx.statements.some((st) => st.type === "AUGUSTUS" && st.account === x.account && st.as_of > x.as_of && st.as_of <= cx.asOf && Math.abs(r2(num(st.balance)) - ledgerOn(st.account, st.as_of)) < tol));
+  const past = stale.filter((x) => cx.asOf > x.deadline);
+  const soon = stale.filter((x) => cx.asOf <= x.deadline && cx.asOf >= addDaysIso(x.deadline, -10));
+  rows.push(row({ label: `Statement differences reported within ${AUGUSTUS_REPORT_DAYS} days (GBTC 4.2)`, currency: "USD", ledger: r2(stale.reduce((x, y) => x + y.difference, 0)), pass: !past.length, status: !past.length && soon.length ? "alert" : undefined, explain: past.length ? `${past.length} difference(s) past the ${AUGUSTUS_REPORT_DAYS}-day deadline: the statement counts as accepted unless Augustus agrees otherwise` : soon.length ? `${soon.length} difference(s) due to be reported to Augustus by ${soon.map((x) => x.deadline).join(", ")}` : "No open statement differences", items: stale }));
+  // Minimum Deposit Balance: each day's 10450 + 10451 over the last 31 days
+  const t = augustusTermsOn(cx.asOf, c.augustusFeeSchedule);
+  const from = addDaysIso(cx.asOf, -30);
+  const startFrom = live && c.augustusLiveFrom > from ? c.augustusLiveFrom : from;
+  const adb = {};
+  for (let d = startFrom; d <= cx.asOf; d = addDaysIso(d, 1)) adb[d] = r2(ledgerOn("10450", d) + ledgerOn("10451", d));
+  const m = minimumBalanceRuns(adb, t, { from: startFrom, to: cx.asOf });
+  const warnAt = Math.max(1, num(t.minimumBreachDays, 10) - 3);
+  rows.push(
+    row({
+      label: `Aggregate Daily Balance vs the USD ${num(t.minimumDepositUsd).toLocaleString("en-US")} minimum (GBTC 5.5)`,
+      currency: "USD",
+      ledger: adb[cx.asOf],
+      external: num(t.minimumDepositUsd),
+      external_label: "Minimum",
+      pass: !live || !m.breach_on,
+      status: !live ? "info" : !m.breach_on && m.longest_run >= warnAt ? "alert" : undefined,
+      explain: !live ? "Augustus isn't live: no minimum applies yet" : m.breach_on ? `Below the minimum ${num(t.minimumBreachDays)} days in a row (from ${m.breach_on}): Augustus may stop interest and remove discounts; top up 10450` : m.longest_run ? `${m.days_below} day(s) below in the last 31, at most ${m.longest_run} in a row` : "At or above the minimum every day",
+      items: Object.entries(adb).map(([date, v]) => ({ date, adb: v, below: v < num(t.minimumDepositUsd) })),
+    }),
+  );
   return result(def, cx, rows);
 }
 const addDaysIso = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);

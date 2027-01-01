@@ -152,14 +152,14 @@ pm.test("the change is in its history", () => pm.expect(a.history[a.history.leng
   {
     id: "04e",
     name: "04e USDT off-ramp via Augustus or an external LP",
-    description: "O2 picks the route A variant the client's USDT goes out by. BANK (Augustus): A3a USDT → USDC, A3d USDC to the Augustus FBO account (10450), A4b Augustus pays the beneficiary (fee to 50110). A Bridge step on that trade is refused. LP: A3l sends the USDT to LP01 (Dr 11510), B2-direct confirms LP01 paid the beneficiary (Dr 21020 / Cr 11510). An LP O2 without the LP's code is refused.",
+    description: "O2 picks the route A variant the client's USDT goes out by. BANK (Augustus): A3a USDT → USDC, A3d USDC to Augustus, off-ramped into Stabyl Payments' deposit account (10450; the off-ramp fee, 7 bps with a $5 minimum, to 50130 and the $2 on-chain receipt to 50110), A4b Augustus pays the beneficiary by Fedwire ($15 to 50110, from Schedule A). A Bridge step on that trade is refused. LP: A3l sends the USDT to LP01 (Dr 11510), B2-direct confirms LP01 paid the beneficiary (Dr 21020 / Cr 11510). An LP O2 without the LP's code is refused.",
     steps: [
       step("O1 Off-ramp agreed (USD 5,000, fee 0.24%), via Augustus", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 5000, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04e: "payload.trade_id" } }),
       step("O2 USDT received, variant BANK (Augustus)", "otc.offramp_received", "d0", { trade_id: "{{t04e}}", amount_received: 5012, variant: "BANK" }, { checks: [["variant BANK", "r.payload.variant", "BANK"], ["Cr 21020 USD 5,000 owed", "cr('21020')", 5000]] }),
       step("A3c Bridge off-ramp: refused on an Augustus off-ramp", "otc.bridge_offramp", "d0", { trade_id: "{{t04e}}", ousd_sent: 5000, usd_received: 5000 }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /doesn't belong to it/.test(e))", true]] }),
       step("A3a USDT → USDC (Codex)", "otc.stablecoin_conversion", "d0", { trade_id: "{{t04e}}", from_asset: "USDT", to_asset: "USDC", amount_sent: 5000, amount_received: 5000, rail: "CODEX" }),
-      step("A3d USDC to Augustus, off-ramped", "otc.bank_offramp", "d0", { trade_id: "{{t04e}}", usdc_sent: 5000, usd_received: 5000, gas_usd: 0.4 }, { checks: [["Dr 10450 Augustus", "dr('10450')", 5000], ["corridor from O2", "r.payload.corridor", "USDT-USD"]] }),
-      step("A4b Augustus pays the beneficiary", "otc.bank_payout", "d0", { trade_id: "{{t04e}}", usd_amount: 5000, fee_usd: 15, beneficiary: "LOTUSMONT LIMITED" }, { checks: [["Dr 21020 the USD owed", "dr('21020')", 5000], ["fee to 50110", "dr('50110')", 15]] }),
+      step("A3d USDC to Augustus, off-ramped", "otc.bank_offramp", "d0", { trade_id: "{{t04e}}", usdc_sent: 5000, usd_received: 5000, gas_usd: 0.4 }, { checks: [["Dr 10450 Augustus", "dr('10450')", 5000], ["corridor from O2", "r.payload.corridor", "USDT-USD"], ["off-ramp fee: the $5 minimum to 50130", "dr('50130')", 5], ["on-chain receipt $2 to 50110", "dr('50110')", 2], ["fees paid from 10450", "cr('10450')", 7]] }),
+      step("A4b Augustus pays the beneficiary", "otc.bank_payout", "d0", { trade_id: "{{t04e}}", usd_amount: 5000, payment_rail: "FEDWIRE", beneficiary: "LOTUSMONT LIMITED" }, { checks: [["Dr 21020 the USD owed", "dr('21020')", 5000], ["Fedwire $15 to 50110 (Schedule A)", "dr('50110')", 15]] }),
       step("O1 Off-ramp agreed (USD 5,000, fee 0.24%), via LP01", "otc.offramp_agreed", "d0", { client_id: "CL-1077", client_name: "Kanem Agro Exports", destination_amount: 5000, fee_pct: 0.24, beneficiary: "LOTUSMONT LIMITED", expected_settlement_date: "{{d0}}" }, { expect: "recorded", save: { t04f: "payload.trade_id" } }),
       step("O2 variant LP without the LP's code: refused", "otc.offramp_received", "d0", { trade_id: "{{t04f}}", amount_received: 5012, variant: "LP" }, { expect: "failed", checks: [["refused", "(r.errors || []).some((e) => /variant LP needs rail/.test(e))", true]] }),
       step("O2 USDT received, variant LP (LP01)", "otc.offramp_received", "d0", { trade_id: "{{t04f}}", amount_received: 5012, variant: "LP", rail: "LP01" }, { checks: [["variant LP", "r.payload.variant", "LP"], ["rail LP01", "r.payload.rail", "LP01"]] }),
@@ -170,14 +170,14 @@ pm.test("the change is in its history", () => pm.expect(a.history[a.history.leng
   {
     id: "05",
     name: "05 Route A via Augustus (BANK)",
-    description: "Variant BANK: the desk buys USDC, sends it to Augustus FBO (10450), which off-ramps and pays the beneficiary.",
+    description: "Variant BANK: the desk buys USDC and sends it to Augustus, which off-ramps it into Stabyl Payments' deposit account (10450) and pays the beneficiary. Augustus's fees come from Schedule A: the off-ramp fee on the month's running volume ($5 minimum) and the on-chain receipt at A3d, the payment rail's fee at A4b (RTP $2 here).",
     steps: [
       step("C2 Client deposit", "otc.client_deposit", "d0", { client_id: "CL-1090", client_name: "Benue Pharma Ltd", corridor: "NGN-USD", amount_ngn: 10005000 }, { save: { t05: "payload.trade_id" } }),
       step("C3 Conversion (A, variant BANK)", "otc.conversion_executed", "d0", { trade_id: "{{t05}}", ...TEN_M, ...OTC, route: "A", variant: "BANK", rail: "AUGUSTUS" }),
       step("A1 Desk funded", "otc.desk_funded", "d0", { trade_id: "{{t05}}" }),
       step("A2 Desk buys USDC", "otc.desk_purchase", "d0", { trade_id: "{{t05}}", amount_ngn: 9896549.25, asset: "USDC", amount_received: USD_TEN_M, route: "A" }, { checks: [["Dr 10322 USDC", "dr('10322')", USD_TEN_M]] }),
-      step("A3d USDC to Augustus, off-ramped", "otc.bank_offramp", "d0", { trade_id: "{{t05}}", usdc_sent: USD_TEN_M, usd_received: USD_TEN_M, gas_usd: 0.4, route: "A", variant: "BANK" }, { checks: [["Dr 10450 Augustus", "dr('10450')", USD_TEN_M]] }),
-      step("A4b Augustus pays the beneficiary", "otc.bank_payout", "d0", { trade_id: "{{t05}}", usd_amount: USD_TEN_M, fee_usd: 15, beneficiary: "Shenzhen Parts Co.", route: "A", variant: "BANK" }, { checks: [["Dr 21020", "dr('21020')", USD_TEN_M]] }),
+      step("A3d USDC to Augustus, off-ramped", "otc.bank_offramp", "d0", { trade_id: "{{t05}}", usdc_sent: USD_TEN_M, usd_received: USD_TEN_M, gas_usd: 0.4, route: "A", variant: "BANK" }, { checks: [["Dr 10450 Augustus", "dr('10450')", USD_TEN_M], ["off-ramp fee to 50130 (RAIL AUGUSTUS)", "lines('50130').every((l) => l.dims.RAIL === 'AUGUSTUS') && dr('50130') >= 5", true], ["a warning while Augustus isn't live", "(r.warnings || []).some((w) => /Augustus/.test(w))", true]] }),
+      step("A4b Augustus pays the beneficiary", "otc.bank_payout", "d0", { trade_id: "{{t05}}", usd_amount: USD_TEN_M, payment_rail: "RTP", beneficiary: "Shenzhen Parts Co.", route: "A", variant: "BANK" }, { checks: [["Dr 21020", "dr('21020')", USD_TEN_M], ["RTP $2 to 50110", "dr('50110')", 2]] }),
       step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t05}}" }),
     ],
   },
@@ -645,7 +645,7 @@ const pro = [
     description: "USD in at Bridge and at Augustus; out by wire (with a client charge) and by SWIFT. Bridge's rail fees accrue to 20120.",
     steps: [
       step("D2 USD deposit at Bridge", "pro.usd_deposit", "d0", { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 50000, account: "BRIDGE" }, { checks: [["Dr 10330 (CLIENT)", "dr('10330')", 50000]] }),
-      step("D2 USD deposit at Augustus", "pro.usd_deposit", "d0", { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 25000, account: "AUGUSTUS" }, { checks: [["Dr 10450", "dr('10450')", 25000]] }),
+      step("D2 USD deposit at Augustus", "pro.usd_deposit", "d0", { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 25000, account: "AUGUSTUS", payment_rail: "FEDWIRE" }, { checks: [["Dr 10451 FBO (CLIENT)", "dr('10451')", 25000], ["Cr 21110 the client in full", "cr('21110')", 25000], ["incoming Fedwire $15 to 50110", "dr('50110')", 15], ["paid from the DDA 10450", "cr('10450')", 15]] }),
       step("W2 USD withdrawal by wire, client charged", "pro.usd_withdrawal", "d1", { withdrawal_ref: "WDP2A-{{rt}}", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 20000, payment_rail: "WIRE", client_charge_usd: 10 }, { checks: [["Bridge wire fee accrued", "has('20120')", true]] }),
       step("W2 USD withdrawal by SWIFT", "pro.usd_withdrawal", "d1", { withdrawal_ref: "WDP2B-{{rt}}", client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 10000, payment_rail: "SWIFT" }),
     ],
@@ -894,7 +894,7 @@ const treasury = [
   {
     id: "T1",
     name: "T1 Treasury: Open Standard fee, OUSD and Bridge rewards",
-    description: "Stabyl Payments' treasury. The Open Standard programme fee is accrued for the month (OS2, Dr 11610 / Cr 40310), trued up to the statement (OS4), received in OUSD into the rewards wallet (OS3, 10326) and swept to the DFNS treasury wallet (OS5, gas to 50140). USDC is converted to OUSD through Codex (OS6, the spread to 50135). Bridge's USDB rewards ended on 31 Oct 2026 (BR2): a December BR1 is refused, and October's is previewed. BR3 converts Bridge USDB to OUSD.",
+    description: "Stabyl Payments' treasury. Augustus month-end (previewed, with June 2027 figures): AU1 platform fee less the deposit tier's discount, AU2 interest at the Client Rate, AU3 the tier's transaction-fee discount, AU4 FBO account fees; a waived month's platform fee is refused. The Open Standard programme fee is accrued for the month (OS2, Dr 11610 / Cr 40310), trued up to the statement (OS4), received in OUSD into the rewards wallet (OS3, 10326) and swept to the DFNS treasury wallet (OS5, gas to 50140). USDC is converted to OUSD through Codex (OS6, the spread to 50135). Bridge's USDB rewards ended on 31 Oct 2026 (BR2): a December BR1 is refused, and October's is previewed. BR3 converts Bridge USDB to OUSD.",
     steps: [
       step("OS2 Open Standard fee accrued for the month", "treasury.os_fee_accrual", "d0", { period: "{{period}}", amount_usd: 500 }, { checks: [["Dr 11610 USD 500", "dr('11610')", 500], ["Cr 40310 USD 500", "cr('40310')", 500]] }),
       step("OS4 Statement true-up (USD 520 against 500 accrued)", "treasury.os_fee_trueup", "d1", { period: "{{period}}", statement_usd: 520, accrued_usd: 500 }, { checks: [["Dr 11610 USD 20", "dr('11610')", 20], ["Cr 40310 USD 20", "cr('40310')", 20]] }),
@@ -912,6 +912,58 @@ pm.test("no errors", () => pm.expect(errs).to.eql(""));
 pm.test("Dr 10325 USDB / Cr 40320", () => { pm.expect(ln("10325").length).to.eql(1); pm.expect(ln("40320").length).to.eql(1); });`,
       }),
       step("BR3 Bridge USDB → OUSD", "treasury.bridge_usdb_to_ousd", "d2", { usdb_amount: 100, ousd_amount: 100, holder: "OWN" }, { checks: [["Cr 10325 USDB 100", "cr('10325')", 100], ["Dr 10325 OUSD 100", "dr('10325')", 100]] }),
+      call("AU1 Augustus platform fee for June 2027 (preview): 50% tier discount", "POST", "/events/preview", {
+        body: { event_type: "augustus.platform_fee", external_id: "PM-SC-T1-PLATFORM_FEE-{{runTag}}", value_date: "2027-06-30", payload: { period: "2027-06", fees_due_from: "2027-03", prior_avg_adb_usd: 6000000 } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("Dr 61030 / Cr 10450 USD 15,000", () => { pm.expect(sum("61030", "debit")).to.eql(15000); pm.expect(sum("10450", "credit")).to.eql(15000); });`,
+      }),
+      call("AU2 Augustus interest for June 2027 (preview): 30% of EFFR, ACT/360", "POST", "/events/preview", {
+        body: { event_type: "augustus.interest", external_id: "PM-SC-T1-INTEREST-{{runTag}}", value_date: "2027-06-30", payload: { period: "2027-06", effr_pct: 4.33, prior_avg_adb_usd: 6000000, adb_by_day: { "2027-06-01": 6000000 } } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("Dr 10450 / Cr 40330 USD 6,495 (30 × 216.50)", () => { pm.expect(sum("40330", "credit")).to.eql(6495); pm.expect(sum("10450", "debit")).to.eql(6495); });`,
+      }),
+      call("AU3 Augustus transaction-fee discount for June 2027 (preview): 5% back", "POST", "/events/preview", {
+        body: { event_type: "augustus.txn_fee_discount", external_id: "PM-SC-T1-TXN_FEE_DISCOUNT-{{runTag}}", value_date: "2027-06-30", payload: { period: "2027-06", prior_avg_adb_usd: 6000000, rail_fees_usd: 100, conversion_fees_usd: 300 } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("Dr 10450 20 / Cr 50110 5 and 50130 15", () => { pm.expect(sum("10450", "debit")).to.eql(20); pm.expect(sum("50110", "credit")).to.eql(5); pm.expect(sum("50130", "credit")).to.eql(15); });`,
+      }),
+      call("AU4 Augustus FBO account fees for June 2027 (preview)", "POST", "/events/preview", {
+        body: { event_type: "augustus.fbo_account_fees", external_id: "PM-SC-T1-FBO_ACCOUNT_FEES-{{runTag}}", value_date: "2027-06-30", payload: { period: "2027-06", accounts_opened: 10, accounts_open: 50 } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;
+pm.test("no errors", () => pm.expect(errs).to.eql(""));
+pm.test("Dr 50110 USD 70 (10 × $2 + 50 × $1)", () => pm.expect(sum("50110", "debit")).to.eql(70));`,
+      }),
+      call("AU1 in a waived month: refused (nothing to post)", "POST", "/events/preview", {
+        body: { event_type: "augustus.platform_fee", external_id: "PM-SC-T1-PLATFORM_FEE-{{runTag}}", value_date: "2027-06-30", payload: { period: "2027-04", fees_due_from: "2027-03" } },
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+const errs = [].concat(r.errors || [], r.error ? [r.error.message] : []).join(" | ");
+const ln = (no) => (r.documents || []).flatMap((d) => d.lines).filter((l) => l.account_no === no);
+const sum = (no, side) => Math.round(ln(no).reduce((s, l) => s + Number(l[side] || 0), 0) * 100) / 100;
+pm.test("refused: waived", () => pm.expect(errs).to.match(/waived/i));`,
+      }),
+      call("Augustus control", "GET", "/controls/run/otc.augustus?as_of={{d2}}", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const r = pm.response.json();
+pm.test("10450 and 10451 rows", () => pm.expect((r.rows || []).map((x) => x.rec).filter(Boolean)).to.include.members(["AUGUSTUS:10450", "AUGUSTUS:10451"]));` }),
       call("Treasury control", "GET", "/controls/treasury?as_of={{d2}}", { script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));` }),
     ],
   },

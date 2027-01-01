@@ -5,6 +5,7 @@
 
 import { BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, IC, isValidDimValue, OTC_RECEIVING, taxCodesFor, WALLET_BY_ASSET, whtCodeFor } from "./domain.js";
 import { BRIDGE_FEE_SCHEDULE, BRIDGE_RAILS, bridgeFeeFor, bridgeMinimumFor, bridgeTermsOn, invoiceLineKey, normaliseInvoice } from "./bridgeFees.js";
+import { AUGUSTUS_FEE_SCHEDULE, AUGUSTUS_RAILS, augustusFeeFor, augustusTermsOn, depositTierFor, fboAccountFeesFor, monthInterest, platformFeeFor } from "./augustusFees.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const num = (v, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v));
@@ -100,6 +101,13 @@ export const OTC_CHARGE_DEFAULTS = {
   // credited in full), SWIFT %, a flat fee per rail, virtual-account %, the monthly minimum. Payouts
   // (A4–A5, W2, R1, R2) and VA deposits (D6) accrue it; the Bridge control checks against it.
   bridgeFeeSchedule: BRIDGE_FEE_SCHEDULE,
+  // Augustus National Bank (augustusFees.js). augustusLiveFrom: the day its final approval lets banking
+  // start (YYYY-MM-DD; null while the pilot is sandbox only: every Augustus posting warns).
+  // augustusFeesDueFrom: the month platform fees start (YYYY-MM, the month after production approval,
+  // GBTC 5.4). augustusFeeSchedule: Schedule A by the date each version takes effect.
+  augustusLiveFrom: null,
+  augustusFeesDueFrom: null,
+  augustusFeeSchedule: AUGUSTUS_FEE_SCHEDULE,
   // Stabyl Pro and cNGN (Accounts → Rates & BC → Pro and cNGN charges)
   multigate: { GHS: { payinPct: 0.3, payoutFee: 10 }, XOF: { payinPct: 0.25, payoutFee: 1100 } }, // pay-in % of the gross; flat payout fee in the asset
   cngnDepositFeeBps: 2, // CD1–CD2: client cNGN deposit fee
@@ -126,6 +134,28 @@ export const kongapayPayoutFee = (date, schedule = OTC_CHARGE_DEFAULTS.kongapayF
 const devFeeOf = (p, ctx, usd) => (p.developer_fee !== undefined && p.developer_fee !== null && p.developer_fee !== "" ? r2(num(p.developer_fee)) : r2((usd * num(p.developer_fee_bps, num(chargesOf(ctx).onrampDeveloperFeeBps))) / 10000));
 const facilityRateOf = (p, ctx) => num(p.rate_pa, num(chargesOf(ctx).facilityRatePct) / 100);
 const bridgeScheduleOf = (ctx) => (Array.isArray(ctx?.charges?.bridgeFeeSchedule) && ctx.charges.bridgeFeeSchedule.length ? ctx.charges.bridgeFeeSchedule : BRIDGE_FEE_SCHEDULE);
+const augustusScheduleOf = (ctx) => (Array.isArray(ctx?.charges?.augustusFeeSchedule) && ctx.charges.augustusFeeSchedule.length ? ctx.charges.augustusFeeSchedule : AUGUSTUS_FEE_SCHEDULE);
+// Augustus: warns while the bank has no final approval (augustusLiveFrom unset) or before that day
+export const augustusLiveOn = (ctx) => {
+  const from = chargesOf(ctx).augustusLiveFrom;
+  return !!from && String(ctx?.valueDate || "") >= String(from);
+};
+const augustusWarnings = (ctx, what) => {
+  const from = chargesOf(ctx).augustusLiveFrom;
+  if (augustusLiveOn(ctx)) return [];
+  return [from ? `Augustus banking starts on ${from}: ${what} is dated before it` : `Augustus has no final approval yet (the pilot is sandbox and API testing only): check ${what} really happened at Augustus`];
+};
+// An Augustus fee: fee_usd as sent, else Schedule A (augustusFees.js) on the value date
+const augustusFee = (p, ctx, opts, override = p.fee_usd) =>
+  override !== undefined && override !== null && override !== ""
+    ? { total: r2(num(override)), parts: [["Fee on Augustus's advice (fee_usd)", r2(num(override))]], overridden: true }
+    : augustusFeeFor(ctx.valueDate, opts, augustusScheduleOf(ctx));
+const augustusRailOf = (p, def = "FEDWIRE") => {
+  const sent = String(p.payment_rail || def).toUpperCase();
+  const r = sent === "WIRE" ? "FEDWIRE" : sent; // Bridge's name for a domestic wire
+  if (!AUGUSTUS_RAILS.includes(r)) throw new Error(`payment_rail must be ${AUGUSTUS_RAILS.join(", ")} at Augustus, not ${p.payment_rail}`);
+  return r;
+};
 const kongapayFeeOn = (ctx) => kongapayPayoutFee(ctx.valueDate, chargesOf(ctx).kongapayFeeSchedule);
 // A dated schedule's entry in force on a date (YYYY-MM-DD, or a period YYYY-MM): the latest whose
 // `from` is on or before it. Entries may start on a day or a month.
@@ -401,7 +431,7 @@ const REFUND_REASONS = { CANCELLED: "Client cancelled before execution", UNFILLE
 const PAYOUT_LEG = { A: ["10330", "BRIDGE", "50130"], "A/BANK": ["10450", "AUGUSTUS", "50110"], "A/LP": ["11510", null, "50120"], "B-DIRECT": ["11510", null, "50120"], "B-VIA": ["10350", "IFX", "50110"] };
 // Route A settles one of three ways (variant, on the C3; ROUTE stays A in BC):
 //   BRIDGE (default): USDT → USDC → OUSD → Bridge off-ramp and payout (A3a, A3b, A3c, A4–A5)
-//   BANK: USDC → Augustus FBO (10450), which off-ramps and pays the beneficiary (A3D, A4B)
+//   BANK: USDC → Augustus, off-ramped into Stabyl Payments' deposit account (10450), which pays the beneficiary (A3D, A4B)
 //   LP: USDT → an external LP, which pays the beneficiary in USD (A3L, then B2-direct)
 export const ROUTE_A_VARIANTS = ["BRIDGE", "BANK", "LP"];
 export const variantOf = (p) => (String(p?.route || "") === "A" ? String(p?.variant || "BRIDGE").toUpperCase() : null);
@@ -488,6 +518,20 @@ const payoutLeg = (p, usd, dir, description, feeUsd = 0, ctx = null) => {
       ? bridgeAccrual({ bridge_fee_usd: p.return_fee_usd }, ctx, { kind: "RETURN" })
       : bridgeAccrual({ bridge_fee_usd: p.fee_usd }, ctx, { kind: "PAYOUT", rail: paymentRailOf(p), usd, orchestrated: false });
     return { rail, documents: [{ company: SP, lines: [...lines, ...bridgeFeeLines(fee, {}, back ? "Bridge wire return fee" : "Bridge fee on the re-sent payout")] }], fee };
+  }
+  // Augustus debits its fees from the deposit account (Schedule A): an ACH return costs USD 30
+  // (return_fee_usd overrides it; other rails' returns are free), a re-send its rail's outgoing fee
+  // (payment_rail, FEDWIRE by default; fee_usd overrides it). Posted as paid, against 10450.
+  if (rail === "AUGUSTUS" && ctx) {
+    const r = augustusRailOf(p);
+    const given = (v) => v !== undefined && v !== null && v !== "";
+    const fee = back
+      ? r === "ACH" || given(p.return_fee_usd)
+        ? augustusFee(p, ctx, { kind: "ACH_RETURN" }, p.return_fee_usd)
+        : null
+      : augustusFee(p, ctx, { kind: "RAIL_OUT", rail: r, usd });
+    if (fee?.total > 0) lines.push(L("50110", "D", "USD", fee.total, {}, back ? "Augustus return fee" : `Augustus ${r} fee on the re-sent payout`), L("10450", "C", "USD", fee.total, holder, "Augustus fee (debited)"));
+    return { rail, documents: [{ company: SP, lines }], fee, memo: fee ? { title: "Augustus fee (Schedule A, debited from 10450)", rows: fee.parts.map(([k, v]) => [k, v, "USD"]) } : undefined };
   }
   if (feeUsd > 0)
     lines.push(
@@ -834,7 +878,7 @@ const multigateAsset = (asset) => {
   return asset;
 };
 // The client-money account an asset is held in (Pro guide §3); `override` picks another of the
-// asset's client-money accounts, e.g. 10450 Augustus FBO for USD
+// asset's client-money accounts, e.g. 10451 Augustus FBO for USD
 const clientMoneyAccount = (asset, override) => {
   const accts = CLIENT_MONEY_ACCOUNTS[asset];
   if (!accts) throw new Error(`No client-money account for asset ${asset}`);
@@ -1700,7 +1744,8 @@ export const RULES = [
     step: "A3d",
     product: "OTC",
     title: "Route A: USDC off-ramped to USD at Augustus",
-    description: "Route A, variant BANK. The desk's USDC goes to the Augustus FBO account (10450), which credits USD: Dr 10450 (HOLDER = OWN, since it passes straight to the beneficiary) / Cr 10322 USDC. If less USD comes back than the USDC sent, the gap is conversion spread (50135); gas goes to 50140. The Augustus FBO account opens in Q1 2027, and until then this entry warns.",
+    description:
+      "Route A, variant BANK. The desk's USDC goes to Stabyl Payments' Stablecoin Wallet at Augustus, which off-ramps it into Stabyl Payments' own deposit account (DDA, 10450): Dr 10450 (HOLDER = OWN) the USD credited / Cr 10322 USDC. Augustus debits its fees from the account, so they post as paid: the off-ramp fee from Schedule A (0.07% up to USD 10M of the month's conversion volume, 0.06% to 25M, 0.04% above, minimum USD 5) to 50130 Off-ramp Fees, and the on-chain incoming fee (USD 2) to 50110, both RAIL = AUGUSTUS, against 10450. fee_usd overrides the two together. The month's volume before this conversion comes from the ledger (mtd_volume_usd overrides it). Only a gap between the USDC sent and the USD credited goes to conversion spread (50135); gas goes to 50140. Until Augustus has its final approval (augustusLiveFrom on the console), this entry warns.",
     entities: ["STABYL-PAY"],
     required: ["usdc_sent", "usd_received"],
     sample: { trade_id: "TRD-20261215-0101", usdc_sent: 6896.55, usd_received: 6896.55, gas_usd: 0.4, route: "A", variant: "BANK", corridor: "NGN-USD" },
@@ -1709,18 +1754,37 @@ export const RULES = [
       if (!(sent > 0) || !(got > 0)) throw new Error("usdc_sent and usd_received must be positive");
       if (variantOf(p) !== "BANK") throw new Error("A3d is for route A, variant BANK (USDC through Augustus)");
       const shortfall = r2(sent / ctx.rate("USDC") - got);
+      const mtd = num(p.mtd_volume_usd, num(ctx.augustusMtdUsd));
+      const overridden = p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "";
+      const offramp = overridden ? null : augustusFeeFor(ctx.valueDate, { kind: "OFFRAMP", usd: got, mtdUsd: mtd }, augustusScheduleOf(ctx));
+      const onchain = overridden ? null : augustusFeeFor(ctx.valueDate, { kind: "RAIL_IN", rail: "ONCHAIN_USDC" }, augustusScheduleOf(ctx));
       const lines = [
-        L("10450", "D", "USD", got, { HOLDER: "OWN" }, "USD received at Augustus (A · Augustus)"),
+        L("10450", "D", "USD", got, { HOLDER: "OWN" }, "USD credited at Augustus (A · Augustus)"),
         L("10322", "C", "USDC", sent, { HOLDER: "OWN", ASSET: "USDC" }, "USDC sent to Augustus"),
       ];
       if (shortfall > 0) lines.push(L("50135", "D", "USD", shortfall, { ASSET: "USDC" }, "Off-ramp shortfall at Augustus"));
       if (shortfall < 0) lines.push(L("50135", "C", "USD", -shortfall, { ASSET: "USDC" }, "Off-ramp gain at Augustus"));
+      const feeRows = [];
+      const fee = (acct, amt, label) => {
+        if (!(amt > 0)) return;
+        lines.push(L(acct, "D", "USD", amt, {}, label), L("10450", "C", "USD", amt, { HOLDER: "OWN" }, `${label} (debited by Augustus)`));
+        feeRows.push([`${label} (${acct})`, amt, "USD"]);
+      };
+      if (overridden) fee("50130", r2(num(p.fee_usd)), "Augustus off-ramp fee");
+      else {
+        fee("50130", offramp.total, "Augustus off-ramp fee");
+        fee("50110", onchain.total, "Augustus on-chain USDC receipt fee");
+      }
       lines.push(...gasLines(p.gas_usd, { ASSET: "USDC" }));
+      const rows = overridden
+        ? [["Fee on Augustus's advice (fee_usd)", r2(num(p.fee_usd)), "USD"]]
+        : [["Month's conversion volume before this", mtd, "USD"], ...offramp.parts.map(([k, v]) => [k, v, "USD"]), ...onchain.parts.map(([k, v]) => [k, v, "USD"])];
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "AUGUSTUS" },
         documents: [{ company: "STABYL-PAY", lines }],
         headline: { amount: got, currency: "USD", counterparty: "Augustus" },
-        warnings: String(ctx.valueDate) < "2027-01-01" ? ["The Augustus FBO account opens in Q1 2027: check the USD really landed at Augustus"] : [],
+        memo: { title: "Augustus fees (Schedule A, debited from 10450)", rows: [...rows, ...feeRows.map(([k, v, c]) => [`Posted: ${k}`, v, c])] },
+        warnings: augustusWarnings(ctx, "the USD credited"),
       };
     },
   },
@@ -1730,20 +1794,25 @@ export const RULES = [
     step: "A4b",
     product: "OTC",
     title: "Route A: Augustus pays the beneficiary",
-    description: "Route A, variant BANK. Augustus pays the beneficiary from 10450: Dr 21020 / Cr 10450. Its fee comes from Augustus's advice (fee_usd; no fee schedule is held here) and posts Dr 50110 Payout / Bank Rail Fees (RAIL = AUGUSTUS) / Cr 10450.",
+    description:
+      "Route A, variant BANK. Augustus pays the beneficiary from Stabyl Payments' deposit account: Dr 21020 / Cr 10450. Its rail fee comes from Schedule A by payment_rail (FEDWIRE by default, USD 15; ACH 0.50, ACH_SAMEDAY 1, RTP or FEDNOW 2, SWIFT 35, BOOK 0). Augustus debits it from the account, so it posts as paid: Dr 50110 Payout / Bank Rail Fees (RAIL = AUGUSTUS) / Cr 10450. fee_usd, from Augustus's advice, overrides it.",
     entities: ["STABYL-PAY"],
     required: ["usd_amount"],
-    sample: { trade_id: "TRD-20261215-0101", usd_amount: 6896.55, fee_usd: 15, beneficiary: "Shenzhen Parts Co.", route: "A", variant: "BANK", corridor: "NGN-USD" },
-    build(p) {
-      const usd = num(p.usd_amount), fee = r2(num(p.fee_usd));
+    sample: { trade_id: "TRD-20261215-0101", usd_amount: 6896.55, payment_rail: "FEDWIRE", beneficiary: "Shenzhen Parts Co.", route: "A", variant: "BANK", corridor: "NGN-USD" },
+    build(p, ctx) {
+      const usd = num(p.usd_amount);
+      if (!(usd > 0)) throw new Error("usd_amount must be positive");
       if (variantOf(p) !== "BANK") throw new Error("A4b is for route A, variant BANK (USDC through Augustus)");
-      const lines = [...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"} (A · Augustus)`), L("10450", "C", "USD", usd, { HOLDER: "OWN" }, "Augustus payout")];
-      if (fee > 0) lines.push(L("50110", "D", "USD", fee, {}, "Augustus payout fee"), L("10450", "C", "USD", fee, { HOLDER: "OWN" }, "Augustus fee"));
+      const rail = augustusRailOf(p);
+      const fee = augustusFee(p, ctx, { kind: "RAIL_OUT", rail, usd });
+      const lines = [...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"} (A · Augustus, ${rail})`, ctx), L("10450", "C", "USD", usd, { HOLDER: "OWN" }, `Augustus payout (${rail})`)];
+      if (fee.total > 0) lines.push(L("50110", "D", "USD", fee.total, {}, `Augustus ${rail} payout fee`), L("10450", "C", "USD", fee.total, { HOLDER: "OWN" }, `Augustus ${rail} fee (debited)`));
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "AUGUSTUS" },
         documents: [{ company: "STABYL-PAY", lines }],
         headline: { amount: usd, currency: "USD", counterparty: p.beneficiary },
-        memo: { title: "Augustus fee", rows: [["Fee charged (50110)", fee, "USD"]] },
+        memo: { title: "Augustus fee (Schedule A, debited from 10450)", rows: [...fee.parts.map(([k, v]) => [k, v, "USD"]), ["Fee charged (50110)", fee.total, "USD"]] },
+        warnings: augustusWarnings(ctx, "the payout"),
       };
     },
   },
@@ -2360,7 +2429,7 @@ export const RULES = [
     product: "OTC",
     title: "Payout failed or returned",
     description:
-      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against wherever the money came back to. On route A that's Dr 10330 Bridge (variant BANK: 10450 Augustus; variant LP: 11510, because the LP owes it again). On B-direct it's Dr 11510 (the LP owes it again), on B-via Dr 10350 IFX, and on B-Inc it runs through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012, with Stabyl Payments Dr 13015). Rail fees already paid stay in cost. Bridge's wire-return fee ($50, or return_fee_usd) is accrued Dr 50130 / Cr 20120. R2 then pays the money out again, either to the beneficiary with corrected details or back to the client. route, variant and lp_code come from the trade's C3 if you leave them out. On NGN-EUR and NGN-GBP (B-direct only) the payout account is 21022 or 21023 and the LP's is 11511 or 11512, in that currency.",
+      "The beneficiary's bank rejects or returns a USD payout (A4–A5, B2). 21020 opens again, against wherever the money came back to. On route A that's Dr 10330 Bridge (variant BANK: 10450, Stabyl Payments' deposit account at Augustus; variant LP: 11510, because the LP owes it again). On B-direct it's Dr 11510 (the LP owes it again), on B-via Dr 10350 IFX, and on B-Inc it runs through Stabyl, Inc. (Dr 10510 Mercury / Cr 13012, with Stabyl Payments Dr 13015). Rail fees already paid stay in cost. Bridge's wire-return fee ($50, or return_fee_usd) is accrued Dr 50130 / Cr 20120. Augustus charges USD 30 for a returned ACH payment (payment_rail ACH; return_fee_usd overrides it), debited from the account: Dr 50110 / Cr 10450. R2 then pays the money out again, either to the beneficiary with corrected details or back to the client. route, variant and lp_code come from the trade's C3 if you leave them out. On NGN-EUR and NGN-GBP (B-direct only) the payout account is 21022 or 21023 and the LP's is 11511 or 11512, in that currency.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", beneficiary: "Shenzhen Parts Co.", reason: "Beneficiary account closed" },
@@ -2382,7 +2451,7 @@ export const RULES = [
     product: "OTC",
     title: "Returned payout paid out again (beneficiary or client refund)",
     description:
-      "Pays out the USD that came back at R1, either to the beneficiary with corrected details (payee BENEFICIARY) or back to the client in USD (payee CLIENT). It posts Dr 21020 / Cr the account it's paid from: on route A that's 10330 (variant BANK 10450 with its fee to 50110; variant LP 11510 with its fee to 50120 against 21510), on B-direct 11510 (the LP pays it), on B-via 10350, and on B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510, with Stabyl Payments Cr 13015).\n\nA rail fee posts as it did on the first payout. Bridge accrues its payment_rail fee from the order form (Dr 50130 / Cr 20120; fee_usd overrides it). An LP's goes to 50120 against 21510 and IFX's to 50110 (fee_usd). Stabyl, Inc. recharges Mercury's fee at cost (Stabyl, Inc. Dr 13011 / Cr 10510, and Stabyl Payments Dr 50110 RAIL = MERCURY / Cr 13016), using fee_usd, else mercury_fee_usd, else the console's fee. A returned payout can only go out again in USD; it can't be converted back to naira. On NGN-EUR and NGN-GBP (B-direct only) it pays from 21022 or 21023 through the LP's 11511 or 11512, in that currency.",
+      "Pays out the USD that came back at R1, either to the beneficiary with corrected details (payee BENEFICIARY) or back to the client in USD (payee CLIENT). It posts Dr 21020 / Cr the account it's paid from: on route A that's 10330 (variant BANK 10450 with Schedule A's fee for payment_rail, FEDWIRE by default, to 50110; variant LP 11510 with its fee to 50120 against 21510), on B-direct 11510 (the LP pays it), on B-via 10350, and on B-Inc Stabyl, Inc.'s Mercury (Dr 13012 / Cr 10510, with Stabyl Payments Cr 13015).\n\nA rail fee posts as it did on the first payout. Bridge accrues its payment_rail fee from the order form (Dr 50130 / Cr 20120; fee_usd overrides it). An LP's goes to 50120 against 21510 and IFX's to 50110 (fee_usd). Stabyl, Inc. recharges Mercury's fee at cost (Stabyl, Inc. Dr 13011 / Cr 10510, and Stabyl Payments Dr 50110 RAIL = MERCURY / Cr 13016), using fee_usd, else mercury_fee_usd, else the console's fee. A returned payout can only go out again in USD; it can't be converted back to naira. On NGN-EUR and NGN-GBP (B-direct only) it pays from 21022 or 21023 through the LP's 11511 or 11512, in that currency.",
     entities: ["STABYL-PAY", "STABYL-INC"],
     required: ["usd_amount", "route"],
     sample: { trade_id: "TRD-20261208-0051", usd_amount: 6896.55, route: "A", corridor: "NGN-USD", payee: "BENEFICIARY", beneficiary: "Shenzhen Parts Co.", fee_usd: 3.45 },
@@ -2546,6 +2615,146 @@ export const RULES = [
     },
   },
 
+  // ─────────────────────── AUGUSTUS NATIONAL BANK (month end) ───────────────────────
+  // Schedule A and the GBTC's deposit terms (augustusFees.js). Augustus debits its fees from, and
+  // credits interest to, Stabyl Payments' own deposit account (10450), so each posts as paid.
+  {
+    code: "augustus.platform_fee",
+    step: "AU1",
+    product: "TREASURY",
+    title: "Augustus platform fee for the month",
+    description:
+      "Augustus's platform fee (Schedule A: USD 30,000 a month for the platform, the Stablecoin Wallet Account, the dashboard and the API) falls due from the month after production approval (augustusFeesDueFrom on the console, or fees_due_from) and is waived for the first three months. After that the deposit tier for the month (by the previous month's average Aggregate Daily Balance, prior_avg_adb_usd) takes 50% off from USD 5M, unless a minimum-balance notice has removed discounts (discounts_removed). Augustus debits it from the account: Dr 61030 Banking Platform Fees (RAIL = AUGUSTUS) / Cr 10450. fee_usd, from the statement, overrides the figure. A waived or not-yet-due month has nothing to post.",
+    entities: ["STABYL-PAY"],
+    required: ["period"],
+    sample: { period: "2027-07", fees_due_from: "2027-02", prior_avg_adb_usd: 6500000 },
+    sampleDate: "2027-07-31",
+    build(p, ctx) {
+      if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
+      const sched = augustusScheduleOf(ctx);
+      const t = augustusTermsOn(`${p.period}-01`, sched);
+      const tier = depositTierFor(num(p.prior_avg_adb_usd), t);
+      const dueFrom = p.fees_due_from || chargesOf(ctx).augustusFeesDueFrom;
+      const f = platformFeeFor(p.period, { dueFrom, tier, discountsRemoved: p.discounts_removed === true || String(p.discounts_removed).toLowerCase() === "true" }, sched);
+      const given = p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "";
+      const total = given ? r2(num(p.fee_usd)) : f.total;
+      if (!(total > 0)) throw new Error(`No Augustus platform fee to post for ${p.period}: ${f.note}`);
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "AUGUSTUS" },
+        documents: [{ company: "STABYL-PAY", lines: [L("61030", "D", "USD", total, {}, `Augustus platform fee ${p.period}`), L("10450", "C", "USD", total, { HOLDER: "OWN" }, `Augustus platform fee ${p.period} (debited)`)] }],
+        headline: { amount: total, currency: "USD", counterparty: "Augustus" },
+        memo: { title: `Augustus platform fee ${p.period}`, rows: [["Platform fee", f.gross, "USD"], [`Deposit tier from USD ${num(tier.fromUsd)}: discount`, -f.discount, "USD"], ["Fee (Schedule A)", f.total, "USD"], ...(given ? [["Posted from the statement (fee_usd)", total, "USD"]] : [])] },
+        warnings: [...augustusWarnings(ctx, "the platform fee"), ...(given && Math.abs(total - f.total) > 0.005 ? [`The statement's fee ${total.toFixed(2)} differs from Schedule A's ${f.total.toFixed(2)} (${f.note})`] : [])],
+      };
+    },
+  },
+  {
+    code: "augustus.interest",
+    step: "AU2",
+    product: "TREASURY",
+    title: "Augustus interest credited for the month",
+    description:
+      "Augustus pays interest on the Aggregate Daily Balance (ADB: the collected balances of 10450 and 10451 at the end of each day) at the Client Rate: the lesser of the deposit tier's yield participation × EFFR and EFFR − 0.25%, never below zero (GBTC 2.5). It accrues daily on an actual/360 basis without compounding, a day's amount rounded down to the cent, and is credited monthly in arrears: Dr 10450 / Cr 40330 Treasury Revenue – Deposit Interest (RAIL = AUGUSTUS). The tier comes from the previous month's average ADB (prior_avg_adb_usd). Send effr_pct (or effr_by_day, a rate per date); the server fills adb_by_day from the ledger when it's left out. stop_from, the date of a minimum-balance notice, stops it. interest_usd, from the statement, overrides the figure. The share earned on client balances in 10451 stays in revenue until safeguarding (D16) decides who it belongs to.",
+    entities: ["STABYL-PAY"],
+    required: ["period"],
+    sample: { period: "2027-07", effr_pct: 4.33, prior_avg_adb_usd: 6500000, adb_by_day: { "2027-07-01": 6400000, "2027-07-15": 6600000 } },
+    sampleDate: "2027-07-31",
+    build(p, ctx) {
+      if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
+      const t = augustusTermsOn(`${p.period}-01`, augustusScheduleOf(ctx));
+      const tier = depositTierFor(num(p.prior_avg_adb_usd), t);
+      if (p.effr_pct === undefined && !p.effr_by_day && p.interest_usd === undefined) throw new Error("Send effr_pct or effr_by_day (EFFR, % a year), or interest_usd from the statement");
+      // A balance given only for some days carries forward to the next given day (the ledger's way)
+      const given = p.adb_by_day && typeof p.adb_by_day === "object" ? p.adb_by_day : {};
+      const filled = {};
+      let last = 0;
+      const days = new Date(Date.UTC(Number(p.period.slice(0, 4)), Number(p.period.slice(5, 7)), 0)).getUTCDate();
+      for (let d = 1; d <= days; d++) {
+        const date = `${p.period}-${String(d).padStart(2, "0")}`;
+        if (given[date] !== undefined) last = num(given[date]);
+        filled[date] = last;
+      }
+      const m = monthInterest(p.period, { adbByDay: filled, effrByDay: p.effr_by_day || {}, effrPct: p.effr_pct === undefined ? undefined : num(p.effr_pct), tier, spreadPct: num(t.clientRateSpreadPct, 0.25), stopFrom: p.stop_from || null });
+      const stated = p.interest_usd !== undefined && p.interest_usd !== null && p.interest_usd !== "";
+      const total = stated ? r2(num(p.interest_usd)) : m.total;
+      if (!(total > 0)) throw new Error(`No Augustus interest for ${p.period}: the Client Rate is zero at tier ${num(tier.yieldParticipationPct)}% of EFFR, or the balance is nil`);
+      const rates = [...new Set(m.days.map((x) => x.rate))];
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "AUGUSTUS" },
+        documents: [{ company: "STABYL-PAY", lines: [L("10450", "D", "USD", total, { HOLDER: "OWN" }, `Augustus interest ${p.period}`), L("40330", "C", "USD", total, {}, `Augustus interest ${p.period}`)] }],
+        headline: { amount: total, currency: "USD", counterparty: "Augustus" },
+        memo: {
+          title: `Augustus interest ${p.period} (actual/360)`,
+          rows: [["Average ADB", m.average_adb, "USD"], [`Yield participation (tier from USD ${num(tier.fromUsd)})`, num(tier.yieldParticipationPct), "%"], [`Client Rate${rates.length > 1 ? " (varies by day)" : ""}`, rates[rates.length - 1] ?? 0, "%"], ["Interest (GBTC 2.5)", m.total, "USD"], ...(stated ? [["Posted from the statement (interest_usd)", total, "USD"]] : [])],
+        },
+        warnings: [...augustusWarnings(ctx, "the interest"), ...(stated && Math.abs(total - m.total) > 0.01 ? [`The statement's interest ${total.toFixed(2)} differs from the Client Rate's ${m.total.toFixed(2)}`] : [])],
+      };
+    },
+  },
+  {
+    code: "augustus.txn_fee_discount",
+    step: "AU3",
+    product: "TREASURY",
+    title: "Augustus month-end transaction-fee discount",
+    description:
+      "At month end Augustus takes the deposit tier's discount (5% from an average ADB of USD 5M, 10% from 25M, 15% from 50M, by the previous month: prior_avg_adb_usd) off the month's rail and conversion fees, ACH returns included, and credits it back: Dr 10450 / Cr 50110 (the rail-fee share) and Cr 50130 (the conversion share), RAIL = AUGUSTUS. The server fills rail_fees_usd and conversion_fees_usd from the month's Augustus fee lines when they're left out. discount_usd, from the statement, overrides the figure; discounts_removed (a minimum-balance notice) means none.",
+    entities: ["STABYL-PAY"],
+    required: ["period"],
+    sample: { period: "2027-07", prior_avg_adb_usd: 6500000, rail_fees_usd: 480, conversion_fees_usd: 2100 },
+    sampleDate: "2027-07-31",
+    build(p, ctx) {
+      if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
+      if (p.discounts_removed === true || String(p.discounts_removed).toLowerCase() === "true") throw new Error("Discounts are removed by a minimum-balance notice (GBTC 5.5): nothing to credit");
+      const t = augustusTermsOn(`${p.period}-01`, augustusScheduleOf(ctx));
+      const tier = depositTierFor(num(p.prior_avg_adb_usd), t);
+      const railFees = r2(num(p.rail_fees_usd)), convFees = r2(num(p.conversion_fees_usd));
+      const pctOff = num(tier.txnDiscountPct);
+      const calc = r2(((railFees + convFees) * pctOff) / 100);
+      const stated = p.discount_usd !== undefined && p.discount_usd !== null && p.discount_usd !== "";
+      const total = stated ? r2(num(p.discount_usd)) : calc;
+      if (!(total > 0)) throw new Error(`No Augustus transaction-fee discount for ${p.period}: ${pctOff ? "no fees in the month" : "the deposit tier has no discount"}`);
+      const base = railFees + convFees;
+      const railPart = base > 0 ? r2((total * railFees) / base) : total;
+      const convPart = r2(total - railPart);
+      const lines = [L("10450", "D", "USD", total, { HOLDER: "OWN" }, `Augustus fee discount ${p.period}`)];
+      if (railPart > 0) lines.push(L("50110", "C", "USD", railPart, {}, `Augustus rail-fee discount ${p.period} (${pctOff}%)`));
+      if (convPart > 0) lines.push(L("50130", "C", "USD", convPart, {}, `Augustus conversion-fee discount ${p.period} (${pctOff}%)`));
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "AUGUSTUS" },
+        documents: [{ company: "STABYL-PAY", lines }],
+        headline: { amount: total, currency: "USD", counterparty: "Augustus" },
+        memo: { title: `Augustus fee discount ${p.period}`, rows: [["Rail fees in the month", railFees, "USD"], ["Conversion fees in the month", convFees, "USD"], [`Deposit tier discount (from USD ${num(tier.fromUsd)})`, pctOff, "%"], ["Discount (Schedule A)", calc, "USD"], ...(stated ? [["Posted from the statement (discount_usd)", total, "USD"]] : [])] },
+        warnings: augustusWarnings(ctx, "the discount"),
+      };
+    },
+  },
+  {
+    code: "augustus.fbo_account_fees",
+    step: "AU4",
+    product: "TREASURY",
+    title: "Augustus FBO programme account fees for the month",
+    description:
+      "Augustus's FBO programme charges USD 2 for each client virtual account opened (accounts_opened) and USD 1 a month for each open at month end (accounts_open), debited from Stabyl Payments' own deposit account: Dr 50110 (RAIL = AUGUSTUS) / Cr 10450. The USD 10,000 implementation fee is waived (both parties signed before 31 Oct 2026). fee_usd, from the statement, overrides the figure.",
+    entities: ["STABYL-PAY"],
+    required: ["period"],
+    sample: { period: "2027-07", accounts_opened: 12, accounts_open: 140 },
+    sampleDate: "2027-07-31",
+    build(p, ctx) {
+      if (!/^\d{4}-\d{2}$/.test(String(p.period || ""))) throw new Error("period must be YYYY-MM");
+      const f = fboAccountFeesFor(p.period, { opened: num(p.accounts_opened), openAtMonthEnd: num(p.accounts_open) }, augustusScheduleOf(ctx));
+      const stated = p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "";
+      const total = stated ? r2(num(p.fee_usd)) : f.total;
+      if (!(total > 0)) throw new Error(`No Augustus FBO account fees for ${p.period}: no accounts opened or open`);
+      return {
+        common: { PRODUCT: "TREASURY", RAIL: "AUGUSTUS" },
+        documents: [{ company: "STABYL-PAY", lines: [L("50110", "D", "USD", total, {}, `Augustus FBO account fees ${p.period}`), L("10450", "C", "USD", total, { HOLDER: "OWN" }, `Augustus FBO account fees ${p.period} (debited)`)] }],
+        headline: { amount: total, currency: "USD", counterparty: "Augustus" },
+        memo: { title: `Augustus FBO account fees ${p.period}`, rows: [["Issuance", f.issuance, "USD"], ["Maintenance", f.maintenance, "USD"], ...(stated ? [["Posted from the statement (fee_usd)", total, "USD"]] : [])] },
+        warnings: augustusWarnings(ctx, "the account fees"),
+      };
+    },
+  },
+
   // ─────────────────────────── STABYL PRO ───────────────────────────
   {
     code: "pro.ngn_deposit",
@@ -2576,16 +2785,18 @@ export const RULES = [
     code: "pro.usd_deposit",
     step: "D2",
     product: "PRO",
-    title: "Client USD deposit (Bridge; Augustus FBO from Q1 2027)",
-    description: "The client pays USD in through Bridge (live since Nov 2026): Dr 10330 (CLIENT) / Cr 21110 (ASSET = USD). If it came through a Bridge virtual account (virtual_account: true), Bridge's virtual-account fee (0.10%) and rail fee (payment_rail, FedNow $0.50 by default) are accrued: Dr 50130 / Cr 20120. From Q1 2027 USD deposits go to the Augustus FBO account instead; send account AUGUSTUS to post Dr 10450.",
+    title: "Client USD deposit (Bridge, or the Augustus FBO programme)",
+    description: "The client pays USD in through Bridge (live since Nov 2026): Dr 10330 (CLIENT) / Cr 21110 (ASSET = USD). If it came through a Bridge virtual account (virtual_account: true), Bridge's virtual-account fee (0.10%) and rail fee (payment_rail, FedNow $0.50 by default) are accrued: Dr 50130 / Cr 20120. With account AUGUSTUS the client pays into its virtual account in Augustus's For-Benefit-Of programme (Schedule B): Dr 10451 (CLIENT) / Cr 21110. Augustus's incoming rail fee (Schedule A by payment_rail, FEDWIRE USD 15 by default; fee_usd overrides it) is Stabyl's cost, debited from Stabyl Payments' own deposit account: Dr 50110 (RAIL = AUGUSTUS) / Cr 10450. Client money must never go to 10450 (GBTC 1.5). Until Augustus has its final approval, AUGUSTUS warns.",
     entities: ["STABYL-PAY"],
     required: ["amount_usd"],
     sample: { client_id: "CL-2214", client_name: "Harbor Freight Imports", amount_usd: 50000, account: "BRIDGE" },
     build(p, ctx) {
       const via = String(p.account || "BRIDGE").toUpperCase();
       if (!["BRIDGE", "AUGUSTUS"].includes(via)) throw new Error(`account must be BRIDGE or AUGUSTUS, not ${p.account}`);
-      const acct = via === "AUGUSTUS" ? "10450" : "10330";
+      const acct = via === "AUGUSTUS" ? "10451" : "10330";
       const amt = num(p.amount_usd);
+      if (via === "BRIDGE" && p.payment_rail && !BRIDGE_RAILS.includes(String(p.payment_rail).toUpperCase())) throw new Error(`payment_rail must be ${BRIDGE_RAILS.join(", ")} through Bridge, not ${p.payment_rail}`);
+      const aug = via === "AUGUSTUS" ? augustusFee(p, ctx, { kind: "RAIL_IN", rail: augustusRailOf(p), usd: amt }) : null;
       const va = via === "BRIDGE" && (p.virtual_account === true || String(p.virtual_account).toLowerCase() === "true");
       const fee = va ? bridgeAccrual(p, ctx, { kind: "VA_DEPOSIT", rail: String(p.payment_rail || "FEDNOW").toUpperCase(), usd: amt, orchestrated: false }) : null;
       return {
@@ -2597,11 +2808,13 @@ export const RULES = [
               L(acct, "D", "USD", amt, { HOLDER: "CLIENT" }, `Client USD deposit (${via === "AUGUSTUS" ? "Augustus FBO" : "Bridge"})`),
               L("21110", "C", "USD", amt, { ASSET: "USD" }, "Client balance – USD"),
               ...(fee ? bridgeFeeLines(fee, {}, "Bridge virtual-account deposit fee") : []),
+              ...(aug?.total > 0 ? [L("50110", "D", "USD", aug.total, { RAIL: "AUGUSTUS" }, "Augustus incoming rail fee"), L("10450", "C", "USD", aug.total, { HOLDER: "OWN" }, "Augustus fee (debited from Stabyl's own account)")] : []),
             ],
           },
         ],
         ...(fee ? { memo: { title: "Bridge fee (accrued, invoiced monthly)", rows: [...feeMemo(fee), ["Fee accrued (50130)", fee.total, "USD"]] } } : {}),
-        warnings: via === "AUGUSTUS" && String(ctx.valueDate) < "2027-01-01" ? ["The Augustus FBO account opens in Q1 2027; until then USD deposits come in through Bridge (10330)"] : [],
+        ...(aug ? { memo: { title: "Augustus fee (Schedule A, debited from 10450)", rows: [...aug.parts.map(([k, v]) => [k, v, "USD"]), ["Fee charged (50110)", aug.total, "USD"]] } } : {}),
+        warnings: via === "AUGUSTUS" ? augustusWarnings(ctx, "the deposit") : [],
         headline: { amount: amt, currency: "USD", counterparty: p.client_name || p.client_id },
       };
     },
@@ -2807,7 +3020,7 @@ export const RULES = [
     step: "T3",
     product: "PRO",
     title: "Fee sweep out of client money",
-    description: "Moves Stabyl's fees out of client money (daily, P6): naira to 10210, USD to 10220 and stablecoins to the DFNS revenue wallet 10411. GHS and XOF don't have an own account yet, so their fees move from CLIENT to OWN inside 10440. client_account picks a different client-money account for the asset (10450 for USD at Augustus). amount is optional. Leave it out and the platform sweeps what's left (the client-funds surplus less the sweeps already staged); if you send it, it can't be more than that.",
+    description: "Moves Stabyl's fees out of client money (daily, P6): naira to 10210, USD to 10220 and stablecoins to the DFNS revenue wallet 10411. GHS and XOF don't have an own account yet, so their fees move from CLIENT to OWN inside 10440. client_account picks a different client-money account for the asset (10451 for client USD in the Augustus FBO programme). amount is optional. Leave it out and the platform sweeps what's left (the client-funds surplus less the sweeps already staged); if you send it, it can't be more than that.",
     entities: ["STABYL-PAY"],
     required: ["asset"],
     sample: { asset: "NGN", amount: 9800 },
@@ -2835,7 +3048,7 @@ export const RULES = [
     step: "T4",
     product: "PRO",
     title: "Credit client pays",
-    description: "The credit client pays for its trade. With funded_from EXTERNAL, new money comes in: Dr the asset's client-money account (HOLDER = CLIENT) / Cr 11710. client_account picks a different client-money account for the asset (10450 for USD into Augustus). With funded_from BALANCE, the client pays from what it already holds on Stabyl Pro: Dr 21110 (the client, in the asset) / Cr 11710. No money moves; the client money it held now backs the counterparty's credit, and the console checks the balance first. 11710 is relieved at its carrying value, and any rate move since the trade goes to 79010.",
+    description: "The credit client pays for its trade. With funded_from EXTERNAL, new money comes in: Dr the asset's client-money account (HOLDER = CLIENT) / Cr 11710. client_account picks a different client-money account for the asset (10451 for client USD into the Augustus FBO programme). With funded_from BALANCE, the client pays from what it already holds on Stabyl Pro: Dr 21110 (the client, in the asset) / Cr 11710. No money moves; the client money it held now backs the counterparty's credit, and the console checks the balance first. 11710 is relieved at its carrying value, and any rate move since the trade goes to 79010.",
     entities: ["STABYL-PAY"],
     required: ["trade_ref", "asset", "amount"],
     sample: { trade_ref: "PRO-CR-88301", client_id: "CL-2290", client_name: "Atrium Markets", asset: "NGN", amount: 14500000, funded_from: "EXTERNAL" },
@@ -3913,7 +4126,7 @@ const RULE_OPTIONS = {
   "otc.offramp_agreed": { corridor: OFFRAMP, route: ["A"] },
   "otc.offramp_received": { corridor: OFFRAMP, route: ["A"], variant: ROUTE_A_VARIANTS },
   "otc.bank_offramp": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], variant: ["BANK"] },
-  "otc.bank_payout": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], variant: ["BANK"] },
+  "otc.bank_payout": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], variant: ["BANK"], payment_rail: [...AUGUSTUS_RAILS, "WIRE"] },
   "otc.lp_stablecoin_sent": { corridor: [...FORWARD, ...OFFRAMP], route: ["A"], variant: ["LP"] },
   "otc.lp_funded": { corridor: FORWARD, route: B_ROUTES },
   "otc.lp_confirmed": { corridor: [...FORWARD, ...OFFRAMP], route: ["A", "B-DIRECT"] },
@@ -3929,7 +4142,7 @@ const RULE_OPTIONS = {
   "otc.payout_resent": { corridor: [...FORWARD, ...OFFRAMP], route: ROUTES, payee: ["BENEFICIARY", "CLIENT"] },
   "otc.bridge_invoice": { corridor: CORRIDORS, route: ROUTES },
   "otc.bridge_minimum_accrual": { corridor: CORRIDORS, route: ROUTES },
-  "pro.usd_deposit": { account: ["BRIDGE", "AUGUSTUS"], payment_rail: BRIDGE_RAILS },
+  "pro.usd_deposit": { account: ["BRIDGE", "AUGUSTUS"], payment_rail: [...new Set([...BRIDGE_RAILS, ...AUGUSTUS_RAILS])] },
   "pro.stablecoin_deposit": { asset: COINS },
   "pro.bridge_va_onramp": { asset: COINS, payment_rail: BRIDGE_RAILS },
   "pro.multigate_deposit": { asset: MULTIGATE },

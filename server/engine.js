@@ -98,7 +98,7 @@ function cleanDims(dims) {
  * Build and validate the journal for an event. Pure: does not touch state.
  * @returns {{ rule, product, documents, errors, warnings, memo, headline, route, corridor, documentNo }}
  */
-export function buildJournal(event, { rates, docNoFactory, book = () => null, lotBooks = {}, charges = null, taxDefaults = TAX_DEFAULTS }) {
+export function buildJournal(event, { rates, docNoFactory, book = () => null, lotBooks = {}, charges = null, taxDefaults = TAX_DEFAULTS, augustusMtdUsd = 0 }) {
   const errors = [];
   const warnings = [];
   const rule = ruleByCode(event.event_type);
@@ -130,6 +130,7 @@ export function buildJournal(event, { rates, docNoFactory, book = () => null, lo
     // naira is relieved at its own deposit's rate
     lotBook: (key) => lotBooks[key] || book,
     charges, // OTC charges set on the console (fees, markups); rules fall back to OTC_CHARGE_DEFAULTS
+    augustusMtdUsd, // Augustus: the month's conversion volume before this event (A3d's tier)
   };
 
   let out;
