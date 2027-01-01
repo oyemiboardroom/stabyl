@@ -339,12 +339,23 @@ async function rest(cfg, pathAndQuery, init = {}) {
   if (!res.ok) throw new Error(`Supabase ${init.method || "GET"} ${pathAndQuery.split("?")[0]}: ${res.status} ${text}`);
   return text ? JSON.parse(text) : null;
 }
+// Reads are retried once: the first call after a cold start (of the function or the database)
+// can fail or time out, and a read is safe to repeat
+async function readOnce(what, fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    console.error(`State store: ${what} failed (${e.message}); trying again`);
+    await new Promise((r) => setTimeout(r, 500));
+    return fn();
+  }
+}
 async function tablesRev(cfg) {
-  const [row] = await rest(cfg, `stabyl_meta?state_id=eq.${encodeURIComponent(cfg.id)}&select=rev`);
+  const [row] = await readOnce("rev check", () => rest(cfg, `stabyl_meta?state_id=eq.${encodeURIComponent(cfg.id)}&select=rev`));
   return row?.rev ?? null;
 }
 async function tablesLoad(cfg) {
-  return rest(cfg, "rpc/stabyl_load", { method: "POST", body: JSON.stringify({ p_state: cfg.id }) });
+  return readOnce("load", () => rest(cfg, "rpc/stabyl_load", { method: "POST", body: JSON.stringify({ p_state: cfg.id }) }));
 }
 
 // A record's row id: its own id, else a hash of its content; a repeat gets #2, #3...
