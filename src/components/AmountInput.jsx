@@ -66,7 +66,7 @@ export default function AmountInput({ value, onChange, signed = false, className
         setText(raw);
         onChange(raw);
       }}
-      className={`text-right font-mono tabular ${className}`}
+      className={`text-right  tabular ${className}`}
     />
   );
 }

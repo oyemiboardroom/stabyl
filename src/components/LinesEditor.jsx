@@ -1,9 +1,9 @@
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "@/components/ui/icons";
 import { isBalanced, lineTotals } from "@/lib/journal";
 import { formatMoney } from "@/lib/format";
 import AmountInput from "@/components/AmountInput";
 
-const CELL = "h-8 w-full rounded-sm border border-input bg-background px-2 text-[12px] outline-none focus:border-primary";
+const CELL = "h-8 w-full rounded-sm border border-stroke-mild bg-screen px-2 text-caption outline-none focus:border-stroke-focus";
 
 function toAmount(value) {
   const cleaned = String(value).replace(/[^0-9.]/g, "");
@@ -26,19 +26,19 @@ export default function LinesEditor({ lines = [], accounts = [], currency = "NGN
   return (
     <div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[620px] border-collapse text-[12px]">
+        <table className="w-full min-w-[620px] border-collapse text-caption">
           <thead>
-            <tr className="border-y border-border bg-secondary/40 text-left">
-              <th className="px-3 py-2 font-mono text-[10px] font-normal uppercase tracking-[0.16em] text-muted-foreground">Account</th>
-              <th className="px-3 py-2 font-mono text-[10px] font-normal uppercase tracking-[0.16em] text-muted-foreground">Narration</th>
-              <th className="px-3 py-2 text-right font-mono text-[10px] font-normal uppercase tracking-[0.16em] text-muted-foreground">Debit</th>
-              <th className="px-3 py-2 text-right font-mono text-[10px] font-normal uppercase tracking-[0.16em] text-muted-foreground">Credit</th>
+            <tr className="border-y border-stroke-mild bg-screen text-left">
+              <th className="px-3 py-2 text-caption font-normal text-fg-secondary">Account</th>
+              <th className="px-3 py-2 text-caption font-normal text-fg-secondary">Narration</th>
+              <th className="px-3 py-2 text-right text-caption font-normal text-fg-secondary">Debit</th>
+              <th className="px-3 py-2 text-right text-caption font-normal text-fg-secondary">Credit</th>
               <th className="w-8 px-2 py-2" />
             </tr>
           </thead>
           <tbody>
             {lines.map((line, index) => (
-              <tr key={index} className="border-b border-border/60 align-middle last:border-0">
+              <tr key={index} className="border-b border-stroke-soft align-middle last:border-0">
                 <td className="px-3 py-2">
                   <select value={line.account_no} onChange={(event) => pickAccount(index, event.target.value)} className={CELL}>
                     <option value="">Select account</option>
@@ -64,21 +64,21 @@ export default function LinesEditor({ lines = [], accounts = [], currency = "NGN
                     onClick={() => remove(index)}
                     disabled={lines.length <= 2}
                     aria-label="Remove line"
-                    className="rounded-sm p-1 text-muted-foreground transition-colors hover:text-destructive disabled:opacity-30"
+                    className="rounded-sm p-1 text-fg-secondary transition-colors hover:text-negative-text disabled:opacity-30"
                   >
-                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </td>
               </tr>
             ))}
           </tbody>
           <tfoot>
-            <tr className="border-t border-border bg-secondary/30">
-              <td colSpan={2} className="px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+            <tr className="border-t border-stroke-mild bg-screen">
+              <td colSpan={2} className="px-3 py-2 text-caption text-fg-secondary">
                 Totals
               </td>
-              <td className="px-3 py-2 text-right font-mono text-[12px] font-medium tabular">{formatMoney(debits, currency)}</td>
-              <td className="px-3 py-2 text-right font-mono text-[12px] font-medium tabular">{formatMoney(credits, currency)}</td>
+              <td className="px-3 py-2 text-right text-caption font-medium tabular">{formatMoney(debits, currency)}</td>
+              <td className="px-3 py-2 text-right text-caption font-medium tabular">{formatMoney(credits, currency)}</td>
               <td />
             </tr>
           </tfoot>
@@ -89,12 +89,12 @@ export default function LinesEditor({ lines = [], accounts = [], currency = "NGN
         <button
           type="button"
           onClick={add}
-          className="inline-flex items-center gap-1.5 rounded-sm border border-border px-2.5 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+          className="inline-flex items-center gap-1.5 rounded-sm border border-stroke-mild px-2.5 py-1.5 text-caption text-fg-secondary transition-colors hover:text-fg-primary"
         >
-          <Plus className="h-3 w-3" strokeWidth={2} />
+          <Plus className="h-3 w-3" />
           Add line
         </button>
-        <span className={balanced ? "font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(158_52%_25%)]" : "font-mono text-[10px] uppercase tracking-[0.14em] text-destructive"}>
+        <span className={balanced ? " text-caption   text-positive-text" : " text-caption   text-negative-text"}>
           {balanced ? "Balanced" : "Out of balance"}
         </span>
       </div>

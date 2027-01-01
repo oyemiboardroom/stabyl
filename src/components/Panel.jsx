@@ -1,13 +1,14 @@
 import { cn } from "@/lib/utils";
 
+// DS card: bg-elevated with a soft 1px border and the resting shadow, 12px corners.
 export function Panel({ title, eyebrow, action, children, className, bodyClassName }) {
   return (
-    <section className={cn("overflow-hidden rounded-lg border border-border bg-card", className)}>
+    <section className={cn("overflow-hidden rounded-md border border-stroke-soft bg-elevated shadow-xs", className)}>
       {(title || eyebrow || action) && (
-        <header className="flex flex-wrap items-end justify-between gap-3 border-b border-border px-5 py-4">
+        <header className="flex flex-wrap items-end justify-between gap-3 border-b border-stroke-soft px-5 py-4">
           <div>
             {eyebrow && <p className="eyebrow">{eyebrow}</p>}
-            {title && <h2 className="mt-1 text-[14px] font-medium tracking-tight">{title}</h2>}
+            {title && <h2 className="mt-0.5 font-display text-body-lg font-semibold">{title}</h2>}
           </div>
           {action}
         </header>
@@ -17,30 +18,34 @@ export function Panel({ title, eyebrow, action, children, className, bodyClassNa
   );
 }
 
+// One per screen: the DS screen title in Host Grotesk semibold.
 export function PageHeader({ eyebrow, title, description, actions }) {
   return (
     <div className="mb-8 flex flex-wrap items-end justify-between gap-5">
       <div className="max-w-[720px]">
         {eyebrow && <p className="eyebrow">{eyebrow}</p>}
-        <h1 className="mt-2.5 font-display text-[38px] leading-[1.05] tracking-tight sm:text-[44px]">{title}</h1>
-        {description && <p className="mt-3 text-[13.5px] leading-relaxed text-muted-foreground">{description}</p>}
+        <h1 className="mt-1 font-display text-title-h6 font-semibold sm:text-title-h5">{title}</h1>
+        {description && <p className="mt-2 text-body text-fg-secondary">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
 
+// Segmented control: a recessed track with the selected option in Stabyl Blue.
 export function Tabs({ value, onChange, options }) {
   return (
-    <div className="inline-flex flex-wrap gap-0.5 rounded-sm border border-border bg-card p-0.5">
+    <div className="inline-flex flex-wrap gap-0.5 rounded-full bg-surface p-0.5" role="tablist">
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
+          role="tab"
+          aria-selected={value === o.value}
           onClick={() => onChange(o.value)}
           className={cn(
-            "rounded-[3px] px-3 py-1.5 text-[12px] tracking-tight transition-colors",
-            value === o.value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+            "h-[26px] rounded-full px-3 font-display text-caption font-medium transition-colors",
+            value === o.value ? "bg-brand-blue text-fg-on-brand" : "text-fg-secondary hover:bg-neutral hover:text-fg-primary",
           )}
         >
           {o.label}
@@ -51,10 +56,10 @@ export function Tabs({ value, onChange, options }) {
 }
 
 export function Loading({ label = "Loading" }) {
-  return <p className="px-5 py-12 text-center font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">{label}…</p>;
+  return <p className="px-5 py-12 text-center text-caption text-fg-secondary">{label}…</p>;
 }
 
 export function ErrorNote({ error }) {
   if (!error) return null;
-  return <p className="rounded-sm border tone-bad px-4 py-3 text-[12.5px]">{error.message || String(error)}</p>;
+  return <p className="tone-bad rounded-md border px-4 py-3 text-body">{error.message || String(error)}</p>;
 }

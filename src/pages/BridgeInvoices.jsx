@@ -50,7 +50,7 @@ export default function BridgeInvoices() {
         >
           <ErrorNote error={recon.error} />
           {!p ? (
-            <p className="px-5 py-4 text-[12px] text-muted-foreground">Import Bridge's transaction history and key an invoice to start.</p>
+            <p className="px-5 py-4 text-caption text-fg-secondary">Import Bridge's transaction history and key an invoice to start.</p>
           ) : !recon.data ? (
             <Loading />
           ) : (
@@ -83,7 +83,7 @@ function Recon({ r, onStaged }) {
   }
 
   return (
-    <div className="space-y-5 px-5 py-4 text-[12px]">
+    <div className="space-y-5 px-5 py-4 text-caption">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label={r.invoice_no ? `Invoice ${r.invoice_no}` : "Invoice"} value={r.invoice ? money(r.invoice.total) : "Not keyed"} />
         <Stat label="Order form says" value={money(r.expected_fees)} />
@@ -97,9 +97,9 @@ function Recon({ r, onStaged }) {
 
       {r.lines?.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full text-[12px] tabular">
+          <table className="w-full text-caption tabular">
             <thead>
-              <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
+              <tr className="border-b border-stroke-mild text-left text-caption text-fg-secondary">
                 <th className="py-1.5 pr-2 font-normal">Invoice line</th>
                 <th className="py-1.5 pr-2 text-right font-normal">Billed qty</th>
                 <th className="py-1.5 pr-2 text-right font-normal">History qty</th>
@@ -110,15 +110,15 @@ function Recon({ r, onStaged }) {
             </thead>
             <tbody>
               {r.lines.map((x) => (
-                <tr key={x.key} className={`border-b border-border/60 ${x.key === "ORCH_NET" ? "font-medium" : ""}`}>
+                <tr key={x.key} className={`border-b border-stroke-soft ${x.key === "ORCH_NET" ? "font-medium" : ""}`}>
                   <td className="py-1.5 pr-2">{x.name}</td>
-                  <td className="py-1.5 pr-2 text-right font-mono">{x.invoice_qty === undefined ? "" : formatNumber(x.invoice_qty, x.basis === "Volume" ? 2 : 0)}</td>
-                  <td className={`py-1.5 pr-2 text-right font-mono ${x.qty_difference ? "text-[hsl(var(--warn,30_90%_45%))]" : ""}`}>
+                  <td className="py-1.5 pr-2 text-right">{x.invoice_qty === undefined ? "" : formatNumber(x.invoice_qty, x.basis === "Volume" ? 2 : 0)}</td>
+                  <td className={`py-1.5 pr-2 text-right  ${x.qty_difference ? "text-warning-text" : ""}`}>
                     {x.schedule_qty === undefined ? "" : formatNumber(x.schedule_qty, x.basis === "Volume" ? 2 : 0)}
                   </td>
-                  <td className="py-1.5 pr-2 text-right font-mono">{money(x.billed)}</td>
-                  <td className="py-1.5 pr-2 text-right font-mono">{money(x.expected)}</td>
-                  <td className="py-1.5 text-right font-mono">{x.difference ? money(x.difference) : "—"}</td>
+                  <td className="py-1.5 pr-2 text-right">{money(x.billed)}</td>
+                  <td className="py-1.5 pr-2 text-right">{money(x.expected)}</td>
+                  <td className="py-1.5 text-right">{x.difference ? money(x.difference) : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -133,32 +133,32 @@ function Recon({ r, onStaged }) {
         </div>
       )}
       {r.transactions?.misclassified?.length > 0 && (
-        <p className="text-[11.5px] text-muted-foreground">
-          OUSD payouts billed as Standard: <span className="font-mono">{r.transactions.misclassified.join(", ")}</span>
+        <p className="text-caption text-fg-secondary">
+          OUSD payouts billed as Standard: <span className="tabular">{r.transactions.misclassified.join(", ")}</span>
         </p>
       )}
       {r.transactions?.ousd_onramp?.length > 0 && (
-        <p className="text-[11.5px] text-muted-foreground">
-          OUSD on-ramps (orchestration 0.5%, capped at $0.01 each): <span className="font-mono">{r.transactions.ousd_onramp.join(", ")}</span>
+        <p className="text-caption text-fg-secondary">
+          OUSD on-ramps (orchestration 0.5%, capped at $0.01 each): <span className="tabular">{r.transactions.ousd_onramp.join(", ")}</span>
         </p>
       )}
 
-      <div className="rounded-sm border border-border p-3">
-        <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Ledger for {r.period}</p>
+      <div className="rounded-sm border border-stroke-mild p-3">
+        <p className="mb-2 text-caption text-fg-secondary">Ledger for {r.period}</p>
         <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
           <Stat label="Fees accrued (50130 / 20120)" value={money(l.fees_accrued)} />
           <Stat label="Minimum accrued (BM)" value={money(l.minimum_accrued)} />
           <Stat label="Invoice true-up" value={money(l.true_up)} />
           <Stat label="Minimum still to accrue" value={money(Math.max(0, (l.expected_minimum_accrual || 0) - (l.minimum_accrued || 0)))} />
         </div>
-        <ul className="mt-3 space-y-1 text-[11.5px]">
+        <ul className="mt-3 space-y-1 text-caption">
           {[...(l.minimum_journals || []).map((j) => ({ ...j, what: `BM minimum ${money(j.accrued)}` })), ...(l.invoice_journals || []).map((j) => ({ ...j, what: `BI ${j.invoice_no} ${money(j.total)}` })), ...(l.paid || []).map((j) => ({ ...j, what: `BP debited ${money(j.amount)}`, status: "posted" }))].map((j) => (
             <li key={j.journal_id} className="flex items-center gap-2">
-              <Link to="/transactions/$transactionId" params={{ transactionId: j.journal_id }} className="font-mono underline-offset-2 hover:underline">
+              <Link to="/transactions/$transactionId" params={{ transactionId: j.journal_id }} className="underline-offset-2 hover:underline">
                 {j.journal_id}
               </Link>
               <span>{j.what}</span>
-              <span className="text-muted-foreground">{j.value_date}</span>
+              <span className="text-fg-secondary">{j.value_date}</span>
               {j.status && <StatusBadge status={j.status === "posted" ? "pass" : "info"} label={j.status} />}
             </li>
           ))}
@@ -176,8 +176,8 @@ function Recon({ r, onStaged }) {
 function Stat({ label, value, tone }) {
   return (
     <div>
-      <p className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-muted-foreground">{label}</p>
-      <p className={`mt-0.5 font-mono text-[13px] tabular ${tone === "bad" ? "text-destructive" : tone === "warn" ? "text-amber-600" : ""}`}>{value}</p>
+      <p className="text-caption text-fg-secondary">{label}</p>
+      <p className={`mt-0.5  text-body tabular ${tone === "bad" ? "text-negative-text" : tone === "warn" ? "text-warning-text" : ""}`}>{value}</p>
     </div>
   );
 }
@@ -185,20 +185,20 @@ function Stat({ label, value, tone }) {
 function VarianceList({ title, items, status }) {
   return (
     <div>
-      <p className="mb-1.5 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{title}</p>
+      <p className="mb-1.5 text-caption text-fg-secondary">{title}</p>
       {!items.length ? (
-        <p className="text-[11.5px] text-muted-foreground">None.</p>
+        <p className="text-caption text-fg-secondary">None.</p>
       ) : (
         <ul className="space-y-2">
           {items.map((v, i) => (
-            <li key={i} className="text-[11.5px]">
+            <li key={i} className="text-caption">
               <div className="flex items-center justify-between gap-2">
                 <span>
                   <StatusBadge status={status} label={v.category} /> {v.line}
                 </span>
-                <span className="font-mono">{money(Math.abs(v.amount))}</span>
+                <span className="tabular">{money(Math.abs(v.amount))}</span>
               </div>
-              <p className="mt-0.5 text-muted-foreground">{v.explain}</p>
+              <p className="mt-0.5 text-fg-secondary">{v.explain}</p>
             </li>
           ))}
         </ul>
@@ -226,13 +226,13 @@ function ImportActivity({ onDone }) {
   }
   return (
     <Panel eyebrow="Bridge → Transactions → Export" title="Import transaction history">
-      <form onSubmit={run} className="space-y-3 px-5 py-4 text-[12px]">
-        <input type="file" accept=".csv,text/csv" onChange={file} className="block w-full text-[11.5px]" />
-        <textarea value={csv} onChange={(e) => setCsv(e.target.value)} rows={5} className="field w-full font-mono" placeholder={"Transaction ID,Txn date,Type,Product,Status,Source currency,Source rail,Source amount,Destination currency,Destination rail,Destination amount,Developer fee"} />
+      <form onSubmit={run} className="space-y-3 px-5 py-4 text-caption">
+        <input type="file" accept=".csv,text/csv" onChange={file} className="block w-full text-caption" />
+        <textarea value={csv} onChange={(e) => setCsv(e.target.value)} rows={5} className="field w-full" placeholder={"Transaction ID,Txn date,Type,Product,Status,Source currency,Source rail,Source amount,Destination currency,Destination rail,Destination amount,Developer fee"} />
         <button type="submit" disabled={!csv.trim()} className="btn btn-primary w-full justify-center">
           Import
         </button>
-        <p className="text-[10.5px] text-muted-foreground">
+        <p className="text-caption text-fg-secondary">
           Each row is tagged as the br2 workpaper does: excluded, OUSD-discounted or standard, and the invoice line it drives. A transaction ID imported again replaces the earlier row.
         </p>
       </form>
@@ -259,10 +259,10 @@ function KeyInvoice({ onDone }) {
       notify(err.message, "bad");
     }
   }
-  const label = (t) => <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{t}</span>;
+  const label = (t) => <span className="mb-1 block text-caption text-fg-secondary">{t}</span>;
   return (
     <Panel eyebrow="As printed" title="Key an invoice">
-      <form onSubmit={save} className="space-y-3 px-5 py-4 text-[12px]">
+      <form onSubmit={save} className="space-y-3 px-5 py-4 text-caption">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
             {label("Invoice no.")}
@@ -278,17 +278,17 @@ function KeyInvoice({ onDone }) {
           </label>
           <label className="block">
             {label("Total (USD)")}
-            <input type="number" step="any" value={f.total} onChange={set("total")} className="field w-full text-right font-mono" />
+            <input type="number" step="any" value={f.total} onChange={set("total")} className="field w-full text-right" />
           </label>
         </div>
         <label className="block">
           {label("Lines: name, qty, rate, amount")}
-          <textarea value={f.lines} onChange={set("lines")} rows={7} className="field w-full font-mono" placeholder={"Wire Fee,16,10,160\nSWIFT Volume Fee,894543.55,0.05,447.27"} />
+          <textarea value={f.lines} onChange={set("lines")} rows={7} className="field w-full" placeholder={"Wire Fee,16,10,160\nSWIFT Volume Fee,894543.55,0.05,447.27"} />
         </label>
         {lines.length > 0 && (
-          <p className="text-[10.5px] text-muted-foreground">
+          <p className="text-caption text-fg-secondary">
             {lines.length} line(s), adding up to {money(sum)}
-            {f.total !== "" && Math.abs(sum - Number(f.total)) > 0.01 && <span className="text-destructive"> — not the total</span>}
+            {f.total !== "" && Math.abs(sum - Number(f.total)) > 0.01 && <span className="text-negative-text"> — not the total</span>}
           </p>
         )}
         <button type="submit" disabled={!lines.length} className="btn btn-primary w-full justify-center">

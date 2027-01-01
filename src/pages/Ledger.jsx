@@ -49,9 +49,9 @@ export default function Ledger() {
         eyebrow={`LCY ${lcy}`}
         title={COMPANY_TABS.find((c) => c.value === company).label.split(" ·")[0]}
         action={
-          <label className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-            <input type="checkbox" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} className="accent-[hsl(158_52%_21%)]" /> Hide unused accounts
-            {pending ? <span className="ml-3 text-[hsl(32_60%_32%)]">{pending} with pending movements</span> : null}
+          <label className="flex items-center gap-2 text-caption text-fg-secondary">
+            <input type="checkbox" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} className="accent-brand-blue" /> Hide unused accounts
+            {pending ? <span className="ml-3 text-warning-text">{pending} with pending movements</span> : null}
           </label>
         }
       >
@@ -61,7 +61,7 @@ export default function Ledger() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] border-collapse">
               <thead>
-                <tr className="border-b border-border bg-secondary/40 text-left">
+                <tr className="border-b border-stroke-mild bg-screen text-left">
                   <th className="th">Account</th>
                   <th className="th hidden sm:table-cell">Category</th>
                   <th className="th text-right">Opening</th>
@@ -77,11 +77,11 @@ export default function Ledger() {
                 ))}
               </tbody>
               <tfoot>
-                <tr className="border-t border-border bg-secondary/30">
-                  <td colSpan={5} className="px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                <tr className="border-t border-stroke-mild bg-screen">
+                  <td colSpan={5} className="px-4 py-2.5 text-caption text-fg-secondary">
                     Net of all balances (should be zero)
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono text-[12px] font-medium tabular">{formatMoney(data.reduce((s, r) => s + r.net, 0), lcy)}</td>
+                  <td className="px-4 py-2.5 text-right text-caption font-medium tabular">{formatMoney(data.reduce((s, r) => s + r.net, 0), lcy)}</td>
                   <td />
                 </tr>
               </tfoot>

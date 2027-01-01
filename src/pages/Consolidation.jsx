@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { CheckCircle2, Circle, Download, RefreshCw, XCircle } from "lucide-react";
+import { CheckCircle2, Circle, Download, RefreshCw, XCircle } from "@/components/ui/icons";
 import { useAuth } from "@/lib/AuthContext";
 import { useApi } from "@/lib/useApi";
 import { api } from "@/lib/api";
@@ -25,7 +25,7 @@ const monthEnd = (m) => {
 const docNo = (m) => `CONS-${m.slice(2, 4)}${m.slice(5, 7)}`;
 const money = (v) => (typeof v !== "number" ? v : v < 0 ? `(${formatMoney(-v, "USD")})` : formatMoney(v, "USD"));
 const rate = (v) => (v ? formatNumber(v, 4) : "—");
-const label = "mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground";
+const label = "mb-1 block  text-caption   text-fg-secondary";
 
 export default function Consolidation() {
   const [month, setMonth] = useState(lastMonth());
@@ -72,16 +72,16 @@ function Steps({ month, to, reval, rates, elim, stmts }) {
   const ties = ran && stmts.ties;
   const step = (done, title, body) => (
     <li className="flex gap-2.5">
-      {done ? <CheckCircle2 className="mt-[1px] h-4 w-4 shrink-0 text-[hsl(158_52%_28%)]" /> : <Circle className="mt-[1px] h-4 w-4 shrink-0 text-muted-foreground" />}
+      {done ? <CheckCircle2 className="mt-[1px] h-4 w-4 shrink-0 text-positive-text" /> : <Circle className="mt-[1px] h-4 w-4 shrink-0 text-fg-secondary" />}
       <div>
-        <p className="text-[12.5px] font-medium">{title}</p>
-        <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted-foreground">{body}</p>
+        <p className="text-body font-medium">{title}</p>
+        <p className="mt-0.5 text-caption leading-relaxed text-fg-secondary">{body}</p>
       </div>
     </li>
   );
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border border-border bg-card p-5">
+      <div className="rounded-lg border border-stroke-mild bg-elevated p-5">
         <p className="eyebrow">Steps for {month}</p>
         <ol className="mt-4 space-y-4">
           {step(
@@ -147,14 +147,14 @@ function Revaluation({ asOf, reval, reversal, onStaged }) {
   const lines = preview.data?.lines || [];
   const net = lines.reduce((t, l) => t + l.amount_lcy, 0);
   const journal = (j, what) => (
-    <tr key={what} className="border-b border-border/60">
+    <tr key={what} className="border-b border-stroke-soft">
       <td className="px-5 py-2.5">{what}</td>
-      <td className="px-3 py-2.5 font-mono">
-        <Link to="/transactions/$transactionId" params={{ transactionId: j.id }} className="text-primary underline-offset-2 hover:underline">{j.id}</Link>
+      <td className="px-3 py-2.5">
+        <Link to="/transactions/$transactionId" params={{ transactionId: j.id }} className="text-fg-brand underline-offset-2 hover:underline">{j.id}</Link>
       </td>
-      <td className="px-3 py-2.5 font-mono tabular">{formatDate(j.value_date)}</td>
-      <td className="px-3 py-2.5 text-right font-mono tabular">{j.lines?.length ?? ""}</td>
-      <td className={cn("px-5 py-2.5 text-right font-mono text-[11px] uppercase tracking-[0.12em]", j.status === "posted" ? "text-[hsl(158_52%_28%)]" : ["failed", "rejected"].includes(j.status) ? "text-[hsl(2_62%_38%)]" : "text-muted-foreground")}>{j.status}</td>
+      <td className="px-3 py-2.5 tabular">{formatDate(j.value_date)}</td>
+      <td className="px-3 py-2.5 text-right tabular">{j.lines?.length ?? ""}</td>
+      <td className={cn("px-5 py-2.5 text-right  text-caption  ", j.status === "posted" ? "text-positive-text" : ["failed", "rejected"].includes(j.status) ? "text-negative-text" : "text-fg-secondary")}>{j.status}</td>
     </tr>
   );
   return (
@@ -169,7 +169,7 @@ function Revaluation({ asOf, reval, reversal, onStaged }) {
             </button>
           )}
           {reval?.status === "posted" && (
-            <button type="button" onClick={reconcile} disabled={busy} className="btn btn-ghost" title="BC's foreign-currency balances must equal this ledger's">
+            <button type="button" onClick={reconcile} disabled={busy} className="btn btn-tertiary" title="BC's foreign-currency balances must equal this ledger's">
               Reconcile with BC
             </button>
           )}
@@ -177,9 +177,9 @@ function Revaluation({ asOf, reval, reversal, onStaged }) {
       }
     >
       {reval ? (
-        <table className="w-full border-collapse text-[12.5px]">
+        <table className="w-full border-collapse text-body">
           <thead>
-            <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+            <tr className="border-b border-stroke-mild bg-screen text-caption text-fg-secondary">
               <th className="px-5 py-2.5 text-left font-normal">Journal</th>
               <th className="px-3 py-2.5 text-left font-normal">ID</th>
               <th className="px-3 py-2.5 text-left font-normal">Value date</th>
@@ -198,16 +198,16 @@ function Revaluation({ asOf, reval, reversal, onStaged }) {
           {!preview.data ? (
             !preview.error && <Loading />
           ) : preview.data.exact === false ? (
-            <p className="px-5 py-5 text-[12.5px] tone-warn border-b">
+            <p className="px-5 py-5 text-body tone-warn border-b">
               {formatDate(asOf)} isn't closed in the rate history yet{preview.data.rate_date ? ` (latest: ${formatDate(preview.data.rate_date)})` : ""}: the revaluation can be staged once that day's closing rates are in.
             </p>
           ) : !lines.length ? (
-            <p className="px-5 py-5 text-[12.5px] text-muted-foreground">Nothing to revalue: no open foreign-currency balance differs from the closing rates.</p>
+            <p className="px-5 py-5 text-body text-fg-secondary">Nothing to revalue: no open foreign-currency balance differs from the closing rates.</p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
+              <table className="w-full min-w-[640px] border-collapse text-body">
                 <thead>
-                  <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                  <tr className="border-b border-stroke-mild bg-screen text-caption text-fg-secondary">
                     <th className="px-5 py-2.5 text-left font-normal">Company · account</th>
                     <th className="px-3 py-2.5 text-right font-normal">Balance</th>
                     <th className="px-3 py-2.5 text-right font-normal">Closing rate</th>
@@ -216,17 +216,17 @@ function Revaluation({ asOf, reval, reversal, onStaged }) {
                 </thead>
                 <tbody>
                   {lines.map((l, i) => (
-                    <tr key={i} className="border-b border-border/60">
-                      <td className="px-5 py-2"><span className="font-mono">{l.company} · {l.account_no}</span>{l.kind === "forward" && <span className="text-muted-foreground"> FX forward {l.trade_id}</span>}</td>
-                      <td className="px-3 py-2 text-right font-mono tabular">{formatNumber(l.balance_fcy, 2)} {l.currency}</td>
-                      <td className="px-3 py-2 text-right font-mono tabular">{rate(l.closing_rate)}</td>
-                      <td className="px-5 py-2 text-right font-mono tabular">{money(l.amount_lcy)}</td>
+                    <tr key={i} className="border-b border-stroke-soft">
+                      <td className="px-5 py-2"><span className="tabular">{l.company} · {l.account_no}</span>{l.kind === "forward" && <span className="text-fg-secondary"> FX forward {l.trade_id}</span>}</td>
+                      <td className="px-3 py-2 text-right tabular">{formatNumber(l.balance_fcy, 2)} {l.currency}</td>
+                      <td className="px-3 py-2 text-right tabular">{rate(l.closing_rate)}</td>
+                      <td className="px-5 py-2 text-right tabular">{money(l.amount_lcy)}</td>
                     </tr>
                   ))}
                   <tr className="font-medium">
                     <td className="px-5 py-2.5">Net to 79020 (gain if positive)</td>
                     <td colSpan={2} />
-                    <td className="px-5 py-2.5 text-right font-mono tabular">{money(Math.round(net * 100) / 100)}</td>
+                    <td className="px-5 py-2.5 text-right tabular">{money(Math.round(net * 100) / 100)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -234,18 +234,18 @@ function Revaluation({ asOf, reval, reversal, onStaged }) {
           )}
         </>
       )}
-      <p className="border-t border-border px-5 py-2.5 text-[11px] text-muted-foreground">
+      <p className="border-t border-stroke-mild px-5 py-2.5 text-caption text-fg-secondary">
         The difference between each open foreign-currency balance and the month end's closing rate goes to 79020 as LCY-only lines, reversed on the 1st so trades keep their booking rates. Both journals go through maker-checker in the Staging queue. Revalue before setting the translation rates: Stabyl Payments' naira intercompany balance must be at the closing rate for 13091 to eliminate.
       </p>
       {recon && !recon.skipped && (
-        <div className={cn("border-t px-5 py-2.5 text-[11.5px]", recon.pass ? "tone-ok" : "tone-warn")}>
+        <div className={cn("border-t px-5 py-2.5 text-caption", recon.pass ? "tone-ok" : "tone-warn")}>
           {recon.pass ? (
             `${recon.rows.length} foreign-currency accounts match BC at ${formatDate(recon.as_of)}.`
           ) : (
             <ul className="space-y-1">
               {recon.rows.filter((r) => !r.ok).map((r) => (
                 <li key={`${r.company}-${r.account_no}`}>
-                  <span className="font-mono">{r.company} · {r.account_no}</span> {r.name}: {r.issues.join("; ")}
+                  <span className="tabular">{r.company} · {r.account_no}</span> {r.name}: {r.issues.join("; ")}
                 </li>
               ))}
             </ul>
@@ -279,7 +279,7 @@ function Rates({ month, q, provisional, setProvisional }) {
       title="Translation rates"
       action={
         can("settings") && (
-          <div className="flex flex-wrap items-center gap-3 text-[11.5px]">
+          <div className="flex flex-wrap items-center gap-3 text-caption">
             <label className="inline-flex items-center gap-1.5" title="A trial before month-end: the closing rate is the last closed day's">
               <input type="checkbox" checked={provisional} onChange={(e) => setProvisional(e.target.checked)} /> Provisional
             </label>
@@ -299,9 +299,9 @@ function Rates({ month, q, provisional, setProvisional }) {
       ) : (
         <>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse text-[12.5px]">
+            <table className="w-full min-w-[720px] border-collapse text-body">
               <thead>
-                <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                <tr className="border-b border-stroke-mild bg-screen text-caption text-fg-secondary">
                   <th className="px-5 py-2.5 text-left font-normal">Business unit</th>
                   <th className="px-3 py-2.5 text-right font-normal">Average</th>
                   <th className="px-3 py-2.5 text-right font-normal">Closing</th>
@@ -314,28 +314,28 @@ function Rates({ month, q, provisional, setProvisional }) {
                 {data.business_units.map((u) => {
                   const off = u.translated && u.bc && (u.bc.income_currency_factor !== u.average_rate || u.bc.balance_currency_factor !== u.closing_rate);
                   return (
-                    <tr key={u.code} className="border-b border-border/60">
+                    <tr key={u.code} className="border-b border-stroke-soft">
                       <td className="px-5 py-2.5">
-                        <span className="font-mono">{u.code}</span> <span className="text-muted-foreground">{u.company_name} · {u.currency}</span>
+                        <span className="tabular">{u.code}</span> <span className="text-fg-secondary">{u.company_name} · {u.currency}</span>
                       </td>
                       {u.translated ? (
                         <>
-                          <td className="px-3 py-2.5 text-right font-mono tabular" title={`${u.days_averaged} day(s) averaged`}>{rate(u.average_rate)}</td>
-                          <td className="px-3 py-2.5 text-right font-mono tabular" title={u.closing_date ? `Rate of ${u.closing_date}` : ""}>{rate(u.closing_rate)}</td>
+                          <td className="px-3 py-2.5 text-right tabular" title={`${u.days_averaged} day(s) averaged`}>{rate(u.average_rate)}</td>
+                          <td className="px-3 py-2.5 text-right tabular" title={u.closing_date ? `Rate of ${u.closing_date}` : ""}>{rate(u.closing_rate)}</td>
                         </>
                       ) : (
-                        <td colSpan={2} className="px-3 py-2.5 text-right text-muted-foreground">no translation</td>
+                        <td colSpan={2} className="px-3 py-2.5 text-right text-fg-secondary">no translation</td>
                       )}
-                      <td className={cn("px-3 py-2.5 text-right font-mono tabular", off && "text-[hsl(2_62%_38%)]")}>{u.translated ? rate(u.bc?.income_currency_factor) : ""}</td>
-                      <td className={cn("px-3 py-2.5 text-right font-mono tabular", off && "text-[hsl(2_62%_38%)]")}>{u.translated ? rate(u.bc?.balance_currency_factor) : ""}</td>
-                      <td className="px-5 py-2.5 text-right font-mono tabular">{u.bc?.last_run ? formatDate(u.bc.last_run) : "—"}</td>
+                      <td className={cn("px-3 py-2.5 text-right  tabular", off && "text-negative-text")}>{u.translated ? rate(u.bc?.income_currency_factor) : ""}</td>
+                      <td className={cn("px-3 py-2.5 text-right  tabular", off && "text-negative-text")}>{u.translated ? rate(u.bc?.balance_currency_factor) : ""}</td>
+                      <td className="px-5 py-2.5 text-right tabular">{u.bc?.last_run ? formatDate(u.bc.last_run) : "—"}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          <p className="border-t border-border px-5 py-2.5 text-[11px] text-muted-foreground">
+          <p className="border-t border-stroke-mild px-5 py-2.5 text-caption text-fg-secondary">
             Rates are units of currency per USD from the rate history: the average over the month's calendar days, the closing rate on its last day
             {data.provisional ? " (provisional: the last closed day's)" : ""}.{" "}
             {data.complete ? "Every day of the month is closed." : `${data.missing_days?.length || 0} day(s) not closed yet${data.missing_days?.length ? ` (${data.missing_days.slice(0, 3).join(", ")}${data.missing_days.length > 3 ? "…" : ""})` : ""}.`}{" "}
@@ -354,7 +354,7 @@ function Eliminations({ q }) {
       eyebrow="Step 4 · after the Consolidate run"
       title="Intercompany eliminations"
       action={
-        <button type="button" onClick={reload} disabled={loading} className="btn btn-ghost">
+        <button type="button" onClick={reload} disabled={loading} className="btn btn-tertiary">
           <RefreshCw className="h-3.5 w-3.5" /> Check again
         </button>
       }
@@ -363,13 +363,13 @@ function Eliminations({ q }) {
       {!data ? (
         !error && <Loading />
       ) : data.skipped ? (
-        <p className="px-5 py-6 text-[12.5px] text-muted-foreground">{data.message}</p>
+        <p className="px-5 py-6 text-body text-fg-secondary">{data.message}</p>
       ) : (
         <>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
+            <table className="w-full min-w-[640px] border-collapse text-body">
               <thead>
-                <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                <tr className="border-b border-stroke-mild bg-screen text-caption text-fg-secondary">
                   <th className="px-5 py-2.5 text-left font-normal">Account</th>
                   <th className="px-3 py-2.5 text-left font-normal">By business unit</th>
                   <th className="px-3 py-2.5 text-right font-normal">Balance</th>
@@ -378,39 +378,39 @@ function Eliminations({ q }) {
               </thead>
               <tbody>
                 {data.rows.map((r) => (
-                  <tr key={r.account_no} className="border-b border-border/60 align-top">
+                  <tr key={r.account_no} className="border-b border-stroke-soft align-top">
                     <td className="px-5 py-2.5">
-                      <span className="font-mono">{r.account_no}</span> <span className="text-muted-foreground">{r.pair?.join(" / ")}</span>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">{r.explain}</p>
+                      <span className="tabular">{r.account_no}</span> <span className="text-fg-secondary">{r.pair?.join(" / ")}</span>
+                      <p className="mt-0.5 text-caption text-fg-secondary">{r.explain}</p>
                     </td>
-                    <td className="px-3 py-2.5 font-mono text-[11.5px] tabular">
+                    <td className="px-3 py-2.5 text-caption tabular">
                       {Object.entries(r.by_business_unit).map(([bu, v]) => (
                         <div key={bu}>
                           {bu} {money(v)}
                         </div>
                       ))}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular">{money(r.balance)}</td>
+                    <td className="px-3 py-2.5 text-right tabular">{money(r.balance)}</td>
                     <td className="px-5 py-2.5 text-right">
-                      {r.pass ? <CheckCircle2 className="ml-auto h-4 w-4 text-[hsl(158_52%_28%)]" /> : <XCircle className="ml-auto h-4 w-4 text-[hsl(2_62%_38%)]" />}
+                      {r.pass ? <CheckCircle2 className="ml-auto h-4 w-4 text-positive-text" /> : <XCircle className="ml-auto h-4 w-4 text-negative-text" />}
                     </td>
                   </tr>
                 ))}
                 {data.recharges && (
-                  <tr className="border-b border-border/60 align-top">
+                  <tr className="border-b border-stroke-soft align-top">
                     <td className="px-5 py-2.5">
-                      <span className="font-mono">{data.recharges.account_no}</span> <span className="text-muted-foreground">recharges</span>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">{data.recharges.explain}</p>
+                      <span className="tabular">{data.recharges.account_no}</span> <span className="text-fg-secondary">recharges</span>
+                      <p className="mt-0.5 text-caption text-fg-secondary">{data.recharges.explain}</p>
                     </td>
                     <td />
-                    <td className="px-3 py-2.5 text-right font-mono tabular">{money(data.recharges.balance)}</td>
-                    <td className="px-5 py-2.5 text-right text-[11px] text-muted-foreground">reported</td>
+                    <td className="px-3 py-2.5 text-right tabular">{money(data.recharges.balance)}</td>
+                    <td className="px-5 py-2.5 text-right text-caption text-fg-secondary">reported</td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
-          <p className={cn("border-t px-5 py-2.5 text-[11.5px]", data.pass ? "tone-ok" : "tone-bad")}>
+          <p className={cn("border-t px-5 py-2.5 text-caption", data.pass ? "tone-ok" : "tone-bad")}>
             {data.pass ? `Every elimination account nets to zero at ${formatDate(data.as_of)} (within ${data.tolerance} USD).` : `${data.failing} elimination account(s) don't net to zero: reconcile the pair with the Intercompany control, or post the month's revaluation, then run consolidation again.`}
           </p>
         </>
@@ -430,16 +430,16 @@ function Statements({ q }) {
       title="Group statements"
       action={
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={reload} disabled={loading} className="btn btn-ghost">
+          <button type="button" onClick={reload} disabled={loading} className="btn btn-tertiary">
             <RefreshCw className="h-3.5 w-3.5" /> Reload
           </button>
           {st && (
-            <button type="button" className="btn btn-ghost" onClick={() => downloadCsv(data, st)} title="This statement as CSV">
+            <button type="button" className="btn btn-tertiary" onClick={() => downloadCsv(data, st)} title="This statement as CSV">
               <Download className="h-3.5 w-3.5" /> CSV
             </button>
           )}
           {data?.statements?.length > 0 && (
-            <button type="button" className="btn btn-ghost" onClick={() => data.statements.forEach((x, i) => downloadCsv(data, x, i + 1))} title="All five statements, one CSV each">
+            <button type="button" className="btn btn-tertiary" onClick={() => data.statements.forEach((x, i) => downloadCsv(data, x, i + 1))} title="All five statements, one CSV each">
               <Download className="h-3.5 w-3.5" /> All
             </button>
           )}
@@ -450,25 +450,25 @@ function Statements({ q }) {
       {!data ? (
         !error && <Loading label="Reading Stabyl Group from Business Central" />
       ) : data.skipped ? (
-        <p className="px-5 py-6 text-[12.5px] text-muted-foreground">{data.message}</p>
+        <p className="px-5 py-6 text-body text-fg-secondary">{data.message}</p>
       ) : !data.entries ? (
-        <p className="px-5 py-6 text-[12.5px] text-muted-foreground">Stabyl Group has no entries up to {formatDate(data.to)}: run consolidation first.</p>
+        <p className="px-5 py-6 text-body text-fg-secondary">Stabyl Group has no entries up to {formatDate(data.to)}: run consolidation first.</p>
       ) : (
         <>
-          <div className="grid gap-px border-b border-border bg-border sm:grid-cols-4">
+          <div className="grid gap-px border-b border-stroke-mild bg-stroke-mild sm:grid-cols-4">
             {[
               ["Net income", s.net_income],
               ["Total assets", s.total_assets],
               ["Total liabilities", s.total_liabilities],
               ["Cash at the end", s.cash_end],
             ].map(([k, v]) => (
-              <div key={k} className="bg-card px-5 py-3">
-                <p className="font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{k}</p>
-                <p className="mt-1 font-mono text-[15px] tabular">{money(v)}</p>
+              <div key={k} className="bg-elevated px-5 py-3">
+                <p className="text-caption text-fg-secondary">{k}</p>
+                <p className="mt-1 text-body-lg tabular">{money(v)}</p>
               </div>
             ))}
           </div>
-          <div className={cn("border-b px-5 py-2.5 text-[11.5px]", !data.documents.length ? "tone-warn" : data.ties ? "tone-ok" : "tone-bad")}>
+          <div className={cn("border-b px-5 py-2.5 text-caption", !data.documents.length ? "tone-warn" : data.ties ? "tone-ok" : "tone-bad")}>
             {!data.documents.length
               ? `No consolidation entries are dated ${formatDate(data.from)} – ${formatDate(data.to)}: run consolidation for the month first.`
               : data.ties
@@ -476,7 +476,7 @@ function Statements({ q }) {
                 : `Doesn't tie: ${data.problems.join("; ")}.`}
             {data.documents.some((d) => /T$/.test(d)) && " A trial run (…T) is in the ledger: check that the final run replaced it."}
           </div>
-          <div className="border-b border-border px-5 py-3">
+          <div className="border-b border-stroke-mild px-5 py-3">
             <Tabs value={key} onChange={setKey} options={data.statements.map((x) => ({ value: x.key, label: x.title.replace(" (indirect)", "") }))} />
           </div>
           {st && <StatementTable st={st} />}
@@ -489,10 +489,10 @@ function Statements({ q }) {
 function StatementTable({ st }) {
   return (
     <div className="overflow-x-auto">
-      <p className="px-5 pt-3 font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">{st.period}</p>
-      <table className="mt-2 w-full min-w-[720px] border-collapse text-[12.5px]">
+      <p className="px-5 pt-3 text-caption text-fg-secondary">{st.period}</p>
+      <table className="mt-2 w-full min-w-[720px] border-collapse text-body">
         <thead>
-          <tr className="border-y border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+          <tr className="border-y border-stroke-mild bg-screen text-caption text-fg-secondary">
             {st.columns.map((c, i) => (
               <th key={c} className={cn("px-3 py-2.5 font-normal first:pl-5 last:pr-5", i < textColumns(st) ? "text-left" : "text-right")}>{c}</th>
             ))}
@@ -505,14 +505,14 @@ function StatementTable({ st }) {
                 <td colSpan={st.columns.length} className="h-2" />
               </tr>
             ) : (
-              <tr key={i} className={cn("border-b border-border/50", r.kind === "heading" && "bg-secondary/30", r.kind === "total" && "font-medium", r.kind === "account" && "text-muted-foreground")}>
+              <tr key={i} className={cn("border-b border-stroke-soft", r.kind === "heading" && "bg-screen", r.kind === "total" && "font-medium", r.kind === "account" && "text-fg-secondary")}>
                 {r.kind === "heading" ? (
-                  <td colSpan={st.columns.length} className="px-5 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">{r.cells[0]}</td>
+                  <td colSpan={st.columns.length} className="px-5 py-2 text-caption text-fg-secondary">{r.cells[0]}</td>
                 ) : (
                   st.columns.map((_, j) => {
                     const v = r.cells[j];
                     return (
-                      <td key={j} className={cn("px-3 py-2 first:pl-5 last:pr-5", typeof v === "number" ? "text-right font-mono tabular" : "", j >= textColumns(st) && "text-right")}>
+                      <td key={j} className={cn("px-3 py-2 first:pl-5 last:pr-5", typeof v === "number" ? "text-right  tabular" : "", j >= textColumns(st) && "text-right")}>
                         {typeof v === "number" ? money(v) : v}
                       </td>
                     );

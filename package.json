@@ -17,10 +17,10 @@
     "users": "node server/users-cli.js"
   },
   "dependencies": {
+    "@remixicon/react": "^4.9.0",
     "@tanstack/react-router": "^1.95.0",
     "@vercel/functions": "^2.2.13",
     "clsx": "^2.1.1",
-    "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwind-merge": "^2.6.0"

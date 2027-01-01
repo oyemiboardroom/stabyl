@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import AmountInput from "@/components/AmountInput";
 import { useSearch } from "@tanstack/react-router";
-import { Link2, Upload, Wand2 } from "lucide-react";
+import { Link2, Upload, Wand2 } from "@/components/ui/icons";
 import { useApi } from "@/lib/useApi";
 import { api } from "@/lib/api";
 import { notify } from "@/lib/toast";
@@ -50,7 +50,7 @@ export default function Matching() {
         actions={
           <>
             <label className="block">
-              <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Account</span>
+              <span className="mb-1 block text-caption text-fg-secondary">Account</span>
               <select value={acct ? `${acct.company}|${acct.account}` : ""} onChange={(e) => (setPick(accounts.data.find((a) => `${a.company}|${a.account}` === e.target.value)), setSelS([]), setSelL([]))} className="field">
                 {(accounts.data || []).map((a) => (
                   <option key={`${a.company}|${a.account}`} value={`${a.company}|${a.account}`}>
@@ -60,10 +60,10 @@ export default function Matching() {
               </select>
             </label>
             <label className="block">
-              <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">As of</span>
+              <span className="mb-1 block text-caption text-fg-secondary">As of</span>
               <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="field" />
             </label>
-            <button type="button" onClick={auto} disabled={!acct} className="btn btn-ghost">
+            <button type="button" onClick={auto} disabled={!acct} className="btn btn-tertiary">
               <Wand2 className="h-3.5 w-3.5" /> Auto-match
             </button>
           </>
@@ -74,13 +74,13 @@ export default function Matching() {
         <Loading />
       ) : (
         <div className="space-y-6">
-          <p className="font-mono text-[11px] text-muted-foreground">
+          <p className="text-caption text-fg-secondary">
             {v.from ? `Reconciled line by line from ${v.from}` : "No statement lines imported yet: the control reconciles the balance only"} · {v.statement_lines} statement line(s), {v.ledger_lines} ledger line(s), {v.matches.length} match(es)
           </p>
 
-          <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-5 py-3">
-            <span className="font-mono text-[11px] tabular">
-              statement {fmt(sS)} · ledger {fmt(sL)} · difference <span className={Math.abs(sS - sL) < 0.01 ? "text-primary" : "text-destructive"}>{fmt(sS - sL)}</span>
+          <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-stroke-mild bg-elevated px-5 py-3">
+            <span className="text-caption tabular">
+              statement {fmt(sS)} · ledger {fmt(sL)} · difference <span className={Math.abs(sS - sL) < 0.01 ? "text-fg-brand" : "text-negative-text"}>{fmt(sS - sL)}</span>
             </span>
             <button type="button" onClick={match} disabled={!selS.length || !selL.length || Math.abs(sS - sL) >= 0.01} className="btn btn-primary">
               <Link2 className="h-3.5 w-3.5" /> Match selected
@@ -88,37 +88,37 @@ export default function Matching() {
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
-            <Panel eyebrow={`${v.unmatched_statement.length} unmatched`} title="Statement lines: not posted yet" bodyClassName="divide-y divide-border">
+            <Panel eyebrow={`${v.unmatched_statement.length} unmatched`} title="Statement lines: not posted yet" bodyClassName="divide-y divide-stroke-soft">
               {v.unmatched_statement.map((l) => (
                 <LineRow key={l.id} on={selS.includes(l.id)} onClick={() => toggle(setSelS, l.id)} date={l.date} title={l.ref || l.id} sub={l.description} amount={l.amount} age={l.age_days} />
               ))}
-              {!v.unmatched_statement.length && <p className="px-5 py-4 text-[12px] text-muted-foreground">All matched.</p>}
+              {!v.unmatched_statement.length && <p className="px-5 py-4 text-caption text-fg-secondary">All matched.</p>}
             </Panel>
-            <Panel eyebrow={`${v.unmatched_ledger.length} unmatched`} title="Ledger lines: not on the statement yet" bodyClassName="divide-y divide-border">
+            <Panel eyebrow={`${v.unmatched_ledger.length} unmatched`} title="Ledger lines: not on the statement yet" bodyClassName="divide-y divide-stroke-soft">
               {v.unmatched_ledger.map((l) => (
                 <LineRow key={l.key} on={selL.includes(l.key)} onClick={() => toggle(setSelL, l.key)} date={l.date} title={`${l.journal_id}${l.step ? ` · ${l.step}` : ""}`} sub={[l.reference, l.trade_id, l.description].filter(Boolean).join(" · ")} amount={l.amount} age={l.age_days} />
               ))}
-              {!v.unmatched_ledger.length && <p className="px-5 py-4 text-[12px] text-muted-foreground">All matched.</p>}
+              {!v.unmatched_ledger.length && <p className="px-5 py-4 text-caption text-fg-secondary">All matched.</p>}
             </Panel>
           </div>
 
-          <Panel eyebrow={`${v.matches.length}`} title="Matches" bodyClassName="divide-y divide-border">
+          <Panel eyebrow={`${v.matches.length}`} title="Matches" bodyClassName="divide-y divide-stroke-soft">
             {v.matches.map((m) => (
-              <div key={m.id} className="flex items-start justify-between gap-3 px-5 py-2.5 text-[11.5px]">
+              <div key={m.id} className="flex items-start justify-between gap-3 px-5 py-2.5 text-caption">
                 <div>
-                  <p className="font-mono">
+                  <p className="tabular">
                     {m.id} · {m.rule} · {m.by}, {formatDateTime(m.at)}
                   </p>
-                  <p className="mt-0.5 text-muted-foreground">
+                  <p className="mt-0.5 text-fg-secondary">
                     {m.statement.map((l) => `${l.ref || l.id} ${fmt(l.amount)}`).join(" + ")} ⇄ {m.ledger.map((l) => `${l.journal_id} ${fmt(l.amount)}`).join(" + ")}
                   </p>
                 </div>
-                <button type="button" onClick={() => unmatch(m.id)} className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-primary">
+                <button type="button" onClick={() => unmatch(m.id)} className="text-caption text-fg-brand">
                   Unmatch
                 </button>
               </div>
             ))}
-            {!v.matches.length && <p className="px-5 py-4 text-[12px] text-muted-foreground">Nothing matched yet.</p>}
+            {!v.matches.length && <p className="px-5 py-4 text-caption text-fg-secondary">Nothing matched yet.</p>}
           </Panel>
 
           <Importer acct={acct} asOf={asOf} imports={v.imports} onDone={reload} />
@@ -130,16 +130,16 @@ export default function Matching() {
 
 function LineRow({ on, onClick, date, title, sub, amount, age }) {
   return (
-    <button type="button" onClick={onClick} className={`flex w-full items-start justify-between gap-3 px-5 py-2.5 text-left ${on ? "bg-primary/10" : "hover:bg-secondary/40"}`}>
+    <button type="button" onClick={onClick} className={`flex w-full items-start justify-between gap-3 px-5 py-2.5 text-left ${on ? "bg-brand-blue-subtle" : "hover:bg-neutral"}`}>
       <span>
-        <span className="font-mono text-[11px]">
+        <span className="text-caption">
           {date} · {title}
         </span>
-        <span className="block text-[10.5px] text-muted-foreground">{sub}</span>
+        <span className="block text-caption text-fg-secondary">{sub}</span>
       </span>
-      <span className="text-right font-mono text-[11px] tabular">
+      <span className="text-right text-caption tabular">
         {fmt(amount)}
-        {age > 0 && <span className="block text-[9.5px] text-muted-foreground">{age}d</span>}
+        {age > 0 && <span className="block text-caption text-fg-secondary">{age}d</span>}
       </span>
     </button>
   );
@@ -242,16 +242,16 @@ function Importer({ acct, asOf, imports, onDone }) {
 
   return (
     <Panel eyebrow={`${acct?.company} ${acct?.account}`} title="Import statement lines (CSV)">
-      <div className="grid gap-4 px-5 py-4 text-[12px] lg:grid-cols-2">
+      <div className="grid gap-4 px-5 py-4 text-caption lg:grid-cols-2">
         <div className="space-y-2">
-          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} className="field w-full font-mono text-[11px]" placeholder={"Paste the CSV export, header row first\nDate,Reference,Narration,Amount\n09/12/2026,KPAY-STL-882417,Client deposit,20010000"} />
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} className="field w-full text-caption" placeholder={"Paste the CSV export, header row first\nDate,Reference,Narration,Amount\n09/12/2026,KPAY-STL-882417,Client deposit,20010000"} />
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {wallet && <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="Wallet name / address" className="field col-span-full" />}
             <AmountInput value={opening} onChange={setOpening} signed placeholder="Opening balance" className="field" />
             <AmountInput value={closing} onChange={setClosing} signed placeholder="Closing balance" className="field" />
-            <span className="self-center">{proof == null ? <span className="text-muted-foreground">No proof without both</span> : <StatusBadge status={proof ? "pass" : "fail"} label={proof ? "Adds up" : "Doesn't add up"} />}</span>
+            <span className="self-center">{proof == null ? <span className="text-fg-secondary">No proof without both</span> : <StatusBadge status={proof ? "pass" : "fail"} label={proof ? "Adds up" : "Doesn't add up"} />}</span>
             {reversed && (
-              <p className="col-span-full text-[11px] text-destructive">
+              <p className="col-span-full text-caption text-negative-text">
                 Signs look reversed: opening − lines = closing, so this file shows money out as +.{" "}
                 <button type="button" onClick={() => setFlip((f) => !f)} className="underline">
                   {flip ? "Untick" : "Tick"} Flip signs
@@ -266,7 +266,7 @@ function Importer({ acct, asOf, imports, onDone }) {
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {Object.keys(cols).map((k) => (
                   <label key={k} className="block">
-                    <span className="mb-0.5 block font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">{k}</span>
+                    <span className="mb-0.5 block text-caption text-fg-secondary">{k}</span>
                     <select value={cols[k]} onChange={(e) => setCols((c) => ({ ...c, [k]: e.target.value }))} className="field w-full">
                       <option value="">—</option>
                       {parsed.header.map((h, i) => (
@@ -277,27 +277,27 @@ function Importer({ acct, asOf, imports, onDone }) {
                 ))}
               </div>
               <label className="block">
-                <span className="mb-0.5 block font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">Date order</span>
+                <span className="mb-0.5 block text-caption text-fg-secondary">Date order</span>
                 <select value={order} onChange={(e) => setOrder(e.target.value)} className="field w-full">
                   <option value="auto">Auto ({guessed ? (guessed === "MDY" ? "month first" : "day first") : "can't tell: day first"})</option>
                   <option value="DMY">Day first: 13/12/2026</option>
                   <option value="MDY">Month first: 12/13/2026</option>
                 </select>
               </label>
-              <label className="flex items-center gap-2 text-[11px]">
+              <label className="flex items-center gap-2 text-caption">
                 <input type="checkbox" checked={flip} onChange={(e) => setFlip(e.target.checked)} />
                 Flip signs: only if the file shows money out as + (the balances tell you)
               </label>
-              <p className="text-[10.5px] text-muted-foreground">Amount: + into the account, − out. Or map debit and credit columns instead (credit − debit). Dates as YYYY-MM-DD, or NN/NN/YYYY in the order above.</p>
+              <p className="text-caption text-fg-secondary">Amount: + into the account, − out. Or map debit and credit columns instead (credit − debit). Dates as YYYY-MM-DD, or NN/NN/YYYY in the order above.</p>
               {badDates.length > 0 && (
-                <p className="text-[11px] text-destructive">
+                <p className="text-caption text-negative-text">
                   {badDates.length} line(s) have no valid date, e.g. row {badDates[0].row}: "{badDates[0].raw}". Map the date column or change the date order.
                 </p>
               )}
-              <p className="font-mono text-[11px] tabular">
+              <p className="text-caption tabular">
                 {lines.length} line(s) read · total {fmt(total)}
               </p>
-              <div className="max-h-40 overflow-auto font-mono text-[10.5px]">
+              <div className="max-h-40 overflow-auto text-caption">
                 {lines.slice(0, 8).map((l, i) => (
                   <p key={i}>
                     {l.date} · {l.ref} · {fmt(l.amount)}
@@ -309,14 +309,14 @@ function Importer({ acct, asOf, imports, onDone }) {
               </button>
             </>
           ) : (
-            <p className="text-muted-foreground">Paste a CSV to map its columns.</p>
+            <p className="text-fg-secondary">Paste a CSV to map its columns.</p>
           )}
           {imports?.length > 0 && (
-            <div className="border-t border-border pt-2 text-[10.5px] text-muted-foreground">
+            <div className="border-t border-stroke-mild pt-2 text-caption text-fg-secondary">
               {imports.slice(0, 5).map((i) => (
                 <p key={i.id}>
                   {i.id} · {i.period_from} → {i.period_to} · {i.count} lines · {i.proof ? "proved" : "no proof"} · {i.imported_by} ·{" "}
-                  <button type="button" onClick={() => removeImport(i)} className="underline hover:text-foreground">
+                  <button type="button" onClick={() => removeImport(i)} className="underline hover:text-fg-primary">
                     Remove
                   </button>
                 </p>

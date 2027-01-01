@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { CheckCheck, Send, XCircle, Plus, ChevronLeft, ChevronRight } from "lucide-react";
+import { CheckCheck, Send, XCircle, Plus, ChevronLeft, ChevronRight } from "@/components/ui/icons";
 import { api } from "@/lib/api";
 import { useMeta } from "@/lib/meta";
 import { notify } from "@/lib/toast";
@@ -119,7 +119,7 @@ export default function Transactions() {
           ["failed", "Failed"],
           ["posted", "Posted"],
         ].map(([s, label]) => (
-          <button key={s} type="button" onClick={() => quick(s)} className={`btn ${filters.status === s ? "btn-primary" : "btn-ghost"}`}>
+          <button key={s} type="button" onClick={() => quick(s)} className={`btn ${filters.status === s ? "btn-primary" : "btn-tertiary"}`}>
             {label}
           </button>
         ))}
@@ -131,20 +131,20 @@ export default function Transactions() {
         action={null}
         eyebrow={null}
       >
-        <div className="border-b border-border px-5 py-4">
+        <div className="border-b border-stroke-mild px-5 py-4">
           <EntryFilters filters={filters} accounts={meta?.accounts || []} onChange={setFilters} totals={totals} total={page.total} />
         </div>
 
         {checker && selected.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-border bg-secondary/40 px-5 py-2.5">
-            <span className="mr-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">{selected.length} selected</span>
-            <button type="button" disabled={busy || !canApprove.length} onClick={() => bulk("approve", canApprove)} className="btn btn-ghost">
+          <div className="flex flex-wrap items-center gap-2 border-b border-stroke-mild bg-screen px-5 py-2.5">
+            <span className="mr-2 text-caption text-fg-secondary">{selected.length} selected</span>
+            <button type="button" disabled={busy || !canApprove.length} onClick={() => bulk("approve", canApprove)} className="btn btn-tertiary">
               <CheckCheck className="h-3.5 w-3.5" /> Approve {canApprove.length || ""}
             </button>
             <button type="button" disabled={busy || !postable.length} onClick={() => bulk("post", postable)} className="btn btn-primary">
               <Send className="h-3.5 w-3.5" /> Post {postable.length || ""} to BC
             </button>
-            <button type="button" disabled={busy} onClick={() => bulk("reject", chosen.filter((r) => ["draft", "queued", "failed"].includes(r.status)))} className="btn btn-danger">
+            <button type="button" disabled={busy} onClick={() => bulk("reject", chosen.filter((r) => ["draft", "queued", "failed"].includes(r.status)))} className="btn btn-destructive-secondary">
               <XCircle className="h-3.5 w-3.5" /> Reject
             </button>
           </div>
@@ -161,21 +161,21 @@ export default function Transactions() {
               onToggleAll={(all) => setSelected(all ? [] : rows.map((r) => r.id))}
             />
           ) : (
-            <p className="px-5 py-12 text-center text-[12.5px] text-muted-foreground">No journals match these filters.</p>
+            <p className="px-5 py-12 text-center text-body text-fg-secondary">No journals match these filters.</p>
           )
         ) : (
           <Loading />
         )}
         {page.total > PAGE && (
-          <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
-            <span className="font-mono">
+          <div className="flex items-center justify-between gap-3 border-t border-stroke-mild px-5 py-3 text-caption text-fg-secondary">
+            <span className="tabular">
               {offset + 1}–{Math.min(offset + PAGE, page.total)} of {page.total}
             </span>
             <div className="flex gap-2">
-              <button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))} className="btn btn-ghost !py-1">
+              <button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))} className="btn btn-tertiary !py-1">
                 <ChevronLeft className="h-3.5 w-3.5" /> Newer
               </button>
-              <button type="button" disabled={offset + PAGE >= page.total} onClick={() => setOffset(offset + PAGE)} className="btn btn-ghost !py-1">
+              <button type="button" disabled={offset + PAGE >= page.total} onClick={() => setOffset(offset + PAGE)} className="btn btn-tertiary !py-1">
                 Older <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>

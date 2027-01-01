@@ -8,7 +8,7 @@ export function DefaultCatchBoundary({ error }) {
     <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 py-24">
       <ErrorComponent error={error} />
       <div className="flex gap-2">
-        <Button variant="outline" onClick={() => router.invalidate()}>
+        <Button variant="tertiary" onClick={() => router.invalidate()}>
           Try again
         </Button>
         <Button asChild>

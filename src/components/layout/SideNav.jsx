@@ -1,27 +1,30 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import { Activity, ArrowLeftRight, BarChart3, Combine, ClipboardCheck, FileText, Link2, Layers, LayoutDashboard, ListChecks, Plus, Receipt, Terminal, UserCog, Users, Wallet } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { cn } from "@/lib/utils";
 import UserBlock from "@/components/layout/UserBlock";
 import { useApi } from "@/lib/useApi";
+import { Icon } from "@/components/ui/Icon";
+import { Logo } from "@/components/ui/Logo";
+import { Chip } from "@/components/ui/Chip";
 
+// Icons are DS names (Line at rest, Fill when selected).
 const NAV = [
-  { to: "/", label: "Overview", icon: LayoutDashboard },
-  { to: "/transactions", label: "Staging queue", icon: ArrowLeftRight },
-  { to: "/new", label: "New entry", icon: Plus, perm: "make" },
-  { to: "/trades", label: "OTC tracker", icon: ListChecks },
-  { to: "/pro", label: "Pro tracker", icon: Activity },
-  { to: "/clients", label: "Clients", icon: Users },
-  { to: "/controls", label: "OTC controls", icon: ClipboardCheck },
-  { to: "/statements", label: "Statements", icon: FileText },
-  { to: "/matching", label: "Matching", icon: Link2 },
-  { to: "/ledger", label: "Balances", icon: Wallet },
-  { to: "/management-accounts", label: "Management accounts", icon: BarChart3 },
-  { to: "/consolidation", label: "Consolidation", icon: Combine },
-  { to: "/tax", label: "Tax", icon: Receipt },
-  { to: "/accounts", label: "Accounts & rules", icon: Layers },
-  { to: "/api-reference", label: "Posting API", icon: Terminal },
-  { to: "/users", label: "Users", icon: UserCog, perm: "users" },
+  { to: "/", label: "Overview", icon: "home" },
+  { to: "/transactions", label: "Staging queue", icon: "swap" },
+  { to: "/new", label: "New entry", icon: "add", perm: "make" },
+  { to: "/trades", label: "OTC tracker", icon: "trade" },
+  { to: "/pro", label: "Pro tracker", icon: "activities" },
+  { to: "/clients", label: "Clients", icon: "users" },
+  { to: "/controls", label: "OTC controls", icon: "shield-check" },
+  { to: "/statements", label: "Statements", icon: "document" },
+  { to: "/matching", label: "Matching", icon: "links" },
+  { to: "/ledger", label: "Balances", icon: "wallet" },
+  { to: "/management-accounts", label: "Management accounts", icon: "reports" },
+  { to: "/consolidation", label: "Consolidation", icon: "merge" },
+  { to: "/tax", label: "Tax", icon: "fee" },
+  { to: "/accounts", label: "Accounts & rules", icon: "config" },
+  { to: "/api-reference", label: "Posting API", icon: "terminal" },
+  { to: "/users", label: "Users", icon: "user-settings", perm: "users" },
 ];
 
 export default function SideNav({ onNavigate }) {
@@ -32,41 +35,41 @@ export default function SideNav({ onNavigate }) {
 
   return (
     <div className="flex h-full flex-col">
-      <Link to="/" onClick={onNavigate} className="block px-6 pb-8 pt-7">
-        <span className="font-display text-[26px] leading-none tracking-tight">Stabyl</span>
-        <span className="mt-2 block font-mono text-[9px] uppercase tracking-[0.3em] text-muted-foreground">General ledger console</span>
+      <Link to="/" onClick={onNavigate} className="block px-6 pb-6 pt-7">
+        <Logo className="text-[26px]" />
+        <span className="mt-1.5 block text-caption text-fg-secondary">General ledger console</span>
       </Link>
 
-      <nav className="flex-1 space-y-0.5 px-3">
-        {NAV.filter((n) => !n.perm || can(n.perm)).map(({ to, label, icon: Icon }) => {
+      <nav className="flex-1 space-y-0.5 overflow-y-auto px-3">
+        {NAV.filter((n) => !n.perm || can(n.perm)).map(({ to, label, icon }) => {
           const active = to === "/" ? pathname === "/" : pathname.startsWith(to);
           return (
             <Link
               key={to}
               to={to}
               onClick={onNavigate}
+              aria-current={active ? "page" : undefined}
               className={cn(
-                "group flex items-center gap-3 rounded-sm px-3 py-2.5 text-[13px] transition-colors",
-                active ? "bg-card text-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]" : "text-muted-foreground hover:bg-card/60 hover:text-foreground",
+                "flex items-center gap-3 rounded-sm px-3 py-2 font-display text-body font-medium transition-colors",
+                active ? "bg-brand-blue-subtle text-fg-brand" : "text-fg-secondary hover:bg-neutral hover:text-fg-primary",
               )}
             >
-              <Icon className={cn("h-[15px] w-[15px] shrink-0", active ? "text-primary" : "opacity-60")} strokeWidth={1.6} />
-              <span className="tracking-tight">{label}</span>
-              {active && <span className="ml-auto h-1 w-1 rounded-full bg-primary" />}
+              <Icon name={icon} variant={active ? "fill" : "line"} size={18} className="shrink-0" />
+              <span>{label}</span>
             </Link>
           );
         })}
       </nav>
 
-      <div className="mx-3 mb-3 rounded-sm border border-dashed border-border px-3 py-2.5">
-        <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground">Target</p>
-        <p className="mt-1 text-[11.5px] leading-snug text-foreground/80">Dynamics 365 Business Central + MEM</p>
-        <p className={cn("mt-0.5 min-h-[14px] font-mono text-[9.5px] uppercase tracking-[0.14em]", live ? "text-primary" : "text-[hsl(32_60%_32%)]")}>
-          {bc ? (live ? `Live · ${bc.environment}` : "Simulated sandbox") : ""}
-        </p>
+      <div className="mx-3 my-3 rounded-md border border-stroke-soft bg-screen px-3 py-3">
+        <p className="eyebrow">Target</p>
+        <p className="mt-0.5 text-caption text-fg-primary">Dynamics 365 Business Central + MEM</p>
+        <div className="mt-2 min-h-[24px]">
+          {bc && <Chip tone={live ? "green" : "orange"}>{live ? `Live · ${bc.environment}` : "Simulated sandbox"}</Chip>}
+        </div>
       </div>
 
-      <div className="border-t border-border px-3 py-4">
+      <div className="border-t border-stroke-soft px-3 py-4">
         <UserBlock />
       </div>
     </div>

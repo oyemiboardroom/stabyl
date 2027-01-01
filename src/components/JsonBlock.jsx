@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+// Code panel: rendered in the DS dark theme so it sits as a charcoal block on the light console.
 export default function JsonBlock({ title, value, maxHeight = 340 }) {
   const [copied, setCopied] = useState(false);
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -11,14 +12,14 @@ export default function JsonBlock({ title, value, maxHeight = 340 }) {
   }
 
   return (
-    <div className="overflow-hidden rounded-sm border border-border bg-[#111713]">
-      <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
-        <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-white/45">{title}</span>
-        <button type="button" onClick={copy} className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50 transition-colors hover:text-white/90">
+    <div data-theme="dark" className="overflow-hidden rounded-md border border-stroke-soft bg-screen">
+      <div className="flex items-center justify-between border-b border-stroke-mild px-3 py-2">
+        <span className="text-caption text-fg-secondary">{title}</span>
+        <button type="button" onClick={copy} className="link text-caption">
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre style={{ maxHeight }} className="overflow-auto px-3 py-3 font-mono text-[11px] leading-relaxed text-[#d7e4dd]">{text}</pre>
+      <pre style={{ maxHeight }} className="code overflow-auto px-3 py-3 text-fg-primary">{text}</pre>
     </div>
   );
 }

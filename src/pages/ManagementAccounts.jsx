@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { Link, useSearch } from "@tanstack/react-router";
-import { ChevronRight, Download } from "lucide-react";
+import { ChevronRight, Download } from "@/components/ui/icons";
 import { useApi } from "@/lib/useApi";
 import { formatDate, formatMoney } from "@/lib/format";
 import { Panel, PageHeader, Tabs, Loading, ErrorNote } from "@/components/Panel";
@@ -57,13 +57,13 @@ export default function ManagementAccounts() {
       />
 
       <div className="mb-5 flex flex-wrap items-end gap-3">
-        <div className="inline-flex flex-wrap gap-0.5 rounded-sm border border-border bg-card p-0.5">
+        <div className="inline-flex flex-wrap gap-0.5 rounded-sm border border-stroke-mild bg-elevated p-0.5">
           {presets().map((p) => (
             <button
               key={p.key}
               type="button"
               onClick={() => setPeriod({ from: p.from, to: p.to })}
-              className={cn("rounded-[3px] px-3 py-1.5 text-[12px] tracking-tight", preset === p.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground")}
+              className={cn("rounded-sm px-3 py-1.5 text-caption ", preset === p.key ? "bg-brand-blue text-fg-on-brand" : "text-fg-secondary hover:bg-neutral hover:text-fg-primary")}
             >
               {p.label}
             </button>
@@ -84,13 +84,13 @@ export default function ManagementAccounts() {
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <Tabs value={statement} onChange={setStatement} options={STATEMENTS} />
-                <button type="button" className="btn btn-ghost" onClick={() => (statement === "clients" ? downloadClientsCsv(clientData) : trial ? downloadTrialCsv(tbData) : downloadCsv(data, statement))} disabled={(statement === "clients" && !clientData) || (trial && !tbData)} title="Download this statement as CSV">
+                <button type="button" className="btn btn-tertiary" onClick={() => (statement === "clients" ? downloadClientsCsv(clientData) : trial ? downloadTrialCsv(tbData) : downloadCsv(data, statement))} disabled={(statement === "clients" && !clientData) || (trial && !tbData)} title="Download this statement as CSV">
                   <Download className="h-3.5 w-3.5" /> CSV
                 </button>
               </div>
             }
           >
-            <p className="border-b border-border px-5 py-2.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
+            <p className="border-b border-stroke-mild px-5 py-2.5 text-caption text-fg-secondary">
               {statement === "balance" || trial ? `As at ${formatDate(data.to)}` : `${formatDate(data.from)} – ${formatDate(data.to)}`}
             </p>
             {statement === "clients" ? (
@@ -111,7 +111,7 @@ export default function ManagementAccounts() {
 function DateField({ label, value, onChange, min, max }) {
   return (
     <label className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-caption text-fg-secondary">{label}</span>
       <input type="date" value={value} min={min} max={max} onChange={(e) => onChange(e.target.value)} className="field" />
     </label>
   );
@@ -155,13 +155,13 @@ function StatementTable({ rows, currency, company }) {
   const [open, setOpen] = useState({});
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[480px] border-collapse text-[12.5px]">
+      <table className="w-full min-w-[480px] border-collapse text-body">
         <tbody>
           {rows.map((r, i) => {
             if (r.kind === "heading") {
               return (
-                <tr key={i} className="border-b border-border bg-secondary/40">
-                  <td colSpan={2} className="px-5 pb-2 pt-4 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                <tr key={i} className="border-b border-stroke-mild bg-screen">
+                  <td colSpan={2} className="px-5 pb-2 pt-4 text-caption text-fg-secondary">
                     {r.label}
                   </td>
                 </tr>
@@ -169,8 +169,8 @@ function StatementTable({ rows, currency, company }) {
             }
             if (r.kind === "note") {
               return (
-                <tr key={i} className="border-b border-border/60">
-                  <td colSpan={2} className="px-5 py-2.5 text-muted-foreground">{r.label}</td>
+                <tr key={i} className="border-b border-stroke-soft">
+                  <td colSpan={2} className="px-5 py-2.5 text-fg-secondary">{r.label}</td>
                 </tr>
               );
             }
@@ -179,35 +179,35 @@ function StatementTable({ rows, currency, company }) {
             const key = `${r.label}-${i}`;
             return (
               <Fragment key={i}>
-                <tr className={cn("border-b border-border/60", r.kind === "total" && "border-t-2 border-t-border bg-secondary/30", r.exception && "tone-warn")}>
+                <tr className={cn("border-b border-stroke-soft", r.kind === "total" && "border-t-2 border-t-stroke-strong bg-screen", r.exception && "tone-warn")}>
                   <td className={cn("px-5 py-2.5", strong && "font-medium")}>
                     {canOpen ? (
-                      <button type="button" onClick={() => setOpen((o) => ({ ...o, [key]: !o[key] }))} className="inline-flex items-center gap-1.5 text-left hover:text-primary">
-                        <ChevronRight className={cn("h-3 w-3 shrink-0 text-muted-foreground transition-transform", open[key] && "rotate-90")} />
+                      <button type="button" onClick={() => setOpen((o) => ({ ...o, [key]: !o[key] }))} className="inline-flex items-center gap-1.5 text-left hover:text-fg-brand">
+                        <ChevronRight className={cn("h-3 w-3 shrink-0 text-fg-secondary transition-transform", open[key] && "rotate-90")} />
                         {r.label}
                       </button>
                     ) : (
                       <span className={cn(r.kind === "line" && "pl-[18px]")}>{r.label}</span>
                     )}
                   </td>
-                  <td className={cn("px-5 py-2.5 text-right font-mono tabular", strong && "font-medium")}>{money(r.amount, currency)}</td>
+                  <td className={cn("px-5 py-2.5 text-right  tabular", strong && "font-medium")}>{money(r.amount, currency)}</td>
                 </tr>
                 {canOpen &&
                   open[key] &&
                   r.accounts.map((a) => (
-                    <tr key={a.account_no} className="border-b border-border/40 bg-secondary/15 text-[12px]">
-                      <td className="py-1.5 pl-12 pr-5 text-muted-foreground">
+                    <tr key={a.account_no} className="border-b border-stroke-soft bg-screen text-caption">
+                      <td className="py-1.5 pl-12 pr-5 text-fg-secondary">
                         {company !== "GROUP" ? (
-                          <Link to="/ledger/$accountNo" params={{ accountNo: a.account_no }} search={{ company }} className="hover:text-primary">
-                            <span className="font-mono text-[11px]">{a.account_no}</span> {a.name}
+                          <Link to="/ledger/$accountNo" params={{ accountNo: a.account_no }} search={{ company }} className="hover:text-fg-brand">
+                            <span className="text-caption">{a.account_no}</span> {a.name}
                           </Link>
                         ) : (
                           <>
-                            <span className="font-mono text-[11px]">{a.account_no}</span> {a.name}
+                            <span className="text-caption">{a.account_no}</span> {a.name}
                           </>
                         )}
                       </td>
-                      <td className="px-5 py-1.5 text-right font-mono tabular text-muted-foreground">{money(a.amount, currency)}</td>
+                      <td className="px-5 py-1.5 text-right tabular text-fg-secondary">{money(a.amount, currency)}</td>
                     </tr>
                   ))}
               </Fragment>
@@ -229,9 +229,9 @@ function Summary({ data }) {
   ];
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border border-border bg-card p-5">
+      <div className="rounded-lg border border-stroke-mild bg-elevated p-5">
         <p className="eyebrow">Headlines</p>
-        <dl className="mt-3 space-y-2.5 text-[12.5px]">
+        <dl className="mt-3 space-y-2.5 text-body">
           {[
             ["Revenue", data.income_statement.revenue.total],
             ["Net profit", data.income_statement.net_profit],
@@ -239,27 +239,27 @@ function Summary({ data }) {
             ["Cash at the end", cf.cash_end],
           ].map(([k, v]) => (
             <div key={k} className="flex items-baseline justify-between gap-3">
-              <dt className="text-muted-foreground">{k}</dt>
-              <dd className="font-mono tabular">{money(v, ccy)}</dd>
+              <dt className="text-fg-secondary">{k}</dt>
+              <dd className="tabular">{money(v, ccy)}</dd>
             </div>
           ))}
         </dl>
       </div>
-      <div className="rounded-lg border border-border bg-card p-5 text-[12px]">
+      <div className="rounded-lg border border-stroke-mild bg-elevated p-5 text-caption">
         <p className="eyebrow">Checks</p>
         <ul className="mt-3 space-y-2.5">
           {checks.map((c) => (
             <li key={c.label}>
-              <p className={c.ok ? "text-foreground" : "text-[hsl(0_60%_40%)]"}>
+              <p className={c.ok ? "text-fg-primary" : "text-negative-text"}>
                 {c.ok ? "✓" : "✗"} {c.label}
               </p>
-              <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{c.detail}</p>
+              <p className="mt-0.5 text-caption text-fg-secondary">{c.detail}</p>
             </li>
           ))}
         </ul>
       </div>
       {(data.unposted_in_period > 0 || data.unmapped_accounts?.length > 0) && (
-        <div className="rounded-lg border tone-warn p-5 text-[12px]">
+        <div className="rounded-lg border tone-warn p-5 text-caption">
           {data.unposted_in_period > 0 && (
             <p>
               {data.unposted_in_period} journal(s) in this period are staged or approved but not posted, so they aren't in these figures.{" "}
@@ -269,7 +269,7 @@ function Summary({ data }) {
           {data.unmapped_accounts?.length > 0 && <p className="mt-2">Accounts on no statement line: {data.unmapped_accounts.join(", ")}</p>}
         </div>
       )}
-      <p className="px-1 text-[11.5px] leading-relaxed text-muted-foreground">{data.note}</p>
+      <p className="px-1 text-caption leading-relaxed text-fg-secondary">{data.note}</p>
     </div>
   );
 }
@@ -310,25 +310,25 @@ function ClientTable({ data, error }) {
   const pct = (v) => (v === null || v === undefined ? "—" : `${v.toFixed(1)}%`);
   const Row = ({ r, k, muted }) => (
     <>
-      <tr className={cn("border-b border-border/60", muted && "bg-secondary/20 text-muted-foreground")}>
+      <tr className={cn("border-b border-stroke-soft", muted && "bg-screen text-fg-secondary")}>
         <td className="px-5 py-2.5">
-          <button type="button" onClick={() => setOpen((o) => ({ ...o, [k]: !o[k] }))} className="inline-flex items-center gap-1.5 text-left hover:text-primary">
-            <ChevronRight className={cn("h-3 w-3 shrink-0 text-muted-foreground transition-transform", open[k] && "rotate-90")} />
+          <button type="button" onClick={() => setOpen((o) => ({ ...o, [k]: !o[k] }))} className="inline-flex items-center gap-1.5 text-left hover:text-fg-brand">
+            <ChevronRight className={cn("h-3 w-3 shrink-0 text-fg-secondary transition-transform", open[k] && "rotate-90")} />
             <span>{r.client_name}</span>
-            {r.client_id && <span className="font-mono text-[10.5px] text-muted-foreground">{r.client_id}</span>}
+            {r.client_id && <span className="text-caption text-fg-secondary">{r.client_id}</span>}
           </button>
         </td>
-        <td className="px-3 py-2.5 text-right font-mono tabular">{r.client_id ? r.trades : ""}</td>
+        <td className="px-3 py-2.5 text-right tabular">{r.client_id ? r.trades : ""}</td>
         {CLIENT_COLS.map(([key]) => (
-          <td key={key} className={cn("px-3 py-2.5 text-right font-mono tabular", key === "contribution" && "font-medium")}>{money(r[key] ?? r.contribution, ccy)}</td>
+          <td key={key} className={cn("px-3 py-2.5 text-right  tabular", key === "contribution" && "font-medium")}>{money(r[key] ?? r.contribution, ccy)}</td>
         ))}
-        <td className="px-5 py-2.5 text-right font-mono tabular">{pct(r.margin_pct)}</td>
+        <td className="px-5 py-2.5 text-right tabular">{pct(r.margin_pct)}</td>
       </tr>
       {open[k] &&
         Object.entries(r.by_line).map(([line, v]) => (
-          <tr key={line} className="border-b border-border/40 bg-secondary/15 text-[12px] text-muted-foreground">
+          <tr key={line} className="border-b border-stroke-soft bg-screen text-caption text-fg-secondary">
             <td className="py-1.5 pl-12 pr-5" colSpan={6}>{line}</td>
-            <td className="px-3 py-1.5 text-right font-mono tabular">{money(v, ccy)}</td>
+            <td className="px-3 py-1.5 text-right tabular">{money(v, ccy)}</td>
             <td />
           </tr>
         ))}
@@ -337,9 +337,9 @@ function ClientTable({ data, error }) {
   const t = data.totals;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[820px] border-collapse text-[12.5px]">
+      <table className="w-full min-w-[820px] border-collapse text-body">
         <thead>
-          <tr className="border-b border-border bg-secondary/40 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+          <tr className="border-b border-stroke-mild bg-screen text-caption text-fg-secondary">
             <th className="px-5 py-2.5 text-left font-normal">Client</th>
             <th className="px-3 py-2.5 text-right font-normal">Trades</th>
             {CLIENT_COLS.map(([k, label]) => (
@@ -350,23 +350,23 @@ function ClientTable({ data, error }) {
         </thead>
         <tbody>
           {!data.clients.length && (
-            <tr className="border-b border-border/60">
-              <td colSpan={8} className="px-5 py-2.5 text-muted-foreground">No client income or cost in this period</td>
+            <tr className="border-b border-stroke-soft">
+              <td colSpan={8} className="px-5 py-2.5 text-fg-secondary">No client income or cost in this period</td>
             </tr>
           )}
           {data.clients.map((r) => <Row key={r.client_id} k={r.client_id} r={r} />)}
           {data.unattributed && <Row k="_un" r={data.unattributed} muted />}
-          <tr className="border-t-2 border-t-border bg-secondary/30 font-medium">
+          <tr className="border-t-2 border-t-stroke-strong bg-screen font-medium">
             <td className="px-5 py-2.5">Net profit for the period</td>
             <td />
             {[t.revenue, t.direct_costs, t.gross_profit, t.other, t.net_income].map((v, i) => (
-              <td key={i} className="px-3 py-2.5 text-right font-mono tabular">{money(v, ccy)}</td>
+              <td key={i} className="px-3 py-2.5 text-right tabular">{money(v, ccy)}</td>
             ))}
-            <td className="px-5 py-2.5 text-right font-mono tabular">{t.revenue > 0 ? pct((t.net_income / t.revenue) * 100) : "—"}</td>
+            <td className="px-5 py-2.5 text-right tabular">{t.revenue > 0 ? pct((t.net_income / t.revenue) * 100) : "—"}</td>
           </tr>
         </tbody>
       </table>
-      <p className="border-t border-border px-5 py-3 text-[11.5px] leading-relaxed text-muted-foreground">
+      <p className="border-t border-stroke-mild px-5 py-3 text-caption leading-relaxed text-fg-secondary">
         A line is a client's by its CUSTOMER dimension, the journal's client, the client of its trade, the step it settles, or a payout split by USD share.
         {data.attributed_share_pct !== null && ` ${data.attributed_share_pct}% of this period's income and cost is attributed to a client.`} The rest (Bridge's minimum fee,
         cNGN incentives, facility interest, intercompany service fees, manual journals) is shown as not attributed, not spread over clients. Direct costs are cost of sales; FX & other

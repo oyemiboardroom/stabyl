@@ -1,7 +1,7 @@
 import { useState } from "react";
 import AmountInput from "@/components/AmountInput";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, ChevronRight, Play } from "lucide-react";
+import { ChevronDown, ChevronRight, Play } from "@/components/ui/icons";
 import { useApi } from "@/lib/useApi";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
@@ -44,10 +44,10 @@ export default function Controls() {
         actions={
           <>
             <label className="block">
-              <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">As of</span>
+              <span className="mb-1 block text-caption text-fg-secondary">As of</span>
               <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="field" />
             </label>
-            <Link to="/statements" search={{ as_of: asOf }} className="btn btn-ghost">
+            <Link to="/statements" search={{ as_of: asOf }} className="btn btn-tertiary">
               Statements
             </Link>
             <button type="button" onClick={saveRun} disabled={busy} className="btn btn-primary">
@@ -60,7 +60,7 @@ export default function Controls() {
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <Tabs value={group} onChange={setGroup} options={[{ value: "otc-daily", label: "Daily" }, { value: "otc-monthly", label: "Monthly" }]} />
         {d && (
-          <p className="font-mono text-[11px] tabular text-muted-foreground">
+          <p className="text-caption tabular text-fg-secondary">
             {d.passed} / {d.total} pass · {d.saved ? `saved ${d.id} by ${d.run_by}, ${formatDateTime(d.run_at)}` : "not saved: computed now"}
           </p>
         )}
@@ -78,19 +78,19 @@ export default function Controls() {
           </div>
           <div className="space-y-6">
             <SignOff run={d} onDone={() => (run.reload(), runs.reload())} />
-            <Panel eyebrow="History" title="Saved runs" bodyClassName="divide-y divide-border">
+            <Panel eyebrow="History" title="Saved runs" bodyClassName="divide-y divide-stroke-soft">
               {!runs.data ? (
                 <Loading />
               ) : !runs.data.data.length ? (
-                <p className="px-5 py-4 text-[12px] text-muted-foreground">No saved runs yet.</p>
+                <p className="px-5 py-4 text-caption text-fg-secondary">No saved runs yet.</p>
               ) : (
                 runs.data.data.slice(0, 20).map((x) => (
-                  <button key={x.id} type="button" onClick={() => setAsOf(x.as_of)} className="block w-full px-5 py-3 text-left hover:bg-secondary/40">
+                  <button key={x.id} type="button" onClick={() => setAsOf(x.as_of)} className="block w-full px-5 py-3 text-left hover:bg-neutral">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px]">{x.as_of}</span>
+                      <span className="text-caption">{x.as_of}</span>
                       <StatusBadge status={x.passed === x.total ? "pass" : "fail"} label={`${x.passed}/${x.total}`} />
                     </div>
-                    <p className="mt-1 text-[10.5px] text-muted-foreground">
+                    <p className="mt-1 text-caption text-fg-secondary">
                       {x.id} · run by {x.run_by} · {x.signoff ? `signed off by ${x.signoff.by}` : "awaiting sign-off"}
                     </p>
                   </button>
@@ -124,19 +124,19 @@ function SignOff({ run, onDone }) {
   }
   return (
     <Panel eyebrow="Review" title="Sign-off">
-      <div className="space-y-3 px-5 py-4 text-[12px]">
+      <div className="space-y-3 px-5 py-4 text-caption">
         {!run.saved ? (
-          <p className="text-muted-foreground">Save the run first: sign-off is recorded against a saved run.</p>
+          <p className="text-fg-secondary">Save the run first: sign-off is recorded against a saved run.</p>
         ) : run.signoff ? (
           <>
             <p>
               Signed off by <b>{run.signoff.by}</b>, {formatDateTime(run.signoff.at)}
             </p>
-            {run.signoff.note && <p className="text-muted-foreground">“{run.signoff.note}”</p>}
+            {run.signoff.note && <p className="text-fg-secondary">“{run.signoff.note}”</p>}
           </>
         ) : (
           <>
-            <p className="text-muted-foreground">
+            <p className="text-fg-secondary">
               {exceptions ? `${exceptions} exception(s): say what was done about them.` : "No exceptions."} Run by {run.run_by}
               {run.run_by === user?.id ? " (you): someone else signs off." : "."}
             </p>
@@ -154,32 +154,32 @@ function SignOff({ run, onDone }) {
 function ControlPanel({ r, asOf, onChange }) {
   const [open, setOpen] = useState(r.status !== "pass");
   return (
-    <section className="overflow-hidden rounded-lg border border-border bg-card">
+    <section className="overflow-hidden rounded-lg border border-stroke-mild bg-elevated">
       <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-start justify-between gap-3 px-5 py-4 text-left">
         <div className="flex items-start gap-2">
           {open ? <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
           <div>
-            <p className="text-[14px] font-medium tracking-tight">{r.name}</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">{r.test}</p>
-            <p className="mt-0.5 text-[10.5px] text-muted-foreground">Pass: {r.pass_condition}</p>
+            <p className="text-body font-medium">{r.name}</p>
+            <p className="mt-0.5 text-caption text-fg-secondary">{r.test}</p>
+            <p className="mt-0.5 text-caption text-fg-secondary">Pass: {r.pass_condition}</p>
           </div>
         </div>
         <StatusBadge status={r.status} label={r.status === "pass" ? "Pass" : r.exceptions ? `${r.exceptions} exception${r.exceptions > 1 ? "s" : ""}` : undefined} />
       </button>
       {open && (
-        <div className="divide-y divide-border border-t border-border">
-          {r.error && <p className="px-5 py-3 text-[12px] text-destructive">{r.error}</p>}
-          {r.note && <p className="px-5 py-2 text-[10.5px] text-muted-foreground">{r.note}</p>}
-          {r.period && <p className="px-5 py-2 font-mono text-[10.5px] text-muted-foreground">Period {r.period} · close {r.close_date}</p>}
-          {!r.rows.length && <p className="px-5 py-3 text-[12px] text-muted-foreground">Nothing to check for this date.</p>}
+        <div className="divide-y divide-stroke-soft border-t border-stroke-mild">
+          {r.error && <p className="px-5 py-3 text-caption text-negative-text">{r.error}</p>}
+          {r.note && <p className="px-5 py-2 text-caption text-fg-secondary">{r.note}</p>}
+          {r.period && <p className="px-5 py-2 text-caption text-fg-secondary">Period {r.period} · close {r.close_date}</p>}
+          {!r.rows.length && <p className="px-5 py-3 text-caption text-fg-secondary">Nothing to check for this date.</p>}
           {r.rows.map((x, i) => (
             <RowView key={i} x={x} asOf={asOf} onChange={onChange} />
           ))}
           {r.breakdown && (
             <div className="px-5 py-3">
-              <p className="mb-1 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">10131 breakdown</p>
+              <p className="mb-1 text-caption text-fg-secondary">10131 breakdown</p>
               {r.breakdown.map((b) => (
-                <p key={b.label} className="flex justify-between font-mono text-[11px] tabular">
+                <p key={b.label} className="flex justify-between text-caption tabular">
                   <span className="font-sans">{b.label}</span>
                   {formatMoney(b.amount, "NGN")}
                 </p>
@@ -200,10 +200,10 @@ function RowView({ x, asOf, onChange }) {
   return (
     <div className="px-5 py-3">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-[12.5px] tracking-tight">{x.label}</span>
+        <span className="text-body">{x.label}</span>
         <StatusBadge status={status} />
       </div>
-      <p className="mt-1 font-mono text-[10.5px] tabular text-muted-foreground">
+      <p className="mt-1 text-caption tabular text-fg-secondary">
         {x.ledger != null && <>ledger {money(x.ledger, x.currency)}</>}
         {x.external !== undefined && (
           <>
@@ -216,38 +216,38 @@ function RowView({ x, asOf, onChange }) {
         {x.volume_usd != null && <> · volume {formatMoney(x.volume_usd, "USD")}</>}
         {x.target_bps != null && <> · target {x.target_bps} bps</>}
       </p>
-      {x.explain && <p className={`mt-1 text-[10.5px] ${status === "fail" || status === "alert" ? "text-[hsl(32_60%_30%)]" : "text-muted-foreground"}`}>{x.explain}</p>}
+      {x.explain && <p className={`mt-1 text-caption ${status === "fail" || status === "alert" ? "text-warning-text" : "text-fg-secondary"}`}>{x.explain}</p>}
       {x.recon && <Workpaper x={x} asOf={asOf} onChange={onChange} />}
       {x.components && (
-        <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+        <p className="mt-1 text-caption text-fg-secondary">
           spread {formatMoney(x.components.spread_40110)} · fee {formatMoney(x.components.fee_40120)}{x.components.arbitrage_40130 ? <> · arbitrage {formatMoney(x.components.arbitrage_40130)}</> : null} · variance {formatMoney(x.components.variance_40190)} · costs {formatMoney(x.components.costs_50110_50160)}{x.components.agent_commission_50180 ? <> · agent commission {formatMoney(x.components.agent_commission_50180)}</> : null}
           {x.bridge_minimum_shortfall ? <><br />Bridge minimum shortfall {formatMoney(x.bridge_minimum_shortfall)} (not in the bps) · margin after it {formatMoney(x.margin_after_commitments)}{x.bps_after_commitments != null ? <> · {x.bps_after_commitments} bps</> : null}</> : null}
         </p>
       )}
-      {x.wallets?.length > 0 && <p className="mt-1 font-mono text-[10px] text-muted-foreground">{x.wallets.map((w) => `${w.source} ${formatNumber(w.balance, 2)}`).join(" · ")}</p>}
-      {x.by_wallet && <p className="mt-1 font-mono text-[10px] text-muted-foreground">Ledger: hot {formatNumber(x.by_wallet.HOT, 2)} · treasury {formatNumber(x.by_wallet.TREASURY, 2)}</p>}
+      {x.wallets?.length > 0 && <p className="mt-1 text-caption text-fg-secondary">{x.wallets.map((w) => `${w.source} ${formatNumber(w.balance, 2)}`).join(" · ")}</p>}
+      {x.by_wallet && <p className="mt-1 text-caption text-fg-secondary">Ledger: hot {formatNumber(x.by_wallet.HOT, 2)} · treasury {formatNumber(x.by_wallet.TREASURY, 2)}</p>}
       {m && !m.clean && (
-        <p className="mt-1 font-mono text-[10px] text-[hsl(32_60%_30%)]">
+        <p className="mt-1 text-caption text-warning-text">
           {m.different.map((d) => `${d.ref}: ledger ${d.ledger} vs ${d.statement}`).concat(m.ledger_only.map((d) => `${d.ref}: ledger only`), m.statement_only.map((d) => `${d.ref}: statement only`)).join(" · ")}
         </p>
       )}
       {items.length > 0 && (
-        <button type="button" onClick={() => setShow(!show)} className="mt-1.5 font-mono text-[9.5px] uppercase tracking-[0.14em] text-primary">
+        <button type="button" onClick={() => setShow(!show)} className="mt-1.5 text-caption text-fg-brand">
           {show ? "Hide" : "Show"} {items.length} item{items.length > 1 ? "s" : ""}
         </button>
       )}
       {show && (
         <div className="mt-2 overflow-x-auto">
-        <table className="w-full font-mono text-[10.5px] tabular">
+        <table className="w-full text-caption tabular">
           <tbody>
             {items.map((it, i) => (
-              <tr key={i} className="border-t border-border/60">
+              <tr key={i} className="border-t border-stroke-soft">
                 <td className="py-1 pr-2">{it.key || it.ref || it.trade_id || it.journal_id}</td>
-                <td className="py-1 pr-2 text-muted-foreground">{[it.value_date, it.client_name || it.customer || it.client, it.source || it.route, it.status, it.event_type].filter(Boolean).join(" · ")}</td>
+                <td className="py-1 pr-2 text-fg-secondary">{[it.value_date, it.client_name || it.customer || it.client, it.source || it.route, it.status, it.event_type].filter(Boolean).join(" · ")}</td>
                 <td className="py-1 text-right">{it.open ?? it.amount ?? it.outstanding ?? it.charged ?? ""}</td>
                 <td className="py-1 pl-2">
                   {it.journal_id && (
-                    <Link to="/transactions/$transactionId" params={{ transactionId: it.journal_id }} className="text-primary">
+                    <Link to="/transactions/$transactionId" params={{ transactionId: it.journal_id }} className="text-fg-brand">
                       {it.journal_id}
                     </Link>
                   )}
@@ -288,38 +288,38 @@ function Workpaper({ x, asOf, onChange }) {
     }
   }
   return (
-    <div className="mt-2 rounded-sm border border-border/70 bg-secondary/20 px-3 py-2">
+    <div className="mt-2 rounded-sm border border-stroke-soft bg-screen px-3 py-2">
       {live && (
-        <table className="w-full font-mono text-[10.5px] tabular">
+        <table className="w-full text-caption tabular">
           <tbody>
             <tr><td>Statement</td><td className="text-right">{money(rc.statement, ccy)}</td></tr>
-            <tr className="text-muted-foreground"><td>+ in the ledger, not on the statement</td><td className="text-right">{money(rc.ledger_only, ccy)}</td></tr>
-            <tr className="text-muted-foreground"><td>− on the statement, not in the ledger</td><td className="text-right">{money(rc.statement_only, ccy)}</td></tr>
-            <tr className="border-t border-border/60"><td>Adjusted statement</td><td className="text-right">{money(rc.adjusted_statement, ccy)}</td></tr>
+            <tr className="text-fg-secondary"><td>+ in the ledger, not on the statement</td><td className="text-right">{money(rc.ledger_only, ccy)}</td></tr>
+            <tr className="text-fg-secondary"><td>− on the statement, not in the ledger</td><td className="text-right">{money(rc.statement_only, ccy)}</td></tr>
+            <tr className="border-t border-stroke-soft"><td>Adjusted statement</td><td className="text-right">{money(rc.adjusted_statement, ccy)}</td></tr>
             <tr><td>Ledger</td><td className="text-right">{money(rc.ledger, ccy)}</td></tr>
-            <tr className={rc.unexplained ? "text-destructive" : "text-primary"}><td>Unexplained</td><td className="text-right">{money(rc.unexplained, ccy)}</td></tr>
+            <tr className={rc.unexplained ? "text-negative-text" : "text-fg-brand"}><td>Unexplained</td><td className="text-right">{money(rc.unexplained, ccy)}</td></tr>
           </tbody>
         </table>
       )}
       {rc.items.length > 0 && (
         <div className="mt-2 overflow-x-auto">
-        <table className="w-full font-mono text-[10px] tabular">
+        <table className="w-full text-caption tabular">
           <tbody>
             {rc.items.map((it) => (
-              <tr key={it.id} className="border-t border-border/60 align-top">
+              <tr key={it.id} className="border-t border-stroke-soft align-top">
                 <td className="py-1 pr-2">
                   {it.generated ? "unmatched" : it.id}
-                  {(it.overdue || it.stale) && <span className="ml-1 text-[hsl(32_60%_30%)]">{it.overdue ? "overdue" : "old"}</span>}
+                  {(it.overdue || it.stale) && <span className="ml-1 text-warning-text">{it.overdue ? "overdue" : "old"}</span>}
                 </td>
-                <td className="py-1 pr-2 font-sans text-muted-foreground">
+                <td className="py-1 pr-2 font-sans text-fg-secondary">
                   {CATS[it.category]?.[1] || it.category} · {it.reference || ""} · {it.reason} · {it.age_days}d{it.expected_clear ? ` · clears by ${it.expected_clear}` : ""}
                 </td>
                 <td className="py-1 text-right">{money(it.amount, ccy)}</td>
                 <td className="py-1 pl-2 text-right">
                   {it.generated ? (
-                    <Link to="/matching" search={{ rec: x.rec, as_of: asOf }} className="text-primary">match</Link>
+                    <Link to="/matching" search={{ rec: x.rec, as_of: asOf }} className="text-fg-brand">match</Link>
                   ) : (
-                    <button type="button" onClick={() => clear(it)} className="text-primary">clear</button>
+                    <button type="button" onClick={() => clear(it)} className="text-fg-brand">clear</button>
                   )}
                 </td>
               </tr>
@@ -329,16 +329,16 @@ function Workpaper({ x, asOf, onChange }) {
         </div>
       )}
       {(x.suggested_items || []).map((sg, i) => (
-        <p key={i} className="mt-1 flex items-center justify-between gap-2 text-[10.5px]">
-          <span className="text-[hsl(32_60%_30%)]">{sg.reason} ({money(sg.amount, ccy)})</span>
-          <button type="button" onClick={() => setAdding(sg)} className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-primary">raise</button>
+        <p key={i} className="mt-1 flex items-center justify-between gap-2 text-caption">
+          <span className="text-warning-text">{sg.reason} ({money(sg.amount, ccy)})</span>
+          <button type="button" onClick={() => setAdding(sg)} className="text-caption text-fg-brand">raise</button>
         </p>
       ))}
       {adding ? (
         <ItemForm rec={x.rec} ccy={ccy} asOf={asOf} initial={adding} onDone={() => (setAdding(null), onChange())} onCancel={() => setAdding(null)} />
       ) : (
         live && (
-          <button type="button" onClick={() => setAdding({})} className="mt-1.5 font-mono text-[9.5px] uppercase tracking-[0.14em] text-primary">
+          <button type="button" onClick={() => setAdding({})} className="mt-1.5 text-caption text-fg-brand">
             + Reconciling item
           </button>
         )
@@ -362,7 +362,7 @@ function ItemForm({ rec, ccy, asOf, initial, onDone, onCancel }) {
     }
   }
   return (
-    <form onSubmit={save} className="mt-2 grid gap-2 text-[11px] sm:grid-cols-2">
+    <form onSubmit={save} className="mt-2 grid gap-2 text-caption sm:grid-cols-2">
       <select value={f.category} onChange={set("category")} className="field">
         {Object.entries(CATS).map(([k, [, l]]) => (
           <option key={k} value={k}>{l}</option>
@@ -375,12 +375,12 @@ function ItemForm({ rec, ccy, asOf, initial, onDone, onCancel }) {
       <AmountInput value={f.amount} onChange={(v) => setF((x) => ({ ...x, amount: v }))} signed placeholder={`Amount (${ccy}), signed`} className="field" />
       <input value={f.reference} onChange={set("reference")} placeholder="Reference (trade / journal / statement)" className="field" />
       <input value={f.reason} onChange={set("reason")} placeholder="Reason and who is dealing with it" className="field sm:col-span-2" />
-      <label className="flex flex-wrap items-center gap-2 sm:col-span-2 text-muted-foreground">
+      <label className="flex flex-wrap items-center gap-2 sm:col-span-2 text-fg-secondary">
         Expected to clear by <input type="date" value={f.expected_clear} onChange={set("expected_clear")} className="field" />
       </label>
       <div className="flex gap-2 sm:col-span-2">
         <button type="submit" className="btn btn-primary">Raise for {asOf}</button>
-        <button type="button" onClick={onCancel} className="btn btn-ghost">Cancel</button>
+        <button type="button" onClick={onCancel} className="btn btn-tertiary">Cancel</button>
       </div>
     </form>
   );

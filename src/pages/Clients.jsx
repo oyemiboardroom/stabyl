@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pencil, Plus, X } from "lucide-react";
+import { Pencil, Plus, X } from "@/components/ui/icons";
 import { api } from "@/lib/api";
 import { notify } from "@/lib/toast";
 import { Panel, PageHeader, Tabs, Loading } from "@/components/Panel";
@@ -58,7 +58,7 @@ export default function Clients() {
                 { value: "all", label: "All" },
               ]}
             />
-            <button type="button" className="btn btn-ghost" onClick={() => setView("agents")}>
+            <button type="button" className="btn btn-tertiary" onClick={() => setView("agents")}>
               Agents ({agents.length})
             </button>
             <button type="button" className="btn btn-primary" onClick={() => setEditing("new")}>
@@ -85,12 +85,12 @@ export default function Clients() {
         {!rows ? (
           <Loading />
         ) : !rows.length ? (
-          <p className="p-5 text-[12.5px] text-muted-foreground">No {status === "all" ? "" : status} clients.</p>
+          <p className="p-5 text-body text-fg-secondary">No {status === "all" ? "" : status} clients.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] border-collapse text-[12.5px]">
+            <table className="w-full min-w-[860px] border-collapse text-body">
               <thead>
-                <tr className="border-b border-border bg-secondary/40 text-left">
+                <tr className="border-b border-stroke-mild bg-screen text-left">
                   <th className="th">ID</th>
                   <th className="th">Name</th>
                   <th className="th">Status</th>
@@ -107,25 +107,25 @@ export default function Clients() {
               </thead>
               <tbody>
                 {rows.map((c) => (
-                  <tr key={c.id} className="border-b border-border/60 last:border-0">
-                    <td className="px-4 py-2.5 font-mono text-[11.5px]">{c.id}</td>
+                  <tr key={c.id} className="border-b border-stroke-soft last:border-0">
+                    <td className="px-4 py-2.5 text-caption">{c.id}</td>
                     <td className="px-4 py-2.5">{c.name}</td>
                     <td className="px-4 py-2.5">
-                      <span className={`border px-1.5 py-[2px] font-mono text-[10px] uppercase tracking-[0.1em] ${c.status === "active" ? "tone-ok" : "tone-warn"}`}>{c.status}</span>
+                      <span className={`tag ${c.status === "active" ? "tone-ok" : "tone-warn"}`}>{c.status}</span>
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-[11.5px]">{[c.default_route, c.default_corridor].filter(Boolean).join(" · ") || "—"}</td>
+                    <td className="px-4 py-2.5 text-caption">{[c.default_route, c.default_corridor].filter(Boolean).join(" · ") || "—"}</td>
                     <td className="px-4 py-2.5">{c.email || "—"}</td>
                     <td className="px-4 py-2.5">{c.phone || "—"}</td>
-                    <td className="px-4 py-2.5 font-mono text-[11.5px]">{c.pro_role === "ATRIUM" ? "none (Atrium)" : c.trading_fee_bps !== null && c.trading_fee_bps !== undefined ? `${c.trading_fee_bps} bps` : "default"}</td>
-                    <td className="px-4 py-2.5 font-mono text-[11.5px]">{c.credit_enabled ? `Up to ${usd(c.credit_limit_usd)}` : "—"}</td>
-                    <td className="px-4 py-2.5 text-[12px]" title={agentOf(c.agent_id) ? terms(agentOf(c.agent_id)) : ""}>{c.agent_id ? agentOf(c.agent_id)?.name || c.agent_id : "—"}</td>
-                    <td className="px-4 py-2.5 text-right font-mono tabular">{c.trades}</td>
-                    <td className="px-4 py-2.5 font-mono text-[11.5px]">{c.last_activity || "—"}</td>
+                    <td className="px-4 py-2.5 text-caption">{c.pro_role === "ATRIUM" ? "none (Atrium)" : c.trading_fee_bps !== null && c.trading_fee_bps !== undefined ? `${c.trading_fee_bps} bps` : "default"}</td>
+                    <td className="px-4 py-2.5 text-caption">{c.credit_enabled ? `Up to ${usd(c.credit_limit_usd)}` : "—"}</td>
+                    <td className="px-4 py-2.5 text-caption" title={agentOf(c.agent_id) ? terms(agentOf(c.agent_id)) : ""}>{c.agent_id ? agentOf(c.agent_id)?.name || c.agent_id : "—"}</td>
+                    <td className="px-4 py-2.5 text-right tabular">{c.trades}</td>
+                    <td className="px-4 py-2.5 text-caption">{c.last_activity || "—"}</td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                      <button type="button" className="btn btn-ghost !px-2 !py-1 !text-[11px]" onClick={() => setEditing(c)}>
+                      <button type="button" className="btn btn-tertiary !px-2 !py-1 !text-caption" onClick={() => setEditing(c)}>
                         <Pencil className="h-3 w-3" /> Edit
                       </button>{" "}
-                      <button type="button" className="btn btn-ghost !px-2 !py-1 !text-[11px]" onClick={() => setActive(c, c.status !== "active")}>
+                      <button type="button" className="btn btn-tertiary !px-2 !py-1 !text-caption" onClick={() => setActive(c, c.status !== "active")}>
                         {c.status === "active" ? "Deactivate" : "Reactivate"}
                       </button>
                     </td>
@@ -163,7 +163,7 @@ function ClientForm({ client, agents, onClose, onSaved }) {
       eyebrow={client ? `Editing ${client.id}` : "New client"}
       title={client ? client.name : "Add a client"}
       action={
-        <button type="button" className="btn btn-ghost" onClick={onClose}>
+        <button type="button" className="btn btn-tertiary" onClick={onClose}>
           <X className="h-3.5 w-3.5" /> Close
         </button>
       }
@@ -215,7 +215,7 @@ function ClientForm({ client, agents, onClose, onSaved }) {
           </select>
         </Field>
         <Field label="Credit-backed orders (Stabyl Pro)">
-          <label className="flex h-[34px] items-center gap-2 text-[12.5px]">
+          <label className="flex h-[34px] items-center gap-2 text-body">
             <input type="checkbox" checked={f.credit_enabled} onChange={(e) => setF({ ...f, credit_enabled: e.target.checked })} /> Privilege: may trade before funding
           </label>
         </Field>
@@ -228,7 +228,7 @@ function ClientForm({ client, agents, onClose, onSaved }) {
           </button>
         </div>
       </div>
-      <p className="px-5 pb-4 text-[11px] text-muted-foreground">
+      <p className="px-5 pb-4 text-caption text-fg-secondary">
         {client ? "The ID doesn't change. Past journals keep the name they were staged with." : "The ID (CL-nnnn) is assigned when the client is added."}
       </p>
     </Panel>
@@ -255,7 +255,7 @@ function Agents({ agents, reload, onBack }) {
         description="Agents who introduce OTC clients. A client attached to an agent (on the client list) earns it commission on each conversion (C3): a percentage of the C3's spread + fee (40110 + 40120), or a flat naira amount per USD of the payout (0.5 = 50 kobo). It accrues to 20130 Agent Commissions Payable, and is paid per trade from the tracker's Pay button (AC), by Settyl, less WHT (20170). Each C3 keeps the terms it was booked with, so a change applies to later conversions. An inactive agent earns nothing on new conversions."
         actions={
           <div className="flex items-center gap-3">
-            <button type="button" className="btn btn-ghost" onClick={onBack}>
+            <button type="button" className="btn btn-tertiary" onClick={onBack}>
               ← Clients
             </button>
             <button type="button" className="btn btn-primary" onClick={() => setEditing("new")}>
@@ -277,12 +277,12 @@ function Agents({ agents, reload, onBack }) {
       )}
       <Panel eyebrow={`${agents.length} agent(s)`} title="Agents">
         {!agents.length ? (
-          <p className="p-5 text-[12.5px] text-muted-foreground">No agents yet.</p>
+          <p className="p-5 text-body text-fg-secondary">No agents yet.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] border-collapse text-[12.5px]">
+            <table className="w-full min-w-[760px] border-collapse text-body">
               <thead>
-                <tr className="border-b border-border bg-secondary/40 text-left">
+                <tr className="border-b border-stroke-mild bg-screen text-left">
                   <th className="th">ID</th>
                   <th className="th">Name</th>
                   <th className="th">Status</th>
@@ -294,20 +294,20 @@ function Agents({ agents, reload, onBack }) {
               </thead>
               <tbody>
                 {agents.map((a) => (
-                  <tr key={a.id} className="border-b border-border/60 last:border-0">
-                    <td className="px-4 py-2.5 font-mono text-[11.5px]">{a.id}</td>
+                  <tr key={a.id} className="border-b border-stroke-soft last:border-0">
+                    <td className="px-4 py-2.5 text-caption">{a.id}</td>
                     <td className="px-4 py-2.5">{a.name}</td>
                     <td className="px-4 py-2.5">
-                      <span className={`border px-1.5 py-[2px] font-mono text-[10px] uppercase tracking-[0.1em] ${a.status === "active" ? "tone-ok" : "tone-warn"}`}>{a.status}</span>
+                      <span className={`tag ${a.status === "active" ? "tone-ok" : "tone-warn"}`}>{a.status}</span>
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-[11.5px]">{terms(a)}</td>
-                    <td className="px-4 py-2.5 text-[12px]">{a.clients?.length ? a.clients.map((c) => c.name).join(", ") : "—"}</td>
+                    <td className="px-4 py-2.5 text-caption">{terms(a)}</td>
+                    <td className="px-4 py-2.5 text-caption">{a.clients?.length ? a.clients.map((c) => c.name).join(", ") : "—"}</td>
                     <td className="px-4 py-2.5">{[a.email, a.phone].filter(Boolean).join(" · ") || "—"}</td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                      <button type="button" className="btn btn-ghost !px-2 !py-1 !text-[11px]" onClick={() => setEditing(a)}>
+                      <button type="button" className="btn btn-tertiary !px-2 !py-1 !text-caption" onClick={() => setEditing(a)}>
                         <Pencil className="h-3 w-3" /> Edit
                       </button>{" "}
-                      <button type="button" className="btn btn-ghost !px-2 !py-1 !text-[11px]" onClick={() => setActive(a, a.status !== "active")}>
+                      <button type="button" className="btn btn-tertiary !px-2 !py-1 !text-caption" onClick={() => setActive(a, a.status !== "active")}>
                         {a.status === "active" ? "Deactivate" : "Reactivate"}
                       </button>
                     </td>
@@ -343,7 +343,7 @@ function AgentForm({ agent, onClose, onSaved }) {
       eyebrow={agent ? `Editing ${agent.id}` : "New agent"}
       title={agent ? agent.name : "Add an agent"}
       action={
-        <button type="button" className="btn btn-ghost" onClick={onClose}>
+        <button type="button" className="btn btn-tertiary" onClick={onClose}>
           <X className="h-3.5 w-3.5" /> Close
         </button>
       }
@@ -376,7 +376,7 @@ function AgentForm({ agent, onClose, onSaved }) {
           </button>
         </div>
       </div>
-      <p className="px-5 pb-4 text-[11px] text-muted-foreground">{agent ? "A new rate applies to conversions (C3) staged from now on; booked commission keeps its terms." : "The ID (AG-nnn) is assigned when the agent is added."}</p>
+      <p className="px-5 pb-4 text-caption text-fg-secondary">{agent ? "A new rate applies to conversions (C3) staged from now on; booked commission keeps its terms." : "The ID (AG-nnn) is assigned when the agent is added."}</p>
     </Panel>
   );
 }
@@ -384,7 +384,7 @@ function AgentForm({ agent, onClose, onSaved }) {
 function Field({ label, children }) {
   return (
     <label className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-caption text-fg-secondary">{label}</span>
       {children}
     </label>
   );

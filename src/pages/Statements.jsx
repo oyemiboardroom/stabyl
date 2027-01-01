@@ -1,7 +1,7 @@
 import { useState } from "react";
 import AmountInput from "@/components/AmountInput";
 import { Link, useSearch } from "@tanstack/react-router";
-import { Trash2 } from "lucide-react";
+import { Trash2 } from "@/components/ui/icons";
 import { useApi } from "@/lib/useApi";
 import { api } from "@/lib/api";
 import { notify } from "@/lib/toast";
@@ -85,13 +85,13 @@ export default function Statements() {
         actions={
           <>
             <label className="block">
-              <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">As of</span>
+              <span className="mb-1 block text-caption text-fg-secondary">As of</span>
               <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="field" />
             </label>
-            <Link to="/matching" search={{ as_of: asOf }} className="btn btn-ghost">
+            <Link to="/matching" search={{ as_of: asOf }} className="btn btn-tertiary">
               Matching
             </Link>
-            <Link to="/controls" className="btn btn-ghost">
+            <Link to="/controls" className="btn btn-tertiary">
               Controls
             </Link>
           </>
@@ -107,16 +107,16 @@ export default function Statements() {
       ) : (
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-6">
-          <Panel eyebrow={asOf} title="Needed for the reconciliations" bodyClassName="divide-y divide-border">
+          <Panel eyebrow={asOf} title="Needed for the reconciliations" bodyClassName="divide-y divide-stroke-soft">
             <ErrorNote error={needed.error} />
             {!needed.data ? (
               <Loading />
             ) : (
               needed.data.needed.map((n, i) => (
-                <button key={i} type="button" onClick={() => pick(n)} className="flex w-full items-center justify-between gap-3 px-5 py-2.5 text-left hover:bg-secondary/40">
-                  <span className="text-[12px]">
+                <button key={i} type="button" onClick={() => pick(n)} className="flex w-full items-center justify-between gap-3 px-5 py-2.5 text-left hover:bg-neutral">
+                  <span className="text-caption">
                     {n.label}
-                    <span className="ml-2 font-mono text-[10.5px] text-muted-foreground">{n.source || n.account}</span>
+                    <span className="ml-2 text-caption text-fg-secondary">{n.source || n.account}</span>
                   </span>
                   <StatusBadge status={n.keyed ? "pass" : "fail"} label={n.keyed ? n.keyed : "Missing"} />
                 </button>
@@ -124,30 +124,30 @@ export default function Statements() {
             )}
           </Panel>
 
-          <Panel eyebrow={asOf} title="Keyed statements" bodyClassName="divide-y divide-border">
+          <Panel eyebrow={asOf} title="Keyed statements" bodyClassName="divide-y divide-stroke-soft">
             {!list.data ? (
               <Loading />
             ) : !list.data.data.length ? (
-              <p className="px-5 py-4 text-[12px] text-muted-foreground">Nothing keyed for this date.</p>
+              <p className="px-5 py-4 text-caption text-fg-secondary">Nothing keyed for this date.</p>
             ) : (
               list.data.data.map((s) => (
                 <div key={s.id} className="flex items-start justify-between gap-3 px-5 py-3">
                   <div>
-                    <p className="text-[12.5px]">
-                      {types.data?.[s.type]?.label || s.type} · <span className="font-mono">{s.source}</span>
-                      {s.account && <span className="font-mono text-muted-foreground"> ({s.account})</span>}
+                    <p className="text-body">
+                      {types.data?.[s.type]?.label || s.type} · <span className="tabular">{s.source}</span>
+                      {s.account && <span className="text-fg-secondary"> ({s.account})</span>}
                     </p>
-                    <p className="mt-0.5 font-mono text-[11px] tabular">
+                    <p className="mt-0.5 text-caption tabular">
                       {formatNumber(s.balance, 2)} {s.currency}
                       {s.interest != null && ` · interest ${formatNumber(s.interest, 2)}`}
                       {s.items && ` · ${s.items.length} item(s)`}
                     </p>
-                    <p className="mt-0.5 text-[10.5px] text-muted-foreground">
+                    <p className="mt-0.5 text-caption text-fg-secondary">
                       {s.id} · {s.entered_by}, {formatDateTime(s.entered_at)}
                       {s.reference && ` · ${s.reference}`}
                     </p>
                   </div>
-                  <button type="button" onClick={() => remove(s.id)} className="btn btn-ghost" title="Delete">
+                  <button type="button" onClick={() => remove(s.id)} className="btn btn-tertiary" title="Delete">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -157,7 +157,7 @@ export default function Statements() {
         </div>
 
         <Panel eyebrow="Key in" title="Add a statement">
-          <form onSubmit={save} className="space-y-3 px-5 py-4 text-[12px]">
+          <form onSubmit={save} className="space-y-3 px-5 py-4 text-caption">
             <Field label="Type">
               <select value={form.type} onChange={set("type")} className="field w-full">
                 {Object.entries(types.data || {}).map(([k, t]) => (
@@ -217,8 +217,8 @@ export default function Statements() {
             )}
             {spec?.items && (
               <Field label="Items: paste CSV, one “ticket / trade ID, amount” per line">
-                <textarea value={form.items} onChange={set("items")} rows={5} className="field w-full font-mono" placeholder={"trade_id,amount\nTRD-20261208-0051,34482.76"} />
-                {form.items.trim() && <p className="mt-1 text-[10.5px] text-muted-foreground">{parseItems(form.items).length} item(s) read</p>}
+                <textarea value={form.items} onChange={set("items")} rows={5} className="field w-full" placeholder={"trade_id,amount\nTRD-20261208-0051,34482.76"} />
+                {form.items.trim() && <p className="mt-1 text-caption text-fg-secondary">{parseItems(form.items).length} item(s) read</p>}
               </Field>
             )}
             <Field label="Reference (optional)">
@@ -227,7 +227,7 @@ export default function Statements() {
             <button type="submit" className="btn btn-primary w-full justify-center">
               Save for {asOf}
             </button>
-            <p className="text-[10.5px] text-muted-foreground">A second statement for the same source and date replaces the first.</p>
+            <p className="text-caption text-fg-secondary">A second statement for the same source and date replaces the first.</p>
           </form>
         </Panel>
       </div>
@@ -239,7 +239,7 @@ export default function Statements() {
 function Field({ label, children }) {
   return (
     <label className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-caption text-fg-secondary">{label}</span>
       {children}
     </label>
   );

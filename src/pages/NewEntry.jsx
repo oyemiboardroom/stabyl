@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { AlertTriangle, CheckCircle2, Send, Braces, ListChecks } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Send, Braces, ListChecks } from "@/components/ui/icons";
 import { api } from "@/lib/api";
 import { useMeta } from "@/lib/meta";
 import { notify } from "@/lib/toast";
@@ -62,14 +62,14 @@ const orderLayout = (code, p) => {
 const STARTS_TRADE = ["otc.rate_agreed", "otc.client_deposit"];
 // What a choice means, shown beside the code in the dropdown (the payload keeps the code)
 const OPTION_LABELS = {
-  account: { BRIDGE: "Bridge balance (10330)", AUGUSTUS: "Augustus FBO (10450)" },
+  account: { BRIDGE: "Bridge balance (10330)", AUGUSTUS: "Augustus FBO (10451)" },
   to_account: { 10323: "DFNS wallet – OUSD (10323)", 10325: "Bridge wallets – OUSD (10325)" },
   holder: { CLIENT: "Client funds", OWN: "Stabyl's own" },
   funded_from: { EXTERNAL: "New funds from outside (into client money)", BALANCE: "From the client's Stabyl Pro balance (21110)" },
   received_into: { KONGAPAY: "KongaPay (10130)", WEMA: "Wema (10140)", PROVIDUS: "Providus (10141)", KONGAPAY_DIRECT: "KongaPay direct (11110)" },
   from: { WEMA: "Wema (10140)", PROVIDUS: "Providus (10141)", KONGAPAY_DIRECT: "KongaPay direct (11110)" },
   payee: { BENEFICIARY: "The beneficiary", CLIENT: "The client" },
-  payment_rail: { WIRE: "Wire", SWIFT: "SWIFT", ACH: "Next-day ACH", FEDNOW: "FedNow", FPS: "GBP Faster Payments" },
+  payment_rail: { WIRE: "Wire", SWIFT: "SWIFT", ACH: "Next-day ACH", FEDNOW: "FedNow", FPS: "GBP Faster Payments", ACH_SAMEDAY: "Same-day ACH (Augustus)", FEDWIRE: "Fedwire (Augustus)", RTP: "RTP (Augustus)", ONCHAIN_USDC: "On-chain USDC (Augustus)", BOOK: "Book transfer (Augustus)" },
 };
 // The rule's list for a field: an array, null for a free-text field, undefined for the full list
 const optionsFor = (rule, key) => (rule?.options && key in rule.options ? rule.options[key] : undefined);
@@ -725,7 +725,7 @@ function NewEntryForm({ search }) {
           <Panel eyebrow="Envelope" title="Event header">
             <div className="grid gap-3 p-5 sm:grid-cols-2">
               <Field label="external_id (idempotency key)">
-                <input value={externalId} onChange={(e) => setExternalId(e.target.value)} disabled={!!editing} className="field w-full font-mono" />
+                <input value={externalId} onChange={(e) => setExternalId(e.target.value)} disabled={!!editing} className="field w-full" />
               </Field>
               <Field label="value_date (posting date)">
                 <input type="date" value={valueDate} onChange={(e) => setValueDate(e.target.value)} className="field w-full" />
@@ -738,26 +738,26 @@ function NewEntryForm({ search }) {
               eyebrow="Payload"
               title={rule ? rule.title : "Event"}
               action={
-                <button type="button" onClick={() => setJsonMode((v) => !v)} className="btn btn-ghost">
+                <button type="button" onClick={() => setJsonMode((v) => !v)} className="btn btn-tertiary">
                   {jsonMode ? <ListChecks className="h-3.5 w-3.5" /> : <Braces className="h-3.5 w-3.5" />} {jsonMode ? "Form" : "JSON"}
                 </button>
               }
             >
               <div className="space-y-4 p-5">
                 {only && !editing && rule && (
-                  <div className="flex items-start justify-between gap-3 rounded-sm border border-border bg-secondary/30 p-3">
+                  <div className="flex items-start justify-between gap-3 rounded-sm border border-stroke-mild bg-screen p-3">
                     <div>
                       <p className="eyebrow">Next step from the OTC tracker</p>
-                      <p className="mt-1 text-[14px] font-medium tracking-tight">
+                      <p className="mt-1 text-body font-medium">
                         {rule.step} · {rule.title}
                       </p>
-                      <p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">
+                      <p className="mt-0.5 text-caption text-fg-secondary">
                         {search.trade}
                         {search.fill && Number(search.fill) > 1 && code !== "otc.conversion_executed" ? ` · fill ${search.fill}` : ""}
                       </p>
-                      {missed && <p className="mt-1.5 text-[11px] text-destructive">This trade has nothing open for this step any more: refresh the tracker.</p>}
+                      {missed && <p className="mt-1.5 text-caption text-negative-text">This trade has nothing open for this step any more: refresh the tracker.</p>}
                     </div>
-                    <Link to="/trades" className="btn btn-ghost shrink-0 !py-1 !text-[11px]">
+                    <Link to="/trades" className="btn btn-tertiary shrink-0 !py-1 !text-caption">
                       Back to tracker
                     </Link>
                   </div>
@@ -774,7 +774,7 @@ function NewEntryForm({ search }) {
                             const first = p.value === "OTC" ? rules?.find((r) => r.code === "otc.rate_agreed") : rules?.find((r) => r.product === p.value);
                             if (first) setCode(first.code);
                           }}
-                          className={`btn ${product === p.value ? "btn-primary" : "btn-ghost"} !px-2.5 !py-1 !text-[11px]`}
+                          className={`btn ${product === p.value ? "btn-primary" : "btn-tertiary"} !px-2.5 !py-1 !text-caption`}
                         >
                           {p.label}
                         </button>
@@ -802,8 +802,8 @@ function NewEntryForm({ search }) {
                   <Loading />
                 ) : jsonMode ? (
                   <div>
-                    <textarea value={jsonText} onChange={(e) => onJson(e.target.value)} spellCheck={false} rows={16} className="w-full rounded-sm border border-input bg-background p-3 font-mono text-[11.5px] leading-relaxed outline-none focus:border-primary" />
-                    {jsonError && <p className="mt-1 text-[11px] text-destructive">{jsonError}</p>}
+                    <textarea value={jsonText} onChange={(e) => onJson(e.target.value)} spellCheck={false} rows={16} className="w-full rounded-sm border border-stroke-mild bg-screen p-3 text-caption leading-relaxed outline-none focus:border-stroke-focus" />
+                    {jsonError && <p className="mt-1 text-caption text-negative-text">{jsonError}</p>}
                   </div>
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -852,7 +852,7 @@ function NewEntryForm({ search }) {
                       ) : CREDIT_STEPS.includes(code) && key === "trade_ref" ? (
                         <Field key={key} label="credit-backed order *">
                           {!orders ? (
-                            <p className="field flex w-full items-center text-muted-foreground">Loading orders…</p>
+                            <p className="field flex w-full items-center text-fg-secondary">Loading orders…</p>
                           ) : (
                             <select value={payload.trade_ref || ""} onChange={(e) => pickOrder(e.target.value)} className="field w-full">
                               <option value="">{orders.length ? "— pick the order —" : "— no open credit-backed orders —"}</option>
@@ -884,34 +884,34 @@ function NewEntryForm({ search }) {
                         </Field>
                       ) : t7Spot && key === "amount" ? (
                         <Field key={key} label="amount (owed, from the T1)">
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload.amount) ? formatMoney(Number(payload.amount), payload.asset) : "—"}</p>
+                          <p className="field flex w-full items-center justify-end bg-screen tabular">{hasValue(payload.amount) ? formatMoney(Number(payload.amount), payload.asset) : "—"}</p>
                         </Field>
                       ) : t7Spot && key === "execution_rate" ? (
                         <PayloadField key={key} name={key} label={`execution_rate${t7Pair ? ` (${t7Pair})` : ""} *`} value={payload[key]} sample={1} onChange={(v) => setField(key, v)} />
                       ) : t7Spot && key === "sold_amount" ? (
                         <Field key={key} label={`sold_amount (${payload.reserved_asset} paid to the counterparty)`}>
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(t7Sold) ? formatMoney(Number(t7Sold), payload.reserved_asset) : "—"}</p>
+                          <p className="field flex w-full items-center justify-end bg-screen tabular">{hasValue(t7Sold) ? formatMoney(Number(t7Sold), payload.reserved_asset) : "—"}</p>
                         </Field>
                       ) : code === "pro.order_match" && (key === "buyer_name" || key === "seller_name") ? null /* the picker shows the name and sets it */ : code === "pro.order_match" && key === "counterparty" ? null /* from the two sides (server) */ : code === "pro.order_match" && key === "quote_amount" ? null /* derived: base_amount × quote_rate, in the preview */ : code === "pro.order_match" && key === "quote_rate" ? (
                         <PayloadField key={key} name={key} label={`quote_rate (per ${payload.base_asset || "base"}) *`} value={payload[key]} sample={rule?.sample?.[key]} onChange={(v) => setField(key, v)} />
                       ) : key === "client_name" && knownClient ? (
                         <Field key={key} label="client_name (from the client list)">
-                          <p className="field flex w-full items-center bg-secondary/40">{knownClient.name}</p>
+                          <p className="field flex w-full items-center bg-screen">{knownClient.name}</p>
                         </Field>
                       ) : DEV_FEE_USD[code] && (key === "developer_fee" || key === "amount_credited") ? (
                         <Field key={key} label={key === "developer_fee" ? `developer_fee (${devFeeBps} bps of ${DEV_FEE_USD[code]})` : `amount_credited (${DEV_FEE_USD[code]} − developer_fee)`}>
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload[key]) ? formatMoney(Number(payload[key]), payload.asset || "USD") : "—"}</p>
+                          <p className="field flex w-full items-center justify-end bg-screen tabular">{hasValue(payload[key]) ? formatMoney(Number(payload[key]), payload.asset || "USD") : "—"}</p>
                         </Field>
                       ) : key === "amount_received" && code === "otc.offramp_received" ? (
                         <PayloadField key={key} name={key} label={!offTerms ? "amount_received (USDT) *" : offTerms.topup ? `amount_received (USDT top-up; ${formatMoney(offTerms.short_open, "USD")} short) *` : `amount_received (USDT; due ${formatMoney(offTerms.due, "USD").replace("$", "")} = ${formatMoney(offTerms.destination, "USD")} + fee ${formatMoney(offTerms.fee, "USD")}) *`} value={payload[key]} sample={0} onChange={(v) => setField(key, v)} />
                       ) : code === "otc.offramp_received" && (key === "destination_amount" || key === "fee_pct") && (o2Terms || offTerms?.topup) ? (
                         offTerms?.topup ? null /* a top-up clears the shortfall: the terms don't apply */ : key === "fee_pct" ? (
                           <Field key={key} label="fee_pct (from the O1)">
-                            <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{o2Terms.pct}%</p>
+                            <p className="field flex w-full items-center justify-end bg-screen tabular">{o2Terms.pct}%</p>
                           </Field>
                         ) : (
                           <Field key={key} label={o2Dest < o2Terms.destination - 0.005 ? `destination_amount (USD, pro rata of ${formatMoney(o2Terms.destination, "USD")})` : "destination_amount (USD, from the O1)"}>
-                            <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{formatMoney(o2Dest, "USD")}</p>
+                            <p className="field flex w-full items-center justify-end bg-screen tabular">{formatMoney(o2Dest, "USD")}</p>
                           </Field>
                         )
                       ) : key === "amount" && sweepAsset && sweepable ? (
@@ -920,25 +920,25 @@ function NewEntryForm({ search }) {
                         <PayloadField key={key} name={key} label={`destination_amount (${c1Dest}) *`} value={payload[key]} sample={rule?.sample?.[key]} onChange={(v) => setField(key, v)} />
                       ) : key === "principal_ngn" && c1Derived ? (
                         <Field key={key} label={`principal_ngn (${c1Dest} × client rate)`}>
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{hasValue(payload.principal_ngn) ? formatMoney(Number(payload.principal_ngn), "NGN") : "—"}</p>
+                          <p className="field flex w-full items-center justify-end bg-screen tabular">{hasValue(payload.principal_ngn) ? formatMoney(Number(payload.principal_ngn), "NGN") : "—"}</p>
                         </Field>
                       ) : fillRow && FILL_DIMS.includes(key) ? (
                         <Field key={key} label={`${key} (from fill ${fillRow.fill})`}>
-                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{(key === "variant" ? fillRow.variant : key === "route" ? fillRow.route : fillRow.corridor) || "—"}</p>
+                          <p className="field flex w-full items-center bg-screen">{(key === "variant" ? fillRow.variant : key === "route" ? fillRow.route : fillRow.corridor) || "—"}</p>
                         </Field>
                       ) : swapLocked && (key === "from_asset" || key === "to_asset") ? (
                         <Field key={key} label={key === "from_asset" ? `from_asset (the fill holds ${fillRow.next_swap.from})` : `to_asset (the next leg, ${fillRow.next_swap.from} → ${fillRow.next_swap.to})`}>
-                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{key === "from_asset" ? fillRow.next_swap.from : fillRow.next_swap.to}</p>
+                          <p className="field flex w-full items-center bg-screen">{key === "from_asset" ? fillRow.next_swap.from : fillRow.next_swap.to}</p>
                         </Field>
                       ) : p2Fixed && (["route", "rail", "actual_buy_rate"].includes(key) || (key === "variant" && isB(p2Fixed.route))) && (key === "variant" || p2Fixed[key] != null) ? (
                         <Field key={key} label={key === "variant" ? "variant (route B, from the pre-funding, P2)" : `${key} (from the pre-funding, P2)`}>
-                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{key === "route" ? (isB(p2Fixed.route) ? "B" : p2Fixed.route) : key === "variant" ? p2Fixed.route.slice(2) : String(p2Fixed[key])}</p>
+                          <p className="field flex w-full items-center bg-screen">{key === "route" ? (isB(p2Fixed.route) ? "B" : p2Fixed.route) : key === "variant" ? p2Fixed.route.slice(2) : String(p2Fixed[key])}</p>
                         </Field>
                       ) : otcRoute && key === "route" ? (
                         <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} allowed={optionsFor(rule, "route")} />
                       ) : o2Fixed && (key === "variant" || key === "rail") ? (
                         <Field key={key} label={`${key === "rail" ? "LP (rail)" : "variant"} (from the first receipt)`}>
-                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{key === "variant" ? (o2Fixed.variant === "BANK" ? "AUGUSTUS" : o2Fixed.variant) : o2Fixed.rail}</p>
+                          <p className="field flex w-full items-center bg-screen">{key === "variant" ? (o2Fixed.variant === "BANK" ? "AUGUSTUS" : o2Fixed.variant) : o2Fixed.rail}</p>
                         </Field>
                       ) : isO2 && key === "variant" ? (
                         <VariantField key={key} payload={{ ...payload, route: "A" }} setFields={(f) => setFields({ ...f, ...(String(f.variant || "").toUpperCase() !== "LP" ? { rail: "" } : {}) })} allowed={optionsFor(rule, "variant")} routes={["A"]} />
@@ -946,27 +946,27 @@ function NewEntryForm({ search }) {
                         <VariantField key={key} payload={payload} setFields={setFields} allowed={optionsFor(rule, "variant")} routes={optionsFor(rule, "route")} />
                       ) : key === "corridor" && tradeCorr ? (
                         <Field key={key} label={`corridor (from ${tradeCorr.lock ? "the rate lock, C1" : "the first deposit"})`}>
-                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{tradeCorr.corridor}</p>
+                          <p className="field flex w-full items-center bg-screen">{tradeCorr.corridor}</p>
                         </Field>
                       ) : key === "corridor" && code === "otc.conversion_executed" && payload.corridor && new Set(pickedRows.map((r) => r.corridor).filter(Boolean)).size === 1 ? (
                         <Field key={key} label="corridor (from the deposit)">
-                          <p className="field flex w-full items-center bg-secondary/40 font-mono">{payload.corridor}</p>
+                          <p className="field flex w-full items-center bg-screen">{payload.corridor}</p>
                         </Field>
                       ) : (key === "client_sell_rate" || key === "quoted_buy_rate") && legRates(key) ? (
                         <Field key={key} label={`${key} (each client's rate lock, C1)`}>
-                          <p className="field flex w-full items-center bg-secondary/40 font-mono text-[11.5px] tabular">{legRates(key)}</p>
+                          <p className="field flex w-full items-center bg-screen text-caption tabular">{legRates(key)}</p>
                         </Field>
                       ) : key === "client_sell_rate" && lockRate ? (
                         <Field key={key} label="client_sell_rate (from the rate lock, C1)">
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockRate}</p>
+                          <p className="field flex w-full items-center justify-end bg-screen tabular">{lockRate}</p>
                         </Field>
                       ) : key === "quoted_buy_rate" && fill1Quote ? (
                         <Field key={key} label={`quoted_buy_rate (from fill 1, fill ${(pickedRows[0].converted.fills || 0) + 1} keeps it)`}>
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{fill1Quote}</p>
+                          <p className="field flex w-full items-center justify-end bg-screen tabular">{fill1Quote}</p>
                         </Field>
                       ) : key === "quoted_buy_rate" && lockQuote ? (
                         <Field key={key} label="quoted_buy_rate (from the rate lock, C1)">
-                          <p className="field flex w-full items-center justify-end bg-secondary/40 font-mono tabular">{lockQuote}</p>
+                          <p className="field flex w-full items-center justify-end bg-screen tabular">{lockQuote}</p>
                         </Field>
                       ) : (
                         <PayloadField key={key} name={key} value={payload[key]} sample={rule?.sample?.[key]} options={fieldOptions(rule, key, payload)} required={rule?.required?.includes(key) || (code === "otc.rate_agreed" && key === "principal_ngn" && !c1Dest) || (code === "otc.client_deposit" && key === "amount_ngn") || (isO2 && key === "rail")} onChange={(v) => setField(key, v)} />
@@ -1004,13 +1004,13 @@ function NewEntryForm({ search }) {
                 </div>
                 {Object.keys(mjDims).map((k) => (
                   <Field key={k} label={`${k} (all lines)`}>
-                    <input value={mjDims[k]} onChange={(e) => setMjDims({ ...mjDims, [k]: e.target.value.toUpperCase() })} className="field w-full font-mono" />
+                    <input value={mjDims[k]} onChange={(e) => setMjDims({ ...mjDims, [k]: e.target.value.toUpperCase() })} className="field w-full" />
                   </Field>
                 ))}
               </div>
-              <div className="border-t border-border">
+              <div className="border-t border-stroke-mild">
                 <LinesEditor lines={mjLines} accounts={companyAccounts} currency={lcy} onChange={setMjLines} />
-                <p className="px-4 pb-4 text-[11px] text-muted-foreground">Amounts are in each account's source currency (LCY where it has none). The engine translates at the BC daily rate.</p>
+                <p className="px-4 pb-4 text-caption text-fg-secondary">Amounts are in each account's source currency (LCY where it has none). The engine translates at the BC daily rate.</p>
               </div>
             </Panel>
           )}
@@ -1026,11 +1026,11 @@ function NewEntryForm({ search }) {
             action={
               preview &&
               (preview.valid ? (
-                <span className="inline-flex items-center gap-1.5 border tone-ok px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.12em]">
+                <span className="tag tone-ok text-caption">
                   <CheckCircle2 className="h-3 w-3" /> Valid · balanced
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 border tone-bad px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.12em]">
+                <span className="tag tone-bad text-caption">
                   <AlertTriangle className="h-3 w-3" /> {preview.errors.length} error(s)
                 </span>
               ))
@@ -1041,37 +1041,37 @@ function NewEntryForm({ search }) {
             ) : (
               <div>
                 {preview.errors.length > 0 && (
-                  <ul className="m-4 list-disc space-y-1 rounded-sm border tone-bad py-3 pl-8 pr-4 text-[12px]">
+                  <ul className="m-4 list-disc space-y-1 rounded-sm border tone-bad py-3 pl-8 pr-4 text-caption">
                     {preview.errors.map((e) => (
                       <li key={e}>{e}</li>
                     ))}
                   </ul>
                 )}
                 {preview.warnings?.map((w) => (
-                  <p key={w} className="mx-4 mt-3 rounded-sm border tone-warn px-3 py-2 text-[11.5px]">
+                  <p key={w} className="mx-4 mt-3 rounded-sm border tone-warn px-3 py-2 text-caption">
                     {w}
                   </p>
                 ))}
                 {preview.memo && (
-                  <dl className="mx-4 mt-4 grid gap-x-6 rounded-sm border border-border bg-secondary/30 px-4 py-2 sm:grid-cols-2">
+                  <dl className="mx-4 mt-4 grid gap-x-6 rounded-sm border border-stroke-mild bg-screen px-4 py-2 sm:grid-cols-2">
                     {preview.memo.rows.map(([k, v, ccy]) => (
-                      <div key={k} className="flex justify-between gap-3 py-1 text-[11.5px]">
-                        <dt className="text-muted-foreground">{k}</dt>
-                        <dd className="font-mono tabular">{typeof v === "number" ? formatMoney(v, ccy) : v}</dd>
+                      <div key={k} className="flex justify-between gap-3 py-1 text-caption">
+                        <dt className="text-fg-secondary">{k}</dt>
+                        <dd className="tabular">{typeof v === "number" ? formatMoney(v, ccy) : v}</dd>
                       </div>
                     ))}
                   </dl>
                 )}
                 {preview.valid && preview.memo_only && (
-                  <p className="mx-4 mt-3 rounded-sm border tone-info px-3 py-2 text-[11.5px]">Memo only: no G/L entry in any company. It is recorded so open locked quotes can be reported at month-end.</p>
+                  <p className="mx-4 mt-3 rounded-sm border tone-info px-3 py-2 text-caption">Memo only: no G/L entry in any company. It is recorded so open locked quotes can be reported at month-end.</p>
                 )}
                 {preview.documents.map((d) => (
-                  <div key={d.company} className="mt-4 border-t border-border first:border-t-0">
+                  <div key={d.company} className="mt-4 border-t border-stroke-mild first:border-t-0">
                     <div className="flex items-baseline justify-between px-4 py-3">
-                      <p className="text-[13px] font-medium tracking-tight">
-                        {d.company_name} <span className="font-mono text-[10px] text-muted-foreground">LCY {d.lcy}</span>
+                      <p className="text-body font-medium">
+                        {d.company_name} <span className="text-caption text-fg-secondary">LCY {d.lcy}</span>
                       </p>
-                      <span className="font-mono text-[10.5px] text-muted-foreground">{d.document_no}</span>
+                      <span className="text-caption text-fg-secondary">{d.document_no}</span>
                     </div>
                     <GlLinesTable lines={d.lines} currency={d.lcy} />
                   </div>
@@ -1081,10 +1081,10 @@ function NewEntryForm({ search }) {
           </Panel>
 
           <div className="flex flex-wrap items-center justify-end gap-3">
-            <span className="text-[11.5px] text-muted-foreground">{preview?.intercompany ? "Posts in two companies as one MEM intercompany journal. " : ""}Invalid events are still staged as Failed, so nothing is lost.</span>
-            {link && !picked.length && <span className="text-[11.5px] text-destructive">Pick the {link.label} this step settles.</span>}
-            {clientMode === "pick" && !payload.client_id && <span className="text-[11.5px] text-destructive">Pick the client.</span>}
-            {tradeMode === "existing" && !payload.trade_id && <span className="text-[11.5px] text-destructive">Pick the trade this step belongs to.</span>}
+            <span className="text-caption text-fg-secondary">{preview?.intercompany ? "Posts in two companies as one MEM intercompany journal. " : ""}Invalid events are still staged as Failed, so nothing is lost.</span>
+            {link && !picked.length && <span className="text-caption text-negative-text">Pick the {link.label} this step settles.</span>}
+            {clientMode === "pick" && !payload.client_id && <span className="text-caption text-negative-text">Pick the client.</span>}
+            {tradeMode === "existing" && !payload.trade_id && <span className="text-caption text-negative-text">Pick the trade this step belongs to.</span>}
             <button
               type="button"
               disabled={busy || (mode === "event" && !rule) || !!jsonError || (!!link && !picked.length) || (tradeMode === "existing" && !payload.trade_id) || (clientMode === "pick" && !payload.client_id)}
@@ -1096,7 +1096,7 @@ function NewEntryForm({ search }) {
           </div>
 
           {mode === "event" && rule && (
-            <p className="text-right font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+            <p className="text-right text-caption text-fg-secondary">
               {PRODUCT_LABELS[rule.product]} · guide step {rule.step} · entities {rule.entities.join(", ")}
             </p>
           )}
@@ -1142,13 +1142,13 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
   const stale = picked.filter((id) => !sources?.some((s) => s.id === id)); // e.g. the link of a journal being corrected
   const head = (
     <span>
-      Funded by ({link.label}) <span className="text-destructive">*</span>
+      Funded by ({link.label}) <span className="text-negative-text">*</span>
     </span>
   );
   if (!sources) return <Loading label="Loading open trades" />;
   if (!link.multi) {
     return (
-      <div className="rounded-sm border border-border bg-secondary/30 p-3">
+      <div className="rounded-sm border border-stroke-mild bg-screen p-3">
         <Field label={head}>
           <select value={picked[0] || ""} onChange={(e) => onPick(e.target.value ? [e.target.value] : [])} className="field w-full">
             <option value="">{sources.length ? `— pick the ${link.label} —` : `No open ${link.label}: stage it first`}</option>
@@ -1164,7 +1164,7 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
             ))}
           </select>
         </Field>
-        <p className="mt-1.5 text-[11px] text-muted-foreground">Pick {link.hint}. Its naira is relieved at that trade's own rate. You can stage now; it can be approved once the {link.label} is posted.</p>
+        <p className="mt-1.5 text-caption text-fg-secondary">Pick {link.hint}. Its naira is relieved at that trade's own rate. You can stage now; it can be approved once the {link.label} is posted.</p>
         {link.label === "C3" && sources.find((s) => s.id === picked[0]) && <Prefunded yes={sources.find((s) => s.id === picked[0]).prefunded} />}
       </div>
     );
@@ -1175,43 +1175,43 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
   const needed = (Number(payload.principal_ngn) || 0) + (Number(payload.fee_ngn) || 0);
   const toggle = (id) => onPick(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id]);
   return (
-    <div className="rounded-sm border border-border bg-secondary/30 p-3">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{head}</span>
+    <div className="rounded-sm border border-stroke-mild bg-screen p-3">
+      <span className="mb-1 block text-caption text-fg-secondary">{head}</span>
       {!sources.length && !stale.length ? (
-        <p className="text-[12px] text-destructive">No open client deposit (C2) or pre-funding (P2): stage it first.</p>
+        <p className="text-caption text-negative-text">No open client deposit (C2) or pre-funding (P2): stage it first.</p>
       ) : (
         <ul className="max-h-56 space-y-1 overflow-auto">
           {stale.map((id) => (
-            <li key={id} className="flex items-center gap-2 text-[11.5px]">
-              <input type="checkbox" checked onChange={() => toggle(id)} /> <span className="font-mono">{id}</span> (current link)
+            <li key={id} className="flex items-center gap-2 text-caption">
+              <input type="checkbox" checked onChange={() => toggle(id)} /> <span className="tabular">{id}</span> (current link)
             </li>
           ))}
           {sources.map((s) => {
             const blocked = kind && kind !== s.step && !picked.includes(s.id);
             return (
               <li key={s.id}>
-                <label className={`flex items-start gap-2 text-[11.5px] ${blocked ? "opacity-40" : ""}`}>
+                <label className={`flex items-start gap-2 text-caption ${blocked ? "opacity-40" : ""}`}>
                   <input type="checkbox" className="mt-0.5" checked={picked.includes(s.id)} disabled={blocked} onChange={() => toggle(s.id)} />
-                  <span className="font-mono">{describe(s)}</span>
+                  <span className="tabular">{describe(s)}</span>
                 </label>
               </li>
             );
           })}
         </ul>
       )}
-      <p className="mt-1.5 text-[11px] text-muted-foreground">
+      <p className="mt-1.5 text-caption text-fg-secondary">
         Pick {link.hint}. Deposits and pre-funding can't be mixed. A staged deposit can be picked; the C3 can be approved once it's posted.
         {new Set(rows.map((r) => r.trade_id || r.id)).size > 1 && ` Batch of ${new Set(rows.map((r) => r.trade_id || r.id)).size} trades: it gets its own trade ID and posts client money and revenue by client (CUSTOMER), so each trade still reconciles.`}
         {kind === "C2" && (
           <>
             {" "}
-            Selected open: <span className="font-mono">{formatMoney(openTotal, "NGN")}</span> · principal + fee: <span className={`font-mono ${needed - openTotal > 0.005 ? "text-destructive" : ""}`}>{formatMoney(needed, "NGN")}</span>
+            Selected open: <span className="tabular">{formatMoney(openTotal, "NGN")}</span> · principal + fee: <span className={` ${needed - openTotal > 0.005 ? "text-negative-text" : ""}`}>{formatMoney(needed, "NGN")}</span>
           </>
         )}
       </p>
       {kind === "C2" && openTotal - needed > 0.005 && (
-        <p className="mt-1.5 rounded-sm border tone-warn px-2 py-1.5 text-[11px]">
-          <span className="font-mono">{formatMoney(openTotal - needed, "NGN")}</span> stays open on 21010 as the client's money, for a later C3 or a refund.
+        <p className="mt-1.5 rounded-sm border tone-warn px-2 py-1.5 text-caption">
+          <span className="tabular">{formatMoney(openTotal - needed, "NGN")}</span> stays open on 21010 as the client's money, for a later C3 or a refund.
         </p>
       )}
       {kind && <Prefunded yes={kind === "P2"} />}
@@ -1224,19 +1224,19 @@ function FundingPicker({ link, sources, picked, onPick, payload }) {
 function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, picked, fixed }) {
   const assigned = preview?.assigned_trade_id;
   const shown = preview?.payload?.trade_id;
-  const label = <span>Trade ID{mode === "existing" && <span className="text-destructive"> *</span>}</span>;
-  const note = (text) => <p className="mt-1.5 text-[11px] text-muted-foreground">{text}</p>;
-  const Id = ({ id }) => <b className="font-mono font-medium text-foreground">{id}</b>;
-  const box = (children) => <div className="rounded-sm border border-border bg-secondary/30 p-3">{children}</div>;
+  const label = <span>Trade ID{mode === "existing" && <span className="text-negative-text"> *</span>}</span>;
+  const note = (text) => <p className="mt-1.5 text-caption text-fg-secondary">{text}</p>;
+  const Id = ({ id }) => <b className="font-medium text-fg-primary">{id}</b>;
+  const box = (children) => <div className="rounded-sm border border-stroke-mild bg-screen p-3">{children}</div>;
 
   // Opened from the OTC tracker on this trade's next step: the trade is set, not picked
   if (fixed)
     return box(
       <>
         <Field label="Trade ID">
-          <p className="font-mono text-[12px]">
+          <p className="text-caption">
             {fixed.trade}
-            {fixed.fill > 1 ? <span className="text-muted-foreground"> · fill {fixed.fill}</span> : null}
+            {fixed.fill > 1 ? <span className="text-fg-secondary"> · fill {fixed.fill}</span> : null}
           </p>
         </Field>
         {note(fixed.missed ? "This trade has nothing open for this step any more." : fixed.hint || "From the OTC tracker: this step is entered for this trade.")}
@@ -1246,7 +1246,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
     return box(
       <>
         <Field label="Trade ID">
-          <p className="font-mono text-[12px]">{value || "—"}</p>
+          <p className="text-caption">{value || "—"}</p>
         </Field>
         {note("Kept from the journal being corrected.")}
       </>,
@@ -1255,7 +1255,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
     return box(
       <>
         <Field label="Trade ID">
-          <p className="font-mono text-[12px]">{picked ? shown || "—" : "from the link"}</p>
+          <p className="text-caption">{picked ? shown || "—" : "from the link"}</p>
         </Field>
         {note(assigned ? <>Several trades converted together: this batch gets a new trade ID (<Id id={assigned} />) when staged, and its later steps link to it.</> : "Taken from the step it's funded by, so every step of the trade shares one ID.")}
       </>,
@@ -1264,7 +1264,7 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
     return box(
       <>
         <Field label="Trade ID">
-          <p className="font-mono text-[12px]">{assigned || shown || "assigned on staging"}</p>
+          <p className="text-caption">{assigned || shown || "assigned on staging"}</p>
         </Field>
         {note("Assigned when staged: STB-<Unix timestamp>, which every step of the trade posts under (STB-<stamp>-1C1, -1C2…). The preview shows the ID it will get.")}
       </>,
@@ -1329,19 +1329,19 @@ function TradePicker({ mode, trades, value, fillSeq, onPick, preview, editing, p
 // Client: picked from the client list (C1, a C2 starting a new trade), or fixed by the rate lock
 // or the funding link and shown read-only
 function ClientPicker({ mode, clients, payload, onPick, required, fillsDefaults }) {
-  const box = (children) => <div className="rounded-sm border border-border bg-secondary/30 p-3">{children}</div>;
+  const box = (children) => <div className="rounded-sm border border-stroke-mild bg-screen p-3">{children}</div>;
   const readOnly = (from) =>
     box(
       <>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="client_id">
-            <p className="font-mono text-[12px]">{payload.client_id || "—"}</p>
+            <p className="text-caption">{payload.client_id || "—"}</p>
           </Field>
           <Field label="client_name">
-            <p className="text-[12.5px]">{payload.client_name || "—"}</p>
+            <p className="text-body">{payload.client_name || "—"}</p>
           </Field>
         </div>
-        <p className="mt-1.5 text-[11px] text-muted-foreground">{from}</p>
+        <p className="mt-1.5 text-caption text-fg-secondary">{from}</p>
       </>,
     );
   if (mode === "locked") return readOnly("From the rate lock (C1): a deposit on a locked trade is for the lock's client.");
@@ -1355,7 +1355,7 @@ function ClientPicker({ mode, clients, payload, onPick, required, fillsDefaults 
         <Field
           label={
             <span>
-              client_name {required && <span className="text-destructive">*</span>}
+              client_name {required && <span className="text-negative-text">*</span>}
             </span>
           }
         >
@@ -1370,12 +1370,12 @@ function ClientPicker({ mode, clients, payload, onPick, required, fillsDefaults 
           </select>
         </Field>
         <Field label="client_id">
-          <p className="py-2 font-mono text-[12px]">{payload.client_id || "—"}</p>
+          <p className="py-2 text-caption">{payload.client_id || "—"}</p>
         </Field>
       </div>
-      <p className="mt-1.5 text-[11px] text-muted-foreground">
+      <p className="mt-1.5 text-caption text-fg-secondary">
         {fillsDefaults ? "Picking a client fills its default route and corridor. " : "From the client list. "}
-        <Link to="/clients" className="text-primary underline-offset-2 hover:underline">
+        <Link to="/clients" className="text-fg-brand underline-offset-2 hover:underline">
           Manage clients
         </Link>
       </p>
@@ -1386,17 +1386,17 @@ function ClientPicker({ mode, clients, payload, onPick, required, fillsDefaults 
 // A1 / B1 / C4: what the server takes from the linked C3, read-only
 function FromC3({ link, derived }) {
   return (
-    <div className="rounded-sm border border-border bg-secondary/30 p-3">
+    <div className="rounded-sm border border-stroke-mild bg-screen p-3">
       <div className="grid gap-3 sm:grid-cols-2">
         {link.fromC3.map((k) => (
           <Field key={k} label={k}>
-            <p className={`text-[12.5px] ${typeof derived?.[k] === "number" ? "font-mono tabular" : ""}`}>
+            <p className={`text-body ${typeof derived?.[k] === "number" ? " tabular" : ""}`}>
               {derived?.[k] === undefined ? "—" : typeof derived[k] === "number" && k === "amount_ngn" ? formatMoney(derived[k], "NGN") : String(derived[k])}
             </p>
           </Field>
         ))}
       </div>
-      <p className="mt-1.5 text-[11px] text-muted-foreground">{derived ? `From the C3: ${link.formula}.` : "Filled in from the C3 once it's picked."}</p>
+      <p className="mt-1.5 text-caption text-fg-secondary">{derived ? `From the C3: ${link.formula}.` : "Filled in from the C3 once it's picked."}</p>
     </div>
   );
 }
@@ -1413,8 +1413,8 @@ function lockNote(t) {
 // prefunded follows the link (a P2 source): shown, not edited
 function Prefunded({ yes }) {
   return (
-    <p className="mt-1.5 text-[11px] text-muted-foreground">
-      Pre-funded: <b className="font-medium text-foreground">{yes ? "yes" : "no"}</b> (from the link{yes ? ": 11010 Client Trade Receivable instead of 21010" : ""})
+    <p className="mt-1.5 text-caption text-fg-secondary">
+      Pre-funded: <b className="font-medium text-fg-primary">{yes ? "yes" : "no"}</b> (from the link{yes ? ": 11010 Client Trade Receivable instead of 21010" : ""})
     </p>
   );
 }
@@ -1488,7 +1488,7 @@ function VariantField({ payload, setFields, allowed, routes }) {
 function Field({ label, children }) {
   return (
     <label className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-caption text-fg-secondary">{label}</span>
       {children}
     </label>
   );
@@ -1537,7 +1537,7 @@ function PayloadField({ name, label: labelOverride, value, sample, required, onC
     return (
       <div className="sm:col-span-2">
         <Field label={`${label} (JSON: use JSON mode to edit)`}>
-          <pre className="max-h-40 overflow-auto rounded-sm border border-input bg-background p-2 font-mono text-[10.5px]">{JSON.stringify(value, null, 2)}</pre>
+          <pre className="max-h-40 overflow-auto rounded-sm border border-stroke-mild bg-screen p-2 code text-caption">{JSON.stringify(value, null, 2)}</pre>
         </Field>
       </div>
     );
@@ -1559,7 +1559,7 @@ function PayloadField({ name, label: labelOverride, value, sample, required, onC
           const v = e.target.value;
           onChange(kind === "number" ? (v === "" || v.endsWith(".") || isNaN(Number(v)) ? v : Number(v)) : v);
         }}
-        className={`field w-full ${kind === "number" ? "text-right font-mono tabular" : ""}`}
+        className={`field w-full ${kind === "number" ? "text-right  tabular" : ""}`}
       />
     </Field>
   );

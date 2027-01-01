@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, CheckCircle2, AlertTriangle, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowRight, CheckCircle2, AlertTriangle, RefreshCw, Trash2 } from "@/components/ui/icons";
 import { useApi } from "@/lib/useApi";
 import { api } from "@/lib/api";
 import { notify } from "@/lib/toast";
@@ -62,11 +62,11 @@ export default function Overview() {
         description="Platform events from the OTC desk, Stabyl Pro, treasury, cNGN and rebalancing are turned into balanced, dimensioned journals per BC company, approved by a checker, then posted to Dynamics 365 Business Central through one MEM endpoint."
         actions={
           <>
-            <button type="button" onClick={reset} className="btn btn-ghost">
-              <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} /> Reset demo data
+            <button type="button" onClick={reset} className="btn btn-tertiary">
+              <RefreshCw className="h-3.5 w-3.5" /> Reset demo data
             </button>
-            <button type="button" onClick={clear} className="btn btn-ghost">
-              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} /> Clear data
+            <button type="button" onClick={clear} className="btn btn-tertiary">
+              <Trash2 className="h-3.5 w-3.5" /> Clear data
             </button>
             <Link to="/new" className="btn btn-primary">
               New entry <ArrowRight className="h-3.5 w-3.5" />
@@ -75,22 +75,22 @@ export default function Overview() {
         }
       />
 
-      <div className="grid grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-lg border border-border bg-card lg:grid-cols-4 lg:divide-y-0">
+      <div className="grid grid-cols-2 divide-x divide-y divide-stroke-soft overflow-hidden rounded-lg border border-stroke-mild bg-elevated lg:grid-cols-4 lg:divide-y-0">
         <StatTile label="Staged" value={c.draft ?? "–"} meta={s ? `≈ ${formatMoney(s.values.draft, "USD")} awaiting a checker` : null} />
-        <StatTile label="Approved · queued" value={c.queued ?? "–"} meta={s ? `≈ ${formatMoney(s.values.queued, "USD")} ready for BC` : null} tone="text-[hsl(32_60%_32%)]" />
-        <StatTile label="Posted to BC" value={c.posted ?? "–"} meta={s ? `≈ ${formatMoney(s.values.posted, "USD")} headline value` : null} tone="text-primary" />
-        <StatTile label="Failed" value={c.failed ?? "–"} meta="Validation or BC rejections to fix" tone={c.failed ? "text-destructive" : ""} />
+        <StatTile label="Approved · queued" value={c.queued ?? "–"} meta={s ? `≈ ${formatMoney(s.values.queued, "USD")} ready for BC` : null} tone="text-warning-text" />
+        <StatTile label="Posted to BC" value={c.posted ?? "–"} meta={s ? `≈ ${formatMoney(s.values.posted, "USD")} headline value` : null} tone="text-positive-text" />
+        <StatTile label="Failed" value={c.failed ?? "–"} meta="Validation or BC rejections to fix" tone={c.failed ? "text-negative-text" : ""} />
       </div>
 
-      <div className="mt-6 grid gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-5">
+      <div className="mt-6 grid gap-px overflow-hidden rounded-lg border border-stroke-mild bg-stroke-mild sm:grid-cols-5">
         {PIPELINE.map((p, i) => (
-          <div key={p.key} className="bg-card px-4 py-4">
-            <p className="font-mono text-[9.5px] uppercase tracking-[0.2em] text-muted-foreground">
+          <div key={p.key} className="bg-elevated px-4 py-4">
+            <p className="text-caption text-fg-secondary">
               {String(i + 1).padStart(2, "0")} · {p.note}
             </p>
-            <p className="mt-1.5 flex items-baseline justify-between text-[13px] tracking-tight">
+            <p className="mt-1.5 flex items-baseline justify-between text-body">
               {p.label}
-              {c[p.key] !== undefined && <span className="font-mono text-[12px] tabular text-primary">{c[p.key]}</span>}
+              {c[p.key] !== undefined && <span className="text-caption tabular text-fg-brand">{c[p.key]}</span>}
             </p>
           </div>
         ))}
@@ -98,17 +98,17 @@ export default function Overview() {
 
       <div className="mt-8 grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-6">
-          <Panel eyebrow="Latest" title="Journals in the staging queue" action={<Link to="/transactions" className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground">View all →</Link>}>
+          <Panel eyebrow="Latest" title="Journals in the staging queue" action={<Link to="/transactions" className="link text-caption">View all →</Link>}>
             {recent.data ? <PostingsTable rows={recent.data.data} /> : <Loading />}
           </Panel>
 
-          <Panel eyebrow="Stabyl Payments Ltd · LCY USD" title="Key balances (posted)" action={<Link to="/ledger" className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground">All balances →</Link>}>
+          <Panel eyebrow="Stabyl Payments Ltd · LCY USD" title="Key balances (posted)" action={<Link to="/ledger" className="link text-caption">All balances →</Link>}>
             {balances.data ? <AccountBalances company="STABYL-PAY" rows={balances.data.filter((b) => b.net && b.account_no !== "30010").slice(0, 14)} /> : <Loading />}
           </Panel>
         </div>
 
         <div className="space-y-6">
-          <Panel eyebrow="OTC guide §13" title="OTC daily controls" action={<Link to="/controls" className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground">Open →</Link>}>
+          <Panel eyebrow="OTC guide §13" title="OTC daily controls" action={<Link to="/controls" className="link text-caption">Open →</Link>}>
             {otcDaily.data ? (
               <ControlRow
                 name={`${otcDaily.data.passed} of ${otcDaily.data.total} pass · ${otcDaily.data.as_of}`}
@@ -122,7 +122,7 @@ export default function Overview() {
               <Loading />
             )}
           </Panel>
-          <Panel eyebrow="Daily control" title="Client funds vs funds held" bodyClassName="divide-y divide-border">
+          <Panel eyebrow="Daily control" title="Client funds vs funds held" bodyClassName="divide-y divide-stroke-soft">
             {funds.data ? (
               <>
                 <FundsRow name="OTC naira" sub={funds.data.otc.test} r={funds.data.otc} currency="NGN" />
@@ -147,7 +147,7 @@ export default function Overview() {
             )}
           </Panel>
 
-          <Panel eyebrow="Daily control" title="Intercompany and FX residuals" bodyClassName="divide-y divide-border">
+          <Panel eyebrow="Daily control" title="Intercompany and FX residuals" bodyClassName="divide-y divide-stroke-soft">
             {ic.data && fxr.data ? (
               <>
                 {ic.data.pairs.map((p) => (
@@ -182,7 +182,7 @@ export default function Overview() {
                     explain={r.realised_residual ? r.action : null}
                   />
                 ))}
-                {!ic.data.pairs.length && !ic.data.partial_posts.length && !fxr.data.rows.length && <p className="px-5 py-3.5 text-[11px] text-muted-foreground">No intercompany balances or FX residuals posted.</p>}
+                {!ic.data.pairs.length && !ic.data.partial_posts.length && !fxr.data.rows.length && <p className="px-5 py-3.5 text-caption text-fg-secondary">No intercompany balances or FX residuals posted.</p>}
                 {fxr.data.rows.some((r) => r.unrealised_revaluation) && <Revaluation onDone={() => [recent, stats].forEach((x) => x.reload())} />}
               </>
             ) : (
@@ -190,7 +190,7 @@ export default function Overview() {
             )}
           </Panel>
 
-          <Panel eyebrow="Month-end control" title="Treasury revenue" bodyClassName="divide-y divide-border">
+          <Panel eyebrow="Month-end control" title="Treasury revenue" bodyClassName="divide-y divide-stroke-soft">
             {trs.data ? (
               <>
                 {trs.data.open_standard.map((r) => (
@@ -227,7 +227,7 @@ export default function Overview() {
             )}
           </Panel>
 
-          <Panel eyebrow="Month-end control" title="cNGN" bodyClassName="divide-y divide-border">
+          <Panel eyebrow="Month-end control" title="cNGN" bodyClassName="divide-y divide-stroke-soft">
             {cn.data ? (
               <>
                 <ControlRow
@@ -299,7 +299,7 @@ export default function Overview() {
 
           <Panel eyebrow="Business Central" title="Connection">
             {s ? (
-              <dl className="space-y-2 px-5 py-4 text-[12px]">
+              <dl className="space-y-2 px-5 py-4 text-caption">
                 <Row k="Environment" v={`${s.bc.environment} (${s.bc.mode === "live" ? "live" : "simulated"})`} />
                 <Row k="Tenant" v={s.bc.tenant} />
                 <Row k="Endpoint" v="api/stabyl/posting/v1.0" />
@@ -320,8 +320,8 @@ export default function Overview() {
 function Row({ k, v }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
-      <dt className="text-muted-foreground">{k}</dt>
-      <dd className="text-right font-mono text-[11px]">{v}</dd>
+      <dt className="text-fg-secondary">{k}</dt>
+      <dd className="text-right text-caption">{v}</dd>
     </div>
   );
 }
@@ -361,22 +361,22 @@ function Revaluation({ onDone }) {
   return (
     <div className="flex flex-wrap items-end gap-2 px-5 py-3.5">
       <label className="block">
-        <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Revalue as of</span>
+        <span className="mb-1 block text-caption text-fg-secondary">Revalue as of</span>
         <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="field" />
       </label>
-      <button type="button" onClick={stage} disabled={busy} className="btn btn-ghost">
+      <button type="button" onClick={stage} disabled={busy} className="btn btn-tertiary">
         Stage month-end revaluation
       </button>
-      <button type="button" onClick={reconcile} disabled={busy} className="btn btn-ghost" title="After the revaluation is posted: BC's foreign-currency balances must equal this ledger's">
+      <button type="button" onClick={reconcile} disabled={busy} className="btn btn-tertiary" title="After the revaluation is posted: BC's foreign-currency balances must equal this ledger's">
         Reconcile with BC
       </button>
-      <p className="w-full text-[10.5px] text-muted-foreground">
+      <p className="w-full text-caption text-fg-secondary">
         Posts open balances' difference to 79020 at that day's closing rates and stages a reversal for the next day, so trades keep their booking rates. BC's Exch. Rate Adjustment stays off for Stabyl accounts (bc:check enforces it). Once the revaluation is posted, reconcile with BC.
       </p>
       {recon && !recon.skipped && (
-        <div className="w-full border-t border-border/60 pt-2 text-[11px]">
+        <div className="w-full border-t border-stroke-soft pt-2 text-caption">
           {recon.pass ? (
-            <p className="inline-flex items-center gap-1 border tone-ok px-1.5 py-[2px] font-mono text-[9.5px] uppercase tracking-[0.12em]">
+            <p className="tag tone-ok text-caption">
               <CheckCircle2 className="h-2.5 w-2.5" /> {recon.rows.length} foreign-currency accounts match BC at {recon.as_of}
             </p>
           ) : (
@@ -384,12 +384,12 @@ function Revaluation({ onDone }) {
               {recon.rows
                 .filter((r) => !r.ok)
                 .map((r) => (
-                  <li key={`${r.company}-${r.account_no}`} className="text-[hsl(32_60%_30%)]">
-                    <span className="font-mono">
+                  <li key={`${r.company}-${r.account_no}`} className="text-warning-text">
+                    <span className="tabular">
                       {r.company} · {r.account_no}
                     </span>{" "}
                     {r.name}: {r.issues.join("; ")}{" "}
-                    <span className="font-mono text-muted-foreground">
+                    <span className="text-fg-secondary">
                       (console {formatMoney(r.console_lcy, r.lcy_currency)}, BC {formatMoney(r.bc_lcy, r.lcy_currency)})
                     </span>
                   </li>

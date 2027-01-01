@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import AmountInput from "@/components/AmountInput";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight } from "@/components/ui/icons";
 import { api } from "@/lib/api";
 import { useMeta, invalidateMeta } from "@/lib/meta";
 import { notify } from "@/lib/toast";
@@ -77,7 +77,7 @@ function Rules({ rules }) {
           label: (
             <>
               {g.label}{" "}
-              <span className="ml-1 font-mono text-[10px] opacity-70">
+              <span className="ml-1 text-caption opacity-70">
                 {g.list.length}
               </span>
             </>
@@ -88,26 +88,26 @@ function Rules({ rules }) {
         {active.list.map((r) => (
           <article
             key={r.code}
-            className="flex flex-col rounded-lg border border-border bg-card p-5"
+            className="flex flex-col rounded-lg border border-stroke-mild bg-elevated p-5"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="font-mono text-[10.5px] text-primary">
+                <p className="text-caption text-fg-brand">
                   {r.step} · {r.code}
                 </p>
-                <h3 className="mt-1 text-[14px] font-medium tracking-tight">
+                <h3 className="mt-1 text-body font-medium">
                   {r.title}
                 </h3>
               </div>
               <Link
                 to="/new"
                 search={{ rule: r.code }}
-                className="btn btn-ghost shrink-0 !py-1 !text-[11px]"
+                className="btn btn-tertiary shrink-0 !py-1 !text-caption"
               >
                 Try <ArrowRight className="h-3 w-3" />
               </Link>
             </div>
-            <p className="mt-2 whitespace-pre-line text-[12px] leading-relaxed text-muted-foreground">
+            <p className="mt-2 whitespace-pre-line text-caption leading-relaxed text-fg-secondary">
               {r.description}
             </p>
             <div className="mt-3 space-y-1.5">
@@ -116,14 +116,14 @@ function Rules({ rules }) {
                   key={d.company}
                   className="flex flex-wrap items-center gap-1"
                 >
-                  <span className="mr-1 font-mono text-[9.5px] uppercase tracking-[0.12em] text-muted-foreground">
+                  <span className="mr-1 text-caption text-fg-secondary">
                     {COMPANY_SHORT[d.company]}
                   </span>
                   {d.lines.map((l, i) => (
                     <span
                       key={i}
                       title={l.account_name}
-                      className={`border px-1.5 py-[1px] font-mono text-[10px] ${l.side === "Dr" ? "tone-info" : "tone-warn"}`}
+                      className={`tag ${l.side === "Dr" ? "tone-info" : "tone-warn"}`}
                     >
                       {l.side} {l.account_no}
                     </span>
@@ -131,7 +131,7 @@ function Rules({ rules }) {
                 </div>
               ))}
             </div>
-            <p className="mt-auto pt-3 font-mono text-[9.5px] uppercase tracking-[0.12em] text-muted-foreground">
+            <p className="mt-auto pt-3 text-caption text-fg-secondary">
               required: {r.required.join(", ")}
             </p>
           </article>
@@ -165,9 +165,9 @@ function Coa({ meta }) {
       }
     >
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[760px] border-collapse text-[12.5px]">
+        <table className="w-full min-w-[760px] border-collapse text-body">
           <thead>
-            <tr className="border-b border-border bg-secondary/40 text-left">
+            <tr className="border-b border-stroke-mild bg-screen text-left">
               <th className="th">No.</th>
               <th className="th">Account</th>
               <th className="th">Category</th>
@@ -180,13 +180,13 @@ function Coa({ meta }) {
             {rows.map((a) => (
               <tr
                 key={a.no}
-                className="border-b border-border/60 last:border-0"
+                className="border-b border-stroke-soft last:border-0"
               >
-                <td className="px-4 py-2.5 font-mono text-[11.5px]">{a.no}</td>
+                <td className="px-4 py-2.5 text-caption">{a.no}</td>
                 <td className="px-4 py-2.5">
                   {a.name}
                   {a.purpose && (
-                    <span className="block text-[11px] text-muted-foreground">
+                    <span className="block text-caption text-fg-secondary">
                       {a.purpose}
                     </span>
                   )}
@@ -194,16 +194,16 @@ function Coa({ meta }) {
                 <td className="px-4 py-2.5">
                   <CategoryPill category={a.category} />
                 </td>
-                <td className="px-4 py-2.5 text-[11.5px] text-muted-foreground">
+                <td className="px-4 py-2.5 text-caption text-fg-secondary">
                   {a.companies.map((c) => COMPANY_SHORT[c]).join(", ")}
                 </td>
-                <td className="px-4 py-2.5 font-mono text-[11px]">
+                <td className="px-4 py-2.5 text-caption">
                   {a.currency || "any"}
                 </td>
-                <td className="px-4 py-2.5 font-mono text-[10.5px] text-muted-foreground">
+                <td className="px-4 py-2.5 text-caption text-fg-secondary">
                   {a.required_dims.join(", ") || "—"}
                   {a.required_dims_otc.length > a.required_dims.length && (
-                    <span className="block text-primary/80">
+                    <span className="block text-fg-brand">
                       OTC:{" "}
                       {a.required_dims_otc
                         .filter((d) => !a.required_dims.includes(d))
@@ -227,9 +227,9 @@ function Dims({ meta }) {
       title="Dimensions"
     >
       <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-[12.5px]">
+      <table className="w-full border-collapse text-body">
         <thead>
-          <tr className="border-b border-border bg-secondary/40 text-left">
+          <tr className="border-b border-stroke-mild bg-screen text-left">
             <th className="th">Code</th>
             <th className="th">Values</th>
             <th className="th">Mandatory on</th>
@@ -239,11 +239,11 @@ function Dims({ meta }) {
           {meta.dimensions.map((d) => (
             <tr
               key={d.code}
-              className="border-b border-border/60 align-top last:border-0"
+              className="border-b border-stroke-soft align-top last:border-0"
             >
-              <td className="px-4 py-3 font-mono text-[11.5px]">
+              <td className="px-4 py-3 text-caption">
                 {d.code}
-                <span className="block font-body text-[11px] text-muted-foreground">
+                <span className="block font-body text-caption text-fg-secondary">
                   {d.name}
                 </span>
               </td>
@@ -252,14 +252,14 @@ function Dims({ meta }) {
                   {d.values.map((v) => (
                     <span
                       key={v}
-                      className="border border-border bg-secondary/60 px-1.5 py-[1px] font-mono text-[10px]"
+                      className="tag border-stroke-mild bg-screen text-caption"
                     >
                       {v}
                     </span>
                   ))}
                 </span>
               </td>
-              <td className="px-4 py-3 text-[12px] text-muted-foreground">
+              <td className="px-4 py-3 text-caption text-fg-secondary">
                 {d.mandatory}
               </td>
             </tr>
@@ -315,28 +315,28 @@ function Settings({ meta }) {
         <div className="grid grid-cols-2 gap-3 p-5 sm:grid-cols-3">
           {Object.entries(rates).map(([k, v]) => (
             <label key={k} className="block">
-              <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
+              <span className="mb-1 block text-caption text-fg-secondary">
                 {k}
               </span>
               <input
                 value={v}
                 disabled={k === "USD"}
                 onChange={(e) => setRates({ ...rates, [k]: e.target.value })}
-                className="field w-full text-right font-mono"
+                className="field w-full text-right"
               />
             </label>
           ))}
         </div>
-        <p className="px-5 pb-3 text-[11.5px] text-muted-foreground">
+        <p className="px-5 pb-3 text-caption text-fg-secondary">
           These are the latest day's rates; edits apply to that day. Journals
           translate at their value date's rates (rate history). CNGN is kept
           equal to NGN while the peg holds (cNGN guide C2); USDT, USDC, OUSD and
           USDB at 1. OTC deal legs ignore these and use the rate in the event.
         </p>
-        <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px]">
+        <div className="flex items-center justify-between gap-3 border-t border-stroke-mild px-5 py-3 text-caption">
           <span
             className={
-              ratesSource.error ? "text-destructive" : "text-muted-foreground"
+              ratesSource.error ? "text-negative-text" : "text-fg-secondary"
             }
           >
             {ratesSource.source === "openexchangerates"
@@ -354,7 +354,7 @@ function Settings({ meta }) {
             type="button"
             onClick={refreshRates}
             disabled={refreshing}
-            className="btn btn-ghost shrink-0 !py-1 !text-[11px]"
+            className="btn btn-tertiary shrink-0 !py-1 !text-caption"
           >
             {refreshing ? "Fetching…" : "Fetch today's rates"}
           </button>
@@ -367,7 +367,7 @@ function Settings({ meta }) {
             ["allowPostingTo", "Allow posting to"],
           ].map(([k, label]) => (
             <label key={k} className="block">
-              <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
+              <span className="mb-1 block text-caption text-fg-secondary">
                 {label}
               </span>
               <input
@@ -380,37 +380,37 @@ function Settings({ meta }) {
               />
             </label>
           ))}
-          <label className="flex items-center gap-2 text-[12.5px] sm:col-span-2">
+          <label className="flex items-center gap-2 text-body sm:col-span-2">
             <input
               type="checkbox"
               checked={settings.makerChecker}
               onChange={(e) =>
                 setSettings({ ...settings, makerChecker: e.target.checked })
               }
-              className="accent-[hsl(158_52%_21%)]"
+              className="accent-brand-blue"
             />
             Maker-checker: submitter cannot approve their own journal
           </label>
-          <dl className="space-y-1 text-[12px] sm:col-span-2">
+          <dl className="space-y-1 text-caption sm:col-span-2">
             {meta.companies.map((c) => (
               <div
                 key={c.id}
-                className="flex justify-between gap-3 border-b border-border/60 py-1.5"
+                className="flex justify-between gap-3 border-b border-stroke-soft py-1.5"
               >
                 <dt>
                   {c.name}{" "}
-                  <span className="text-muted-foreground">
+                  <span className="text-fg-secondary">
                     · {c.country} · LCY {c.lcy}
                   </span>
                 </dt>
-                <dd className="font-mono text-[10px] text-muted-foreground">
+                <dd className="text-caption text-fg-secondary">
                   {c.bcCompanyId.slice(0, 8)}…
                 </dd>
               </div>
             ))}
           </dl>
         </div>
-        <div className="flex justify-end border-t border-border px-5 py-3">
+        <div className="flex justify-end border-t border-stroke-mild px-5 py-3">
           <button type="button" onClick={save} className="btn btn-primary">
             Save settings
           </button>
@@ -455,16 +455,16 @@ function ProCharges({ initial, className }) {
   }
 
   const num = (value, onChange) => (
-    <input type="number" min="0" step="any" value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="field w-full text-right font-mono" />
+    <input type="number" min="0" step="any" value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="field w-full text-right" />
   );
   const field = ({ k, label, suffix, hint }) => (
     <label key={k} className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-caption text-fg-secondary">{label}</span>
       <div className="flex items-center gap-2">
         {num(c[k], (v) => setC({ ...c, [k]: v }))}
-        <span className="w-12 text-[11.5px] text-muted-foreground">{suffix}</span>
+        <span className="w-12 text-caption text-fg-secondary">{suffix}</span>
       </div>
-      {hint && <span className="mt-1 block text-[11px] text-muted-foreground">{hint}</span>}
+      {hint && <span className="mt-1 block text-caption text-fg-secondary">{hint}</span>}
     </label>
   );
 
@@ -472,11 +472,11 @@ function ProCharges({ initial, className }) {
     <Panel eyebrow="Fees, rebates and incentives" title="Pro and cNGN charges" className={className}>
       <div className="grid gap-6 p-5 md:grid-cols-2">
         <div>
-          <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Multigate fees (Stabyl Pro)</p>
+          <p className="mb-2 text-caption text-fg-secondary">Multigate fees (Stabyl Pro)</p>
           <div className="overflow-x-auto">
-          <table className="w-full text-[12.5px]">
+          <table className="w-full text-body">
             <thead>
-              <tr className="text-left text-[11px] text-muted-foreground">
+              <tr className="text-left text-caption text-fg-secondary">
                 <th className="pb-1 font-normal">Asset</th>
                 <th className="pb-1 text-right font-normal">Pay-in, % of gross</th>
                 <th className="pb-1 text-right font-normal">Payout, per payment</th>
@@ -485,7 +485,7 @@ function ProCharges({ initial, className }) {
             <tbody>
               {Object.keys(mg).map((asset) => (
                 <tr key={asset}>
-                  <td className="py-1 pr-2 font-mono">{asset}</td>
+                  <td className="py-1 pr-2">{asset}</td>
                   <td className="py-1 pr-2">{num(mg[asset].payinPct, (v) => setMg(asset, "payinPct", v))}</td>
                   <td className="py-1">{num(mg[asset].payoutFee, (v) => setMg(asset, "payoutFee", v))}</td>
                 </tr>
@@ -493,7 +493,7 @@ function ProCharges({ initial, className }) {
             </tbody>
           </table>
           </div>
-          <p className="mt-2 text-[11.5px] text-muted-foreground">
+          <p className="mt-2 text-caption text-fg-secondary">
             Stabyl's cost on Multigate collections (50170) and payouts (50110), paid
             from its own money in the virtual account. The payout fee is in the
             asset's currency.
@@ -510,7 +510,7 @@ function ProCharges({ initial, className }) {
           {field({ k: "creditDefaultFeePct", label: "Default fee (T5 at spot)", suffix: "%", hint: "Of what's unpaid, charged to the defaulting client's balance (40270) when its credit-backed order is closed out." })}
         </div>
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-3 border-t border-stroke-mild px-5 py-3 text-caption text-fg-secondary">
         <span>A value sent in an event's payload overrides these for that event.</span>
         <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
           {saving ? "Saving…" : "Save Pro and cNGN charges"}
@@ -552,17 +552,17 @@ function BridgeSchedule({ rows, onChange, className }) {
   const set = (i, next) => onChange(rows.map((r, j) => (j === i ? next : r)));
   return (
     <div className={className}>
-      <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
+      <p className="mb-2 text-caption text-fg-secondary">
         Bridge order form (A4–A5, W2, R1–R2, D2 virtual account, D6)
       </p>
       <div className="overflow-x-auto">
-        <table className="w-full text-[12px]">
+        <table className="w-full text-caption">
           <thead>
-            <tr className="text-left text-[11px] text-muted-foreground">
+            <tr className="text-left text-caption text-fg-secondary">
               <th className="pb-1 pr-2 font-normal">From</th>
               {BRIDGE_COLS.map(([k, label, unit]) => (
                 <th key={k} className="pb-1 pr-2 text-right font-normal">
-                  {label} <span className="text-[10px]">({unit})</span>
+                  {label} <span className="text-caption">({unit})</span>
                 </th>
               ))}
               <th className="pb-1 pr-2 text-center font-normal">OUSD credit</th>
@@ -585,7 +585,7 @@ function BridgeSchedule({ rows, onChange, className }) {
                       value={bridgeCell(r, k)}
                       placeholder={i ? "—" : "0"}
                       onChange={(e) => set(i, setBridgeCell(r, k, e.target.value))}
-                      className="field w-[88px] text-right font-mono"
+                      className="field w-[88px] text-right"
                     />
                   </td>
                 ))}
@@ -600,7 +600,7 @@ function BridgeSchedule({ rows, onChange, className }) {
                   <input value={r.note || ""} onChange={(e) => set(i, { ...r, note: e.target.value })} className="field w-[220px]" />
                 </td>
                 <td className="py-1 text-right">
-                  <button type="button" disabled={rows.length === 1} onClick={() => onChange(rows.filter((_, j) => j !== i))} className="btn btn-ghost !py-1 !text-[11px]">
+                  <button type="button" disabled={rows.length === 1} onClick={() => onChange(rows.filter((_, j) => j !== i))} className="btn btn-tertiary !py-1 !text-caption">
                     Remove
                   </button>
                 </td>
@@ -609,16 +609,59 @@ function BridgeSchedule({ rows, onChange, className }) {
           </tbody>
         </table>
       </div>
-      <button type="button" onClick={() => onChange([...rows, { from: "", note: "" }])} className="btn btn-ghost mt-2 !py-1 !text-[11px]">
+      <button type="button" onClick={() => onChange([...rows, { from: "", note: "" }])} className="btn btn-tertiary mt-2 !py-1 !text-caption">
         Add an amendment
       </button>
-      <p className="mt-2 text-[11.5px] text-muted-foreground">
+      <p className="mt-2 text-caption text-fg-secondary">
         Each journal uses the terms in force on its value date; a blank cell keeps the earlier row's value. Volume
         paid from or into OUSD earns the full orchestration credit, so a Route A payout costs only its rail fee.
         Fees accrue to 50130 / 20120 as they happen; Bridge's monthly invoice (BI) trues them up, and the monthly
         minimum's shortfall is accrued at month end (BM). Statements → Bridge invoices checks each invoice against
         these terms.
       </p>
+    </div>
+  );
+}
+
+// Augustus National Bank: the day banking starts (its final approval) and the month its platform fee
+// falls due. Schedule A itself (server/augustusFees.js) is shown for reference.
+function AugustusSettings({ c, setC, className }) {
+  const live = c.augustusLiveFrom || "";
+  const t = (c.augustusFeeSchedule || [])[0] || {};
+  const usd = (v) => "$" + Number(v || 0).toLocaleString("en-US");
+  const rails = Object.entries(t.railOutUsd || {}).map(([k, v]) => k.replace(/_/g, " ").toLowerCase() + " " + usd(v)).join(", ");
+  const tiers = (t.conversionTiers || []).map((x) => x.bps + " bps" + (x.upToUsd ? " to " + usd(x.upToUsd) : " above")).join(", ");
+  return (
+    <div className={className}>
+      <p className="mb-2 text-caption text-fg-secondary">Augustus National Bank (variant BANK, and D2 into the FBO programme)</p>
+      <div className="grid gap-4 md:grid-cols-2">
+        <label className="block">
+          <span className="mb-1 block text-caption text-fg-secondary">Live from</span>
+          <div className="flex items-center gap-2">
+            <input type="date" value={live} onChange={(e) => setC({ ...c, augustusLiveFrom: e.target.value || null })} className="field w-full" />
+            {live && (
+              <button type="button" onClick={() => setC({ ...c, augustusLiveFrom: null })} className="btn btn-tertiary !py-1 !text-caption">
+                Clear
+              </button>
+            )}
+          </div>
+          <span className="mt-1 block text-caption text-fg-secondary">
+            The day Augustus's final approval lets banking start. Before it (or while blank), A3d, A4b and D2 at Augustus warn, and the Augustus control only informs. From it, the control checks 10450 and 10451 against Augustus's statements and the $2M minimum balance.
+          </span>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-caption text-fg-secondary">Platform fee due from</span>
+          <input type="month" value={c.augustusFeesDueFrom || ""} onChange={(e) => setC({ ...c, augustusFeesDueFrom: e.target.value || null })} className="field w-full" />
+          <span className="mt-1 block text-caption text-fg-secondary">
+            The month after production approval (GBTC 5.4). AU1 posts nothing before it and waives its first three months. Blank: no platform fee is due.
+          </span>
+        </label>
+      </div>
+      {rails && (
+        <p className="mt-2 text-caption text-fg-secondary">
+          Schedule A{t.from ? " (from " + t.from + ")" : ""}: rails {rails}; ACH return {usd(t.achReturnUsd)}; on- and off-ramp {tiers} of the month's volume, at least {usd(t.conversionMinUsd)}; platform fee {usd(t.platformFeeUsd)} a month; minimum balance {usd(t.minimumDepositUsd)}.
+        </p>
+      )}
     </div>
   );
 }
@@ -642,6 +685,8 @@ function OtcCharges({ initial, className }) {
           // Only this panel's fields: the Pro and cNGN panel saves its own
           ...Object.fromEntries(["kongapayFeeMarkupPct", "serviceFeeMonthlyNgn", "cancellationFeeNgn", "facilityRatePct", "incRechargeMarkupPct", "mercuryPayoutFeeUsd", "bridgeFloatMinUsd", "agentWhtPct"].map((k) => [k, c[k]])),
           bridgeFeeSchedule: c.bridgeFeeSchedule || [],
+          augustusLiveFrom: c.augustusLiveFrom || null,
+          augustusFeesDueFrom: c.augustusFeesDueFrom || null,
           kongapayFeeSchedule: schedule.map((r) => ({ from: r.from, amount_ngn: Number(r.amount_ngn) })),
         },
       });
@@ -657,18 +702,18 @@ function OtcCharges({ initial, className }) {
 
   const field = ({ k, label, suffix, hint }) => (
     <label key={k} className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
+      <span className="mb-1 block text-caption text-fg-secondary">
         {label}
       </span>
       <div className="flex items-center gap-2">
         {/Ngn$/.test(k) ? (
           <AmountInput value={c[k]} onChange={(v) => setC({ ...c, [k]: v })} className="field w-full" />
         ) : (
-          <input type="number" min="0" step="any" value={c[k]} onChange={(e) => setC({ ...c, [k]: e.target.value })} className="field w-full text-right font-mono" />
+          <input type="number" min="0" step="any" value={c[k]} onChange={(e) => setC({ ...c, [k]: e.target.value })} className="field w-full text-right" />
         )}
-        <span className="text-[11.5px] text-muted-foreground">{suffix}</span>
+        <span className="text-caption text-fg-secondary">{suffix}</span>
       </div>
-      {hint && <span className="mt-1 block text-[11px] text-muted-foreground">{hint}</span>}
+      {hint && <span className="mt-1 block text-caption text-fg-secondary">{hint}</span>}
     </label>
   );
 
@@ -680,13 +725,13 @@ function OtcCharges({ initial, className }) {
     >
       <div className="grid gap-6 p-5 md:grid-cols-2">
         <div>
-          <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">
+          <p className="mb-2 text-caption text-fg-secondary">
             KongaPay NGN payout fee
           </p>
           <div className="overflow-x-auto">
-          <table className="w-full text-[12.5px]">
+          <table className="w-full text-body">
             <thead>
-              <tr className="text-left text-[11px] text-muted-foreground">
+              <tr className="text-left text-caption text-fg-secondary">
                 <th className="pb-1 font-normal">From</th>
                 <th className="pb-1 text-right font-normal">NGN per payout</th>
                 <th />
@@ -715,7 +760,7 @@ function OtcCharges({ initial, className }) {
                       type="button"
                       disabled={schedule.length === 1}
                       onClick={() => setC({ ...c, kongapayFeeSchedule: schedule.filter((_, j) => j !== i) })}
-                      className="btn btn-ghost !py-1 !text-[11px]"
+                      className="btn btn-tertiary !py-1 !text-caption"
                     >
                       Remove
                     </button>
@@ -728,11 +773,11 @@ function OtcCharges({ initial, className }) {
           <button
             type="button"
             onClick={() => setC({ ...c, kongapayFeeSchedule: [...schedule, { from: "", amount_ngn: 0 }] })}
-            className="btn btn-ghost mt-2 !py-1 !text-[11px]"
+            className="btn btn-tertiary mt-2 !py-1 !text-caption"
           >
             Add a fee change
           </button>
-          <p className="mt-2 text-[11.5px] text-muted-foreground">
+          <p className="mt-2 text-caption text-fg-secondary">
             Each journal uses the fee in force on its value date. Settyl pays it on
             A1, B1, P2 and C2R and recharges it to Stabyl Payments; Pro withdrawals
             and cNGN minting use it too.
@@ -749,8 +794,9 @@ function OtcCharges({ initial, className }) {
           {field({ k: "mercuryPayoutFeeUsd", label: "Mercury payout fee (B2-Inc, R2)", suffix: "USD", hint: "Paid by Stabyl, Inc. from Mercury on each payout it makes for Stabyl Payments, and recharged at cost in the same journal (Stabyl Payments 50110, RAIL = MERCURY / 13016). mercury_fee_usd overrides it." })}
         </div>
         <BridgeSchedule rows={c.bridgeFeeSchedule || []} onChange={(rows) => setC({ ...c, bridgeFeeSchedule: rows })} className="md:col-span-2" />
+        <AugustusSettings c={c} setC={setC} className="md:col-span-2" />
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-3 border-t border-stroke-mild px-5 py-3 text-caption text-fg-secondary">
         <span>A value sent in an event's payload overrides these for that event.</span>
         <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
           {saving ? "Saving…" : "Save OTC charges"}
@@ -775,11 +821,11 @@ function DatedRows({ title, rows, cols, onChange, blank, hint }) {
   const set = (i, k, v) => onChange(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   return (
     <div className="md:col-span-2">
-      <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{title}</p>
+      <p className="mb-2 text-caption text-fg-secondary">{title}</p>
       <div className="overflow-x-auto">
-        <table className="w-full text-[12.5px]">
+        <table className="w-full text-body">
           <thead>
-            <tr className="text-left text-[11px] text-muted-foreground">
+            <tr className="text-left text-caption text-fg-secondary">
               {cols.map((c) => (
                 <th key={c.k} className={`pb-1 pr-2 font-normal ${c.type === "number" ? "text-right" : ""}`}>
                   {c.label}
@@ -802,14 +848,14 @@ function DatedRows({ title, rows, cols, onChange, blank, hint }) {
                         ))}
                       </select>
                     ) : c.type === "share" ? (
-                      <input type="number" min="0" step="any" value={r.shares?.[c.company] ?? ""} onChange={(e) => set(i, "shares", { ...(r.shares || {}), [c.company]: e.target.value })} className="field w-20 text-right font-mono" />
+                      <input type="number" min="0" step="any" value={r.shares?.[c.company] ?? ""} onChange={(e) => set(i, "shares", { ...(r.shares || {}), [c.company]: e.target.value })} className="field w-20 text-right" />
                     ) : (
-                      <input type={c.type === "date" ? "date" : c.type === "month" ? "month" : c.type === "number" ? "number" : "text"} min="0" step="any" value={r[c.k] ?? ""} onChange={(e) => set(i, c.k, e.target.value)} className={`field w-full ${c.type === "number" ? "text-right font-mono" : ""}`} />
+                      <input type={c.type === "date" ? "date" : c.type === "month" ? "month" : c.type === "number" ? "number" : "text"} min="0" step="any" value={r[c.k] ?? ""} onChange={(e) => set(i, c.k, e.target.value)} className={`field w-full ${c.type === "number" ? "text-right " : ""}`} />
                     )}
                   </td>
                 ))}
                 <td className="py-1 text-right">
-                  <button type="button" onClick={() => onChange(rows.filter((_, j) => j !== i))} className="btn btn-ghost !py-1 !text-[11px]">
+                  <button type="button" onClick={() => onChange(rows.filter((_, j) => j !== i))} className="btn btn-tertiary !py-1 !text-caption">
                     Remove
                   </button>
                 </td>
@@ -818,10 +864,10 @@ function DatedRows({ title, rows, cols, onChange, blank, hint }) {
           </tbody>
         </table>
       </div>
-      <button type="button" onClick={() => onChange([...rows, { ...blank }])} className="btn btn-ghost mt-2 !py-1 !text-[11px]">
+      <button type="button" onClick={() => onChange([...rows, { ...blank }])} className="btn btn-tertiary mt-2 !py-1 !text-caption">
         Add a row
       </button>
-      {hint && <p className="mt-2 text-[11.5px] text-muted-foreground">{hint}</p>}
+      {hint && <p className="mt-2 text-caption text-fg-secondary">{hint}</p>}
     </div>
   );
 }
@@ -894,12 +940,12 @@ function TransferPricing({ initial, className }) {
   }
   const num = (k, label, suffix, hint) => (
     <label key={k} className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-caption text-fg-secondary">{label}</span>
       <div className="flex items-center gap-2">
-        {/Ngn$/.test(k) ? <AmountInput value={c[k]} onChange={(v) => setC({ ...c, [k]: v })} className="field w-full" /> : <input type="number" min="0" step="any" value={c[k] ?? ""} onChange={(e) => setC({ ...c, [k]: e.target.value })} className="field w-full text-right font-mono" />}
-        <span className="text-[11.5px] text-muted-foreground">{suffix}</span>
+        {/Ngn$/.test(k) ? <AmountInput value={c[k]} onChange={(v) => setC({ ...c, [k]: v })} className="field w-full" /> : <input type="number" min="0" step="any" value={c[k] ?? ""} onChange={(e) => setC({ ...c, [k]: e.target.value })} className="field w-full text-right" />}
+        <span className="text-caption text-fg-secondary">{suffix}</span>
       </div>
-      {hint && <span className="mt-1 block text-[11px] text-muted-foreground">{hint}</span>}
+      {hint && <span className="mt-1 block text-caption text-fg-secondary">{hint}</span>}
     </label>
   );
   return (
@@ -908,9 +954,9 @@ function TransferPricing({ initial, className }) {
         <div className="grid content-start gap-4">
           {num("facilitySizeNgn", "KongaPay facility (P0)", "NGN", "Booked once on 25010 when disbursed (P0: Dr 10131 / Cr 25010). P0's form proposes what 25010 is missing. P1 only earmarks it for a trade; P5 repays 25010 only with repaid_to_kongapay.")}
           <label className="block">
-            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Disbursed on</span>
+            <span className="mb-1 block text-caption text-fg-secondary">Disbursed on</span>
             <input type="date" value={c.facilityDisbursedOn || ""} onChange={(e) => setC({ ...c, facilityDisbursedOn: e.target.value })} className="field w-full" />
-            <span className="mt-1 block text-[11px] text-muted-foreground">Idle interest (P6I) runs from this day, one a day on the loan outstanding less what trades use, posted by the interest schedule (the first run catches up the days missed).</span>
+            <span className="mt-1 block text-caption text-fg-secondary">Idle interest (P6I) runs from this day, one a day on the loan outstanding less what trades use, posted by the interest schedule (the first run catches up the days missed).</span>
           </label>
           {num("costOfFundsHandlingMarkupPct", "P7 handling markup", "%", "On Settyl's own cost of arranging and running the funding (handling_cost_ngn). Interest, applied and idle, is recharged at cost.")}
         </div>
@@ -918,17 +964,17 @@ function TransferPricing({ initial, className }) {
           {num("importWhtPct", "WHT on imported services (ICR to Settyl)", "%", "Settyl deducts it from Stabyl, Inc.'s recharge (20170, NG-WHT10): the parent's final Nigerian tax. Not deducting costs a 40% penalty.")}
           {num("importVatPct", "Self-accounted VAT on imported services", "%", "Settyl accounts for the VAT itself (Dr 11960 / Cr 20165, NG-IMPVAT); without it the cost isn't deductible.")}
           <div>
-            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Agreed markup ranges</span>
+            <span className="mb-1 block text-caption text-fg-secondary">Agreed markup ranges</span>
             {[["settlement", "Settlement fee"], ["handling", "P7 handling"], ["shared", "Shared services"]].map(([k, label]) => (
-              <div key={k} className="mb-1 flex items-center gap-2 text-[12px]">
-                <span className="w-32 text-muted-foreground">{label}</span>
+              <div key={k} className="mb-1 flex items-center gap-2 text-caption">
+                <span className="w-32 text-fg-secondary">{label}</span>
                 {[0, 1].map((i) => (
-                  <input key={i} type="number" min="0" step="any" value={ranges[k]?.[i] ?? ""} onChange={(e) => setC({ ...c, markupRanges: { ...ranges, [k]: [0, 1].map((x) => (x === i ? e.target.value : ranges[k]?.[x] ?? 0)) } })} className="field w-20 text-right font-mono" />
+                  <input key={i} type="number" min="0" step="any" value={ranges[k]?.[i] ?? ""} onChange={(e) => setC({ ...c, markupRanges: { ...ranges, [k]: [0, 1].map((x) => (x === i ? e.target.value : ranges[k]?.[x] ?? 0)) } })} className="field w-20 text-right" />
                 ))}
-                <span className="text-muted-foreground">%</span>
+                <span className="text-fg-secondary">%</span>
               </div>
             ))}
-            <span className="mt-1 block text-[11px] text-muted-foreground">The fixed-cost control fails a month whose markups fall outside them.</span>
+            <span className="mt-1 block text-caption text-fg-secondary">The fixed-cost control fails a month whose markups fall outside them.</span>
           </div>
         </div>
         <DatedRows
@@ -946,17 +992,17 @@ function TransferPricing({ initial, className }) {
           ]}
           hint="Each C4 from the start date keeps the fee % of its margin for Settyl (40510 / 50150); a margin of zero or less earns none. A blank fee % is worked out as budget × (1 + markup) ÷ expected margin. The year-end true-up (C5T) brings the year's fees to Settyl's actual cost base plus the markup."
         />
-        <div className="md:col-span-2 -mt-3 flex flex-wrap items-center gap-2 text-[12px]">
-          <span className="text-muted-foreground">Year</span>
-          <input type="number" value={year} onChange={(e) => setYear(e.target.value)} className="field w-24 text-right font-mono" />
-          <button type="button" onClick={propose} className="btn btn-ghost !py-1 !text-[11px]">
+        <div className="md:col-span-2 -mt-3 flex flex-wrap items-center gap-2 text-caption">
+          <span className="text-fg-secondary">Year</span>
+          <input type="number" value={year} onChange={(e) => setYear(e.target.value)} className="field w-24 text-right" />
+          <button type="button" onClick={propose} className="btn btn-tertiary !py-1 !text-caption">
             Propose next year's fee from this year
           </button>
-          <button type="button" onClick={exportCsv} className="btn btn-ghost !py-1 !text-[11px]">
+          <button type="button" onClick={exportCsv} className="btn btn-tertiary !py-1 !text-caption">
             Export this year's intercompany charges (CSV)
           </button>
           {proposal && (
-            <span className="text-muted-foreground">
+            <span className="text-fg-secondary">
               {proposal.year}: cost base NGN {Number(proposal.cost_base_ngn).toLocaleString()} × (1 + {proposal.markup_pct}%) ÷ margins NGN {Number(proposal.expected_margin_ngn).toLocaleString()} = {proposal.fee_pct == null ? "no margins to work from" : `${proposal.fee_pct}%`}
             </span>
           )}
@@ -1004,16 +1050,16 @@ function TransferPricing({ initial, className }) {
           hint="With a share recovered, the payer takes it to input VAT (Settyl 11960) and recharges the net cost. None by default: the gross is recharged."
         />
         <div className="md:col-span-2">
-          <p className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Changes</p>
+          <p className="mb-2 text-caption text-fg-secondary">Changes</p>
           {!history ? (
             <Loading />
           ) : !history.length ? (
-            <p className="text-[12px] text-muted-foreground">No changes yet.</p>
+            <p className="text-caption text-fg-secondary">No changes yet.</p>
           ) : (
-            <ul className="space-y-1 text-[12px]">
+            <ul className="space-y-1 text-caption">
               {history.map((h, i) => (
-                <li key={i} className="text-muted-foreground">
-                  <span className="font-mono">{h.at.slice(0, 16).replace("T", " ")}</span> · {h.by || "—"} · <span className="text-foreground">{h.key}</span>
+                <li key={i} className="text-fg-secondary">
+                  <span className="tabular">{h.at.slice(0, 16).replace("T", " ")}</span> · {h.by || "—"} · <span className="text-fg-primary">{h.key}</span>
                   {typeof h.to !== "object" ? ` ${h.from ?? "—"} → ${h.to}` : " changed"}
                   {h.note ? ` · ${h.note}` : ""}
                 </li>
@@ -1022,7 +1068,7 @@ function TransferPricing({ initial, className }) {
           )}
         </div>
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-3 border-t border-stroke-mild px-5 py-3 text-caption text-fg-secondary">
         <input type="text" placeholder="Why (kept with the change)" value={note} onChange={(e) => setNote(e.target.value)} className="field w-full max-w-md" />
         <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
           {saving ? "Saving…" : "Save transfer pricing"}
@@ -1064,20 +1110,20 @@ function RateHistory({ reloadKey, className }) {
       eyebrow={rows ? `${rows.length} day(s) · units per 1 USD · journals use their value date's row` : "Units per 1 USD"}
       title="Rate history"
     >
-      {bcError && <p className="border-b border-border px-5 py-2 text-[11.5px] text-destructive">Last load into Business Central failed: {bcError}</p>}
+      {bcError && <p className="border-b border-stroke-mild px-5 py-2 text-caption text-negative-text">Last load into Business Central failed: {bcError}</p>}
       {error ? (
-        <p className="p-5 text-[12px] text-destructive">{error}</p>
+        <p className="p-5 text-caption text-negative-text">{error}</p>
       ) : !rows ? (
         <Loading />
       ) : !rows.length ? (
-        <p className="p-5 text-[12px] text-muted-foreground">
+        <p className="p-5 text-caption text-fg-secondary">
           No rate history yet. Set OXR_APP_ID in .env and restart the API, or use Fetch today's rates.
         </p>
       ) : (
         <div className="max-h-[480px] overflow-auto">
-          <table className="w-full min-w-[860px] border-collapse text-[12.5px]">
-            <thead className="sticky top-0 bg-card">
-              <tr className="border-b border-border bg-secondary/40 text-left">
+          <table className="w-full min-w-[860px] border-collapse text-body">
+            <thead className="sticky top-0 bg-elevated">
+              <tr className="border-b border-stroke-mild bg-screen text-left">
                 <th className="th">Date</th>
                 <th className="th">Source</th>
                 {HISTORY_CCYS.map((c) => (
@@ -1098,19 +1144,19 @@ function RateHistory({ reloadKey, className }) {
                 const status = r.source === "latest" && r.date < todayIso() ? "awaiting" : r.source;
                 const [label, tone, hint] = SOURCE_TAG[status] || [r.source || "?", "tone-info", ""];
                 return (
-                  <tr key={r.date} className="border-b border-border/60 last:border-0">
-                    <td className="px-4 py-2 font-mono text-[11.5px]">{r.date}</td>
+                  <tr key={r.date} className="border-b border-stroke-soft last:border-0">
+                    <td className="px-4 py-2 text-caption">{r.date}</td>
                     <td className="px-4 py-2">
-                      <span title={hint} className={`border px-1.5 py-[1px] font-mono text-[9.5px] uppercase ${tone}`}>
+                      <span title={hint} className={`tag ${tone}`}>
                         {label}
                       </span>
                     </td>
                     {HISTORY_CCYS.map((c) => (
-                      <td key={c} className="px-4 py-2 text-right font-mono text-[11.5px] tabular">
+                      <td key={c} className="px-4 py-2 text-right text-caption tabular">
                         {fmt(r.rates[c])}
                       </td>
                     ))}
-                    <td className="px-4 py-2 font-mono text-[11px] text-muted-foreground">
+                    <td className="px-4 py-2 text-caption text-fg-secondary">
                       {r.ngn?.source === "cbn"
                         ? `CBN${r.ngn.rate_date && r.ngn.rate_date !== r.date ? ` · ${r.ngn.rate_date.slice(5)}` : ""}`
                         : r.source === "manual"
@@ -1118,17 +1164,17 @@ function RateHistory({ reloadKey, className }) {
                           : "OXR"}
                     </td>
                     <td
-                      className={`px-4 py-2 text-right font-mono text-[11px] tabular ${
-                        delta == null || Math.abs(delta) < 0.005 ? "text-muted-foreground" : delta > 0 ? "text-destructive" : "text-[hsl(158_52%_21%)]"
+                      className={`px-4 py-2 text-right  text-caption tabular ${
+                        delta == null || Math.abs(delta) < 0.005 ? "text-fg-secondary" : delta > 0 ? "text-negative-text" : "text-positive-text"
                       }`}
                       title="NGN per USD versus the previous day; up means naira weaker"
                     >
                       {delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta.toFixed(2)}%`}
                     </td>
-                    <td className="px-4 py-2 text-[11px] text-muted-foreground">
+                    <td className="px-4 py-2 text-caption text-fg-secondary">
                       {r.as_of ? new Date(r.as_of).toLocaleString() : r.edited_at ? `edited ${new Date(r.edited_at).toLocaleString()}` : ""}
                     </td>
-                    <td className="px-4 py-2 text-[11px] text-muted-foreground" title={r.bc_loaded_at ? `Loaded ${new Date(r.bc_loaded_at).toLocaleString()}` : "Loaded automatically once the day has closed"}>
+                    <td className="px-4 py-2 text-caption text-fg-secondary" title={r.bc_loaded_at ? `Loaded ${new Date(r.bc_loaded_at).toLocaleString()}` : "Loaded automatically once the day has closed"}>
                       {r.bc_loaded_at ? "✓" : "—"}
                     </td>
                   </tr>

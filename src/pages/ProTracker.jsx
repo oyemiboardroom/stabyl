@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ChevronDown, ChevronRight, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Plus, RefreshCw } from "@/components/ui/icons";
 import { api } from "@/lib/api";
 import { formatDate, formatMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -12,7 +12,7 @@ import { Panel, PageHeader, Tabs, Loading, ErrorNote } from "@/components/Panel"
 // (credit-backed T1 → T4 / T5) and the fees taken from client money until the sweep (T3).
 
 const CLIENT_STATES = {
-  active: { label: "Active", tone: "border-border bg-secondary/60 text-muted-foreground" },
+  active: { label: "Active", tone: "border-stroke-mild bg-screen text-fg-secondary" },
   credit_open: { label: "Credit open", tone: "tone-warn" },
   credit_overdue: { label: "Credit overdue", tone: "tone-bad" },
 };
@@ -20,7 +20,7 @@ const CREDIT_STATES = {
   open: { label: "Unfunded", tone: "tone-warn" },
   part_funded: { label: "Part funded", tone: "tone-info" },
   funded: { label: "Funded", tone: "tone-ok" },
-  closed_out: { label: "Closed out", tone: "border-border bg-secondary/60 text-muted-foreground" },
+  closed_out: { label: "Closed out", tone: "border-stroke-mild bg-screen text-fg-secondary" },
   unmatched: { label: "No T1", tone: "tone-bad" },
 };
 // A step chip's look by its journal's status (as on the OTC tracker)
@@ -28,7 +28,7 @@ const CHIP = {
   posted: "tone-ok",
   queued: "tone-warn",
   draft: "tone-info",
-  recorded: "border-border bg-secondary/40 text-muted-foreground",
+  recorded: "tone-neutral",
   failed: "tone-bad",
 };
 const CHIP_TITLE = { posted: "Posted to BC", queued: "Approved · queued", draft: "Staged", recorded: "Memo · no entry", failed: "Failed" };
@@ -67,7 +67,7 @@ export default function ProTracker() {
         description="Client money in and out of Stabyl Pro, credit-backed trades from execution to funding, and the fees waiting to leave client money. Each match on the order book posts (T1) between the two clients' balances, so a client's net here follows its trades; a match against the OTC desk books only the client's side (the desk's is its OTC step). Credit-backed orders run from the match to funding (T4) or, past the 48-hour terms, a close-out at spot (T5)."
         actions={
           <div className="flex items-center gap-2">
-            <button type="button" className="btn btn-ghost" onClick={load}>
+            <button type="button" className="btn btn-tertiary" onClick={load}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </button>
             <Link to="/new" search={{ rule: "pro.ngn_deposit" }} className="btn btn-primary">
@@ -89,12 +89,12 @@ export default function ProTracker() {
         />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Client, trade ref or document no." className="field w-full max-w-[280px]" />
         {c.credit_overdue > 0 && (
-          <button type="button" onClick={() => setView("credit")} className="tone-bad inline-flex items-center gap-1 border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]">
+          <button type="button" onClick={() => setView("credit")} className="tag tone-bad text-caption">
             <AlertTriangle className="h-2.5 w-2.5" /> {c.credit_overdue} credit overdue
           </button>
         )}
         {c.issues > 0 && (
-          <span className="tone-bad inline-flex items-center gap-1 border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]">
+          <span className="tag tone-bad text-caption">
             <AlertTriangle className="h-2.5 w-2.5" /> {c.issues} failed
           </span>
         )}
@@ -120,13 +120,13 @@ export default function ProTracker() {
 function Empty({ children }) {
   return (
     <Panel>
-      <p className="px-5 py-12 text-center text-[12.5px] text-muted-foreground">{children}</p>
+      <p className="px-5 py-12 text-center text-body text-fg-secondary">{children}</p>
     </Panel>
   );
 }
 
 function StatePill({ s }) {
-  return <span className={cn("whitespace-nowrap border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]", s.tone)}>{s.label}</span>;
+  return <span className={cn("tag", s.tone)}>{s.label}</span>;
 }
 
 // ── Clients ───────────────────────────────────────────────────────────────────────────────────
@@ -148,37 +148,37 @@ function ClientCard({ c, credit, expanded, onToggle }) {
   const st = CLIENT_STATES[c.state] || CLIENT_STATES.active;
   const trades = credit.filter((t) => c.credit_trades.includes(t.key));
   return (
-    <section className="overflow-hidden rounded-lg border border-border bg-card">
-      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 text-left hover:bg-secondary/40 sm:grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
-        {expanded ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+    <section className="overflow-hidden rounded-lg border border-stroke-mild bg-elevated">
+      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 text-left hover:bg-neutral sm:grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
+        {expanded ? <ChevronDown className="h-4 w-4 text-fg-secondary" /> : <ChevronRight className="h-4 w-4 text-fg-secondary" />}
         <div className="min-w-0">
-          <p className="truncate text-[13px]">{c.client_name || c.client_id}</p>
-          <p className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground">
+          <p className="truncate text-body">{c.client_name || c.client_id}</p>
+          <p className="mt-0.5 truncate text-caption text-fg-secondary">
             {c.client_id} · {c.movements.length} movement{c.movements.length === 1 ? "" : "s"} · last {formatDate(c.last_activity)}
           </p>
         </div>
-        <div className="col-span-2 col-start-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-auto sm:row-start-auto flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11.5px]">
+        <div className="col-span-2 col-start-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-auto sm:row-start-auto flex flex-wrap gap-x-4 gap-y-1 text-caption">
           {(c.portal || []).map((p) => (
             <span key={p.currency} title={`Pro portal ${p.currency} balance: ${p.assets.join(" + ")} on 21110 for ${c.client_id}, at face value`}>
-              <span className="text-muted-foreground">{p.currency} </span>
-              <span className={cn(p.net < 0 && "text-destructive")}>{money(p.net, p.currency)}</span>
-              {(p.assets.length > 1 || p.assets[0] !== p.currency) && <span className="text-muted-foreground"> · {p.assets.join("+")}</span>}
+              <span className="text-fg-secondary">{p.currency} </span>
+              <span className={cn(p.net < 0 && "text-negative-text")}>{money(p.net, p.currency)}</span>
+              {(p.assets.length > 1 || p.assets[0] !== p.currency) && <span className="text-fg-secondary"> · {p.assets.join("+")}</span>}
             </span>
           ))}
           {c.open_credit.map((o) => (
-            <span key={o.key} className={o.overdue ? "text-destructive" : "text-[hsl(32_60%_30%)]"} title={`Credit trade ${o.key}: unfunded on 11710${o.reserved_left ? `; ${o.reserved_asset} ${o.reserved_left} reserved` : ""}`}>
+            <span key={o.key} className={o.overdue ? "text-negative-text" : "text-warning-text"} title={`Credit trade ${o.key}: unfunded on 11710${o.reserved_left ? `; ${o.reserved_asset} ${o.reserved_left} reserved` : ""}`}>
               {money(o.open, o.asset)} on credit{o.hours_left != null ? ` · ${o.hours_left < 0 ? `${Math.abs(o.hours_left)}h overdue` : `${o.hours_left}h left`}` : o.age_days != null ? ` · ${o.age_days}d` : ""}
             </span>
           ))}
           {c.credit_line?.enabled && (
-            <span className="text-muted-foreground" title="Credit privilege (Clients): open credit on 11710 against the USD limit">
+            <span className="text-fg-secondary" title="Credit privilege (Clients): open credit on 11710 against the USD limit">
               credit {money(c.credit_line.open_usd, "USD")} of {money(c.credit_line.limit_usd, "USD")}
             </span>
           )}
         </div>
         <div className="flex items-center gap-2">
           {c.issues.length > 0 && (
-            <span className="tone-bad inline-flex items-center gap-1 border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]">
+            <span className="tag tone-bad text-caption">
               <AlertTriangle className="h-2.5 w-2.5" /> {c.issues.length} failed
             </span>
           )}
@@ -187,16 +187,16 @@ function ClientCard({ c, credit, expanded, onToggle }) {
       </button>
 
       {expanded && (
-        <div className="border-t border-border">
+        <div className="border-t border-stroke-mild">
           <BalanceGrid balances={c.balances} portal={c.portal || []} />
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-5 py-3">
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-stroke-mild px-5 py-3">
             <span className="eyebrow mr-2">Enter</span>
             {c.actions.map((a) => (
               <StepButton key={a.kind} a={a} title={`${a.label}: enter ${a.code} for ${c.client_name || c.client_id}`} />
             ))}
-            {trades.length > 0 && <span className="mx-2 h-4 w-px bg-border" />}
+            {trades.length > 0 && <span className="mx-2 h-4 w-px bg-stroke-mild" />}
             {trades.map((t) => (
-              <span key={t.key} className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+              <span key={t.key} className="inline-flex items-center gap-1 text-caption text-fg-secondary">
                 {t.trade_ref || "credit"}: {t.steps.map((s) => <StepChip key={s.id} s={s} />)}
               </span>
             ))}
@@ -212,21 +212,21 @@ function ClientCard({ c, credit, expanded, onToggle }) {
 // Each Pro portal balance (NGN: NGN + cNGN; USD: USD + the coins) gets a total row under its assets.
 function BalanceGrid({ balances, portal }) {
   const row = (b, label, total) => (
-    <tr key={label} className={cn("border-b border-border/60 last:border-0", total && "bg-secondary/40")}>
-      <td className={cn("px-3 py-2.5 font-mono", total && "font-medium")}>{label}</td>
-      <td className="px-3 py-2.5 text-right font-mono">{money(b.deposited, b.asset || b.currency)}</td>
-      <td className="px-3 py-2.5 text-right font-mono">{money(b.withdrawn, b.asset || b.currency)}</td>
-      <td className="px-3 py-2.5 text-right font-mono">{signed(b.traded || 0, b.asset || b.currency)}</td>
-      <td className="px-3 py-2.5 text-right font-mono">{signed(b.credit, b.asset || b.currency)}</td>
-      <td className="px-3 py-2.5 text-right font-mono">{money(b.fees, b.asset || b.currency)}</td>
-      <td className={cn("px-3 py-2.5 text-right font-mono font-medium", b.net < 0 && "text-destructive")}>{money(b.net, b.asset || b.currency)}</td>
+    <tr key={label} className={cn("border-b border-stroke-soft last:border-0", total && "bg-screen")}>
+      <td className={cn("px-3 py-2.5 ", total && "font-medium")}>{label}</td>
+      <td className="px-3 py-2.5 text-right">{money(b.deposited, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right">{money(b.withdrawn, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right">{signed(b.traded || 0, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right">{signed(b.credit, b.asset || b.currency)}</td>
+      <td className="px-3 py-2.5 text-right">{money(b.fees, b.asset || b.currency)}</td>
+      <td className={cn("px-3 py-2.5 text-right  font-medium", b.net < 0 && "text-negative-text")}>{money(b.net, b.asset || b.currency)}</td>
     </tr>
   );
   const groups = portal.length ? portal : balances.map((b) => ({ currency: b.asset, assets: [b.asset] }));
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[720px] text-[12px]">
-        <thead className="border-b border-border bg-secondary/30">
+      <table className="w-full min-w-[720px] text-caption">
+        <thead className="border-b border-stroke-mild bg-screen">
           <tr>
             <th className="th text-left">Asset</th>
             <th className="th text-right">Deposited</th>
@@ -250,9 +250,9 @@ function BalanceGrid({ balances, portal }) {
 
 function Movements({ rows }) {
   return (
-    <div className="overflow-x-auto border-t border-border">
-      <table className="w-full min-w-[980px] text-[12px]">
-        <thead className="border-b border-border bg-secondary/30">
+    <div className="overflow-x-auto border-t border-stroke-mild">
+      <table className="w-full min-w-[980px] text-caption">
+        <thead className="border-b border-stroke-mild bg-screen">
           <tr>
             <th className="th text-left">Date</th>
             <th className="th text-left">Step</th>
@@ -266,27 +266,27 @@ function Movements({ rows }) {
         </thead>
         <tbody>
           {rows.map((m) => (
-            <tr key={m.id} className="border-b border-border/60 last:border-0 align-top">
+            <tr key={m.id} className="border-b border-stroke-soft last:border-0 align-top">
               <td className="whitespace-nowrap px-3 py-2.5">{formatDate(m.value_date)}</td>
               <td className="px-3 py-2.5">
                 <StepChip s={m} />
-                <span className="mt-1 block max-w-[260px] text-[11px] text-muted-foreground">{m.title}</span>
+                <span className="mt-1 block max-w-[260px] text-caption text-fg-secondary">{m.title}</span>
               </td>
               <td className="px-3 py-2.5">
-                <Link to="/transactions/$transactionId" params={{ transactionId: m.id }} className="font-mono text-primary hover:underline">
+                <Link to="/transactions/$transactionId" params={{ transactionId: m.id }} className="text-fg-brand hover:underline">
                   {m.document_no || m.id}
                 </Link>
                 <div className="mt-1">
                   <StatusPill status={m.status} />
                 </div>
               </td>
-              <td className="px-3 py-2.5 font-mono text-[11.5px] text-muted-foreground">{m.trade_ref || m.withdrawal_ref || m.reference || "—"}</td>
-              <td className="px-3 py-2.5 font-mono">{m.asset || "—"}</td>
-              <td className={cn("px-3 py-2.5 text-right font-mono", m.client_change < 0 && "text-destructive", m.client_change > 0 && "text-[hsl(158_52%_21%)]")}>{signed(m.client_change, m.asset)}</td>
-              <td className="px-3 py-2.5 text-right font-mono">
+              <td className="px-3 py-2.5 text-caption text-fg-secondary">{m.trade_ref || m.withdrawal_ref || m.reference || "—"}</td>
+              <td className="px-3 py-2.5">{m.asset || "—"}</td>
+              <td className={cn("px-3 py-2.5 text-right ", m.client_change < 0 && "text-negative-text", m.client_change > 0 && "text-positive-text")}>{signed(m.client_change, m.asset)}</td>
+              <td className="px-3 py-2.5 text-right">
                 <Amounts items={m.fees} />
               </td>
-              <td className="px-3 py-2.5 text-right font-mono">
+              <td className="px-3 py-2.5 text-right">
                 <Amounts items={m.costs} />
               </td>
             </tr>
@@ -298,10 +298,10 @@ function Movements({ rows }) {
 }
 
 function Amounts({ items }) {
-  if (!items?.length) return <span className="text-muted-foreground">—</span>;
+  if (!items?.length) return <span className="text-fg-secondary">—</span>;
   return items.map((f, i) => (
     <span key={i} className="block" title={`${f.account_no} ${f.account_name || ""}`}>
-      {money(f.amount, f.currency)} <span className="text-[10.5px] text-muted-foreground">{f.account_no}</span>
+      {money(f.amount, f.currency)} <span className="text-caption text-fg-secondary">{f.account_no}</span>
     </span>
   ));
 }
@@ -323,25 +323,25 @@ function CreditCard({ t }) {
   const st = CREDIT_STATES[t.state] || CREDIT_STATES.open;
   const pct = (n) => `${t.amount > 0 ? Math.max(0, Math.min(100, (n / t.amount) * 100)) : 0}%`;
   return (
-    <section className="overflow-hidden rounded-lg border border-border bg-card">
+    <section className="overflow-hidden rounded-lg border border-stroke-mild bg-elevated">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
         <div className="min-w-0">
-          <p className="font-mono text-[13px] tracking-tight">{t.trade_ref || "No trade ref"}</p>
-          <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
+          <p className="text-body">{t.trade_ref || "No trade ref"}</p>
+          <p className="mt-0.5 truncate text-caption text-fg-secondary">
             {t.client_name || t.client_id || "No client"}
             {t.counterparty ? ` · counterparty ${t.counterparty}` : ""} · {formatDate(t.value_date)}
           </p>
         </div>
         <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:row-start-auto">
-          <div className="flex h-2 overflow-hidden rounded-full bg-secondary">
-            <div className="bg-[hsl(158_45%_32%)]" style={{ width: pct(t.funded) }} title={`Funded ${money(t.funded, t.asset)}`} />
-            <div className="bg-[hsl(205_25%_60%)]" style={{ width: pct(t.closed_out) }} title={`Closed out ${money(t.closed_out, t.asset)}`} />
+          <div className="flex h-2 overflow-hidden rounded-full bg-surface">
+            <div className="bg-positive" style={{ width: pct(t.funded) }} title={`Funded ${money(t.funded, t.asset)}`} />
+            <div className="bg-stroke-strong" style={{ width: pct(t.closed_out) }} title={`Closed out ${money(t.closed_out, t.asset)}`} />
           </div>
-          <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
+          <p className="mt-1.5 text-caption text-fg-secondary">
             {money(t.funded, t.asset)} of {money(t.amount, t.asset)} funded
             {t.closed_out > 0.005 ? ` · ${money(t.closed_out, t.asset)} closed out` : ""}
             {t.open > 0.005 ? (
-              <span className={t.overdue ? "text-destructive" : "text-[hsl(32_60%_30%)]"}>
+              <span className={t.overdue ? "text-negative-text" : "text-warning-text"}>
                 {" "}
                 · {money(t.open, t.asset)} unfunded{" "}
                 {t.due_at
@@ -357,14 +357,14 @@ function CreditCard({ t }) {
         </div>
         <div className="flex items-center gap-2">
           {t.overdue && (
-            <span className="tone-bad inline-flex items-center gap-1 border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]">
+            <span className="tag tone-bad text-caption">
               <AlertTriangle className="h-2.5 w-2.5" /> Overdue
             </span>
           )}
           <StatePill s={st} />
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-px border-t border-border bg-border sm:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-px border-t border-stroke-mild bg-stroke-mild sm:grid-cols-3 xl:grid-cols-6">
         {[
           ["Owed (credit T1)", money(t.amount, t.asset)],
           ...(t.reserved_asset ? [[`Reserved ${t.reserved_asset} (no withdrawal)`, money(t.reserved_left, t.reserved_asset)]] : []),
@@ -372,22 +372,22 @@ function CreditCard({ t }) {
           ["Closed out (T5)", money(t.closed_out, t.asset)],
           ["Open on 11710", money(t.open, t.asset)],
         ].map(([k, v]) => (
-          <div key={k} className="bg-card px-5 py-3">
+          <div key={k} className="bg-elevated px-5 py-3">
             <p className="eyebrow">{k}</p>
-            <div className="mt-1 font-mono text-[12.5px]">{v}</div>
+            <div className="mt-1 text-body">{v}</div>
           </div>
         ))}
       </div>
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-5 py-3">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-stroke-mild px-5 py-3">
         <span className="eyebrow mr-2">Steps</span>
         {t.steps.map((s) => (
           <StepChip key={s.id} s={s} />
         ))}
-        {t.actions.length > 0 && <span className="mx-2 h-4 w-px bg-border" />}
+        {t.actions.length > 0 && <span className="mx-2 h-4 w-px bg-stroke-mild" />}
         {t.actions.map((a) => (
           <StepButton key={a.kind} a={a} primary={a.kind === "next"} title={`${a.label}: enter ${a.code} for ${t.trade_ref || t.client_id}`} />
         ))}
-        {t.state === "funded" && <span className="font-mono text-[11.5px] text-[hsl(158_52%_21%)]">Done</span>}
+        {t.state === "funded" && <span className="text-caption text-positive-text">Done</span>}
       </div>
       {t.issues.length > 0 && <Issues items={t.issues} />}
     </section>
@@ -409,13 +409,13 @@ function Fees({ rows, days }) {
         <Empty>No Pro fees yet.</Empty>
       )}
       <Panel>
-        <div className="border-b border-border px-5 py-3">
+        <div className="border-b border-stroke-mild px-5 py-3">
           <p className="eyebrow">Daily trading fees (T2) and sweeps (T3)</p>
         </div>
         {days.length ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-[12px]">
-              <thead className="border-b border-border bg-secondary/30">
+            <table className="w-full min-w-[760px] text-caption">
+              <thead className="border-b border-stroke-mild bg-screen">
                 <tr>
                   <th className="th text-left">Date</th>
                   <th className="th text-left">Step</th>
@@ -427,26 +427,26 @@ function Fees({ rows, days }) {
               </thead>
               <tbody>
                 {days.map((d) => (
-                  <tr key={d.id} className="border-b border-border/60 last:border-0">
+                  <tr key={d.id} className="border-b border-stroke-soft last:border-0">
                     <td className="whitespace-nowrap px-3 py-2.5">{formatDate(d.trade_date)}</td>
                     <td className="px-3 py-2.5">
-                      <StepChip s={d} /> <span className="text-[11px] text-muted-foreground">{d.kind === "sweep" ? "Swept to own funds" : "Fees charged"}</span>
+                      <StepChip s={d} /> <span className="text-caption text-fg-secondary">{d.kind === "sweep" ? "Swept to own funds" : "Fees charged"}</span>
                     </td>
                     <td className="px-3 py-2.5">
-                      <Link to="/transactions/$transactionId" params={{ transactionId: d.id }} className="font-mono text-primary hover:underline">
+                      <Link to="/transactions/$transactionId" params={{ transactionId: d.id }} className="text-fg-brand hover:underline">
                         {d.document_no || d.id}
                       </Link>
                     </td>
-                    <td className="px-3 py-2.5 font-mono">{d.asset}</td>
-                    <td className="px-3 py-2.5 text-right font-mono">{d.trades ?? "—"}</td>
-                    <td className="px-3 py-2.5 text-right font-mono">{money(d.amount, d.asset)}</td>
+                    <td className="px-3 py-2.5">{d.asset}</td>
+                    <td className="px-3 py-2.5 text-right">{d.trades ?? "—"}</td>
+                    <td className="px-3 py-2.5 text-right">{money(d.amount, d.asset)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         ) : (
-          <p className="px-5 py-8 text-center text-[12.5px] text-muted-foreground">No trading fees or sweeps in this view.</p>
+          <p className="px-5 py-8 text-center text-body text-fg-secondary">No trading fees or sweeps in this view.</p>
         )}
       </Panel>
     </div>
@@ -466,31 +466,31 @@ function FeeCard({ f }) {
     ...(f.credit_receivable ? [["Open credit trades (11710)", money(f.credit_receivable, f.asset)]] : []),
   ];
   return (
-    <section className="overflow-hidden rounded-lg border border-border bg-card">
+    <section className="overflow-hidden rounded-lg border border-stroke-mild bg-elevated">
       <div className="flex items-center justify-between gap-3 px-5 py-4">
         <div>
-          <p className="font-mono text-[13px]">{f.asset}</p>
-          <p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">{money(f.earned, f.asset)} earned</p>
+          <p className="text-body">{f.asset}</p>
+          <p className="mt-0.5 text-caption text-fg-secondary">{money(f.earned, f.asset)} earned</p>
         </div>
         <StatePill s={{ tone, label: pill }} />
       </div>
-      <table className="w-full border-t border-border text-[12px]">
+      <table className="w-full border-t border-stroke-mild text-caption">
         <tbody>
           {rows.map(([k, v]) => (
-            <tr key={k} className="border-b border-border/60">
-              <td className="px-5 py-1.5 text-muted-foreground">{k}</td>
-              <td className="px-5 py-1.5 text-right font-mono">{v}</td>
+            <tr key={k} className="border-b border-stroke-soft">
+              <td className="px-5 py-1.5 text-fg-secondary">{k}</td>
+              <td className="px-5 py-1.5 text-right">{v}</td>
             </tr>
           ))}
-          <tr className="bg-secondary/30 font-medium">
+          <tr className="bg-screen font-medium">
             <td className="px-5 py-2">{f.shortfall ? "Shortfall in client money" : "Fees left in client money"}</td>
-            <td className={cn("px-5 py-2 text-right font-mono", f.shortfall && "text-destructive")}>{money(f.shortfall || f.to_sweep, f.asset)}</td>
+            <td className={cn("px-5 py-2 text-right ", f.shortfall && "text-negative-text")}>{money(f.shortfall || f.to_sweep, f.asset)}</td>
           </tr>
         </tbody>
       </table>
       {(f.explain || f.actions.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
-          {f.explain && <p className="text-[11.5px] text-muted-foreground">{f.explain}</p>}
+          {f.explain && <p className="text-caption text-fg-secondary">{f.explain}</p>}
           {f.actions.map((a) => (
             <StepButton key={a.kind} a={a} primary title={`Enter ${a.code}: sweep ${money(f.to_sweep, f.asset)} of fees out of client money`} />
           ))}
@@ -504,15 +504,15 @@ function FeeCard({ f }) {
 
 function Issues({ items }) {
   return (
-    <div className="border-t border-border px-5 py-3">
+    <div className="border-t border-stroke-mild px-5 py-3">
       <p className="eyebrow mb-2">Failed journals</p>
-      <ul className="space-y-1 text-[12px]">
+      <ul className="space-y-1 text-caption">
         {items.map((j) => (
           <li key={j.id}>
-            <Link to="/transactions/$transactionId" params={{ transactionId: j.id }} className="font-mono text-primary hover:underline">
+            <Link to="/transactions/$transactionId" params={{ transactionId: j.id }} className="text-fg-brand hover:underline">
               {j.id}
             </Link>{" "}
-            <span className="text-muted-foreground">
+            <span className="text-fg-secondary">
               {j.step} · {j.document_no || "no document"} · {j.failure_stage === "validation" ? "validation" : "Business Central"}
             </span>
           </li>
@@ -525,14 +525,14 @@ function Issues({ items }) {
 // Opens New entry on the step's rule, with what the tracker knows (client, asset, trade ref, amount) filled in
 function StepButton({ a, title, primary }) {
   return (
-    <Link to="/new" search={{ rule: a.event_type, prefill: a.prefill || {} }} title={title} className={cn("btn !px-2 !py-[3px] !text-[11px]", primary ? "btn-primary" : "btn-ghost")}>
+    <Link to="/new" search={{ rule: a.event_type, prefill: a.prefill || {} }} title={title} className={cn("btn !h-6 !px-2.5 !text-caption", primary ? "btn-primary" : "btn-tertiary")}>
       <Plus className="h-3 w-3" /> {a.label} ({a.code})
     </Link>
   );
 }
 
 function StepChip({ s }) {
-  const cls = cn("inline-flex items-center border px-1.5 py-[2px] font-mono text-[10.5px] tracking-[0.06em] hover:brightness-95", CHIP[s.status] || CHIP.draft);
+  const cls = cn("inline-flex items-center tag hover:brightness-95", CHIP[s.status] || CHIP.draft);
   return (
     <Link to="/transactions/$transactionId" params={{ transactionId: s.id }} className={cls} title={`${s.step}: ${CHIP_TITLE[s.status] || s.status}${s.document_no ? ` · ${s.document_no}` : ""}`}>
       {s.step}

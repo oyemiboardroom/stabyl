@@ -8,18 +8,18 @@ export default function UserBlock() {
 
   return (
     <div className="flex items-center gap-3 px-2">
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 font-mono text-[11px] uppercase text-primary">
-        {user?.full_name?.split(" ").map((p) => p[0]).slice(0, 2).join("") || "ST"}
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-blue-subtle font-display text-caption font-semibold text-fg-brand">
+        {user?.full_name?.split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase() || "ST"}
       </div>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-xs font-medium tracking-tight">{user?.full_name || "Signed in"}</p>
-        <p className="truncate text-[11px] text-muted-foreground">{user?.role_label}</p>
+        <p className="truncate text-body font-medium">{user?.full_name || "Signed in"}</p>
+        <p className="truncate text-caption text-fg-secondary">{user?.role_label}</p>
       </div>
-      <div className="flex flex-col items-end gap-1">
-        <button type="button" onClick={logout} className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground transition-colors hover:text-foreground">
+      <div className="flex flex-col items-end">
+        <button type="button" onClick={logout} className="link text-caption">
           Sign out
         </button>
-        <button type="button" onClick={() => setChanging(true)} className="font-mono text-[9px] uppercase tracking-[0.16em] text-muted-foreground/80 transition-colors hover:text-foreground">
+        <button type="button" onClick={() => setChanging(true)} className="link text-caption !text-fg-secondary">
           Password
         </button>
       </div>

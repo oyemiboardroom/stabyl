@@ -8,14 +8,15 @@ export const PRODUCTS = [
 
 export const PRODUCT_LABELS = Object.fromEntries(PRODUCTS.map((p) => [p.value, p.label]));
 
+// Journal statuses as DS Chips: the word carries the meaning, the tone reinforces it.
 export const STATUS_META = {
-  draft: { label: "Staged", className: "tone-info" },
-  queued: { label: "Approved · queued", className: "tone-warn" },
-  posting: { label: "Posting…", className: "tone-warn" },
-  posted: { label: "Posted to BC", className: "tone-ok" },
-  failed: { label: "Failed", className: "tone-bad" },
-  rejected: { label: "Rejected", className: "border-border bg-secondary text-muted-foreground" },
-  recorded: { label: "Memo · no entry", className: "border-border bg-secondary/40 text-muted-foreground" },
+  draft: { label: "Staged", tone: "info", icon: "draft" },
+  queued: { label: "Approved · queued", tone: "orange", icon: "hour-glass" },
+  posting: { label: "Posting…", tone: "orange", icon: "hour-glass" },
+  posted: { label: "Posted to BC", tone: "green", icon: "checkbox-circle" },
+  failed: { label: "Failed", tone: "red", icon: "alert" },
+  rejected: { label: "Rejected", tone: "default", icon: "forbid" },
+  recorded: { label: "Memo · no entry", tone: "default", icon: "note" },
 };
 
 // Queued, or failed in transit (BC may not have answered): posting again checks BC for existing entries first

@@ -8,12 +8,12 @@ export default function PostingsTable({ rows, selectable = false, selected = [],
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[720px] border-collapse text-sm">
+      <table className="w-full min-w-[720px] border-collapse text-body">
         <thead>
-          <tr className="border-y border-border bg-secondary/40 text-left">
+          <tr className="border-y border-stroke-mild bg-screen text-left">
             {selectable && (
               <th className="w-8 px-3 py-2.5">
-                <input type="checkbox" checked={allChecked} onChange={() => onToggleAll?.(allChecked)} aria-label="Select all" className="accent-[hsl(158_52%_21%)]" />
+                <input type="checkbox" checked={allChecked} onChange={() => onToggleAll?.(allChecked)} aria-label="Select all" className="accent-brand-blue" />
               </th>
             )}
             <th className="th">Reference</th>
@@ -27,41 +27,41 @@ export default function PostingsTable({ rows, selectable = false, selected = [],
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.id} className="border-b border-border/70 transition-colors last:border-0 hover:bg-secondary/30">
+            <tr key={row.id} className="border-b border-stroke-soft transition-colors last:border-0 hover:bg-neutral">
               {selectable && (
                 <td className="px-3 py-3">
-                  <input type="checkbox" checked={selected.includes(row.id)} onChange={() => onToggle?.(row.id)} aria-label={`Select ${row.reference}`} className="accent-[hsl(158_52%_21%)]" />
+                  <input type="checkbox" checked={selected.includes(row.id)} onChange={() => onToggle?.(row.id)} aria-label={`Select ${row.reference}`} className="accent-brand-blue" />
                 </td>
               )}
-              <td className="px-4 py-3 font-mono text-xs tracking-tight">
-                <Link to="/transactions/$transactionId" params={{ transactionId: row.id }} className="transition-colors hover:text-primary">
+              <td className="px-4 py-3 text-caption">
+                <Link to="/transactions/$transactionId" params={{ transactionId: row.id }} className="transition-colors hover:text-fg-brand">
                   {row.reference}
                 </Link>
-                <span className="mt-0.5 block text-[10px] text-muted-foreground">{row.id}</span>
+                <span className="mt-0.5 block text-caption text-fg-secondary">{row.id}</span>
               </td>
               <td className="px-4 py-3">
-                <span className="text-foreground">
-                  {row.step && <span className="mr-1.5 font-mono text-[10px] text-primary">{row.step}</span>}
+                <span className="text-fg-primary">
+                  {row.step && <span className="mr-1.5 text-caption text-fg-brand">{row.step}</span>}
                   {row.title}
                 </span>
-                <span className="block text-xs text-muted-foreground">
+                <span className="block text-caption text-fg-secondary">
                   {PRODUCT_LABELS[row.product] || row.product} · {row.counterparty}
                 </span>
               </td>
               <td className="hidden px-4 py-3 xl:table-cell">
-                <span className="font-mono text-[10.5px] leading-relaxed text-muted-foreground">
+                <span className="text-caption leading-relaxed text-fg-secondary">
                   {(row.accounts || [...new Set((row.lines || []).map((line) => line.account_no))]).join(" / ") || "—"}
                 </span>
               </td>
-              <td className="px-4 py-3 text-right font-mono text-xs tabular">
+              <td className="px-4 py-3 text-right text-caption tabular">
                 {formatMoney(row.amount, row.currency)}
-                {row.currency !== "USD" && row.reporting_amount ? <span className="mt-0.5 block text-[10px] text-muted-foreground">≈ {formatMoney(row.reporting_amount, "USD")}</span> : null}
+                {row.currency !== "USD" && row.reporting_amount ? <span className="mt-0.5 block text-caption text-fg-secondary">≈ {formatMoney(row.reporting_amount, "USD")}</span> : null}
               </td>
               <td className="px-4 py-3">
                 <StatusPill status={row.status} />
               </td>
-              <td className="hidden px-4 py-3 font-mono text-[11px] text-muted-foreground lg:table-cell">{row.document_no || "—"}</td>
-              <td className="hidden px-4 py-3 text-right text-xs text-muted-foreground sm:table-cell">{formatDate(row.transaction_date)}</td>
+              <td className="hidden px-4 py-3 text-caption text-fg-secondary lg:table-cell">{row.document_no || "—"}</td>
+              <td className="hidden px-4 py-3 text-right text-caption text-fg-secondary sm:table-cell">{formatDate(row.transaction_date)}</td>
             </tr>
           ))}
         </tbody>

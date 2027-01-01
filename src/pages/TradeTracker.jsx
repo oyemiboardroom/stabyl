@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, Layers, Plus, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, Layers, Plus, RefreshCw, X } from "@/components/ui/icons";
 import { api, arbitrage } from "@/lib/api";
 import { notify } from "@/lib/toast";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -10,21 +10,21 @@ import { Panel, PageHeader, Tabs, Loading, ErrorNote } from "@/components/Panel"
 
 // Trade states (server: tradeTracker)
 const STATES = {
-  awaiting_deposit: { label: "Awaiting deposit", tone: "border-border bg-secondary/60 text-muted-foreground" },
+  awaiting_deposit: { label: "Awaiting deposit", tone: "border-stroke-mild bg-screen text-fg-secondary" },
   awaiting_conversion: { label: "Awaiting conversion", tone: "tone-info" },
   partially_filled: { label: "Partially filled", tone: "tone-warn" },
   in_progress: { label: "Filled · settling", tone: "tone-info" },
   complete: { label: "Complete", tone: "tone-ok" },
-  refunded: { label: "Refunded", tone: "border-border bg-secondary/60 text-muted-foreground" },
+  refunded: { label: "Refunded", tone: "border-stroke-mild bg-screen text-fg-secondary" },
 };
 // A step chip's look by its journal's status
 const CHIP = {
   posted: "tone-ok",
   queued: "tone-warn",
   draft: "tone-info",
-  recorded: "border-border bg-secondary/40 text-muted-foreground",
+  recorded: "tone-neutral",
   failed: "tone-bad",
-  missing: "border-dashed border-border bg-transparent text-muted-foreground/70",
+  missing: "border-dashed border-stroke-mild bg-transparent text-fg-tertiary",
 };
 const CHIP_TITLE = { posted: "Posted to BC", queued: "Approved · queued", draft: "Staged", recorded: "Memo · no entry", failed: "Failed", missing: "Not staged yet" };
 
@@ -74,11 +74,11 @@ export default function TradeTracker() {
         description="Every OTC trade from rate lock to payout. A trade filled in parts shows each fill with the steps its route still needs. Every step posts under the trade's stamp: fill 1 as STB-<stamp>-1C3, later fills as STB-<stamp>-2C3, -3C3. Unfilled naira is what's still open on 21010: convert it with another C3, or refund it (C2R UNFILLED)."
         actions={
           <div className="flex items-center gap-2">
-            <button type="button" className="btn btn-ghost" onClick={load}>
+            <button type="button" className="btn btn-tertiary" onClick={load}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </button>
             {/* A batch C3: tick the deposits of several trades awaiting conversion */}
-            <Link to="/new" search={{ rule: "otc.conversion_executed" }} className="btn btn-ghost" title="One C3 over several trades' deposits: it gets its own trade ID and posts by client">
+            <Link to="/new" search={{ rule: "otc.conversion_executed" }} className="btn btn-tertiary" title="One C3 over several trades' deposits: it gets its own trade ID and posts by client">
               <Layers className="h-3.5 w-3.5" /> Batch convert
             </Link>
             <Link to="/new" className="btn btn-primary">
@@ -121,7 +121,7 @@ export default function TradeTracker() {
         </div>
       ) : (
         <Panel>
-          <p className="px-5 py-12 text-center text-[12.5px] text-muted-foreground">No trades in this view.</p>
+          <p className="px-5 py-12 text-center text-body text-fg-secondary">No trades in this view.</p>
         </Panel>
       )}
     </div>
@@ -133,12 +133,12 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
   const st = STATES[t.state] || STATES.awaiting_deposit;
   const base = t.prefunded || t.batch_of?.length ? t.converted : t.deposited;
   return (
-    <section className="overflow-hidden rounded-lg border border-border bg-card">
-      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 text-left hover:bg-secondary/40 sm:grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
-        {expanded ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+    <section className="overflow-hidden rounded-lg border border-stroke-mild bg-elevated">
+      <button type="button" onClick={onToggle} className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 text-left hover:bg-neutral sm:grid-cols-[18px_minmax(0,1.3fr)_minmax(0,2fr)_auto] sm:gap-4 sm:px-5">
+        {expanded ? <ChevronDown className="h-4 w-4 text-fg-secondary" /> : <ChevronRight className="h-4 w-4 text-fg-secondary" />}
         <div className="min-w-0">
-          <p className="font-mono text-[13px] tracking-tight">{t.trade_id}</p>
-          <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
+          <p className="text-body">{t.trade_id}</p>
+          <p className="mt-0.5 truncate text-caption text-fg-secondary">
             {t.batch_of?.length ? `Batch of ${t.batch_of.join(", ")}` : t.client_name || t.client_id || "No client"} · {t.route || (t.batched_into ? "in batch" : "no route")}
             {t.prefunded ? " · pre-funded" : ""}
             {t.offramp ? " · USDT off-ramp" : ""}
@@ -150,11 +150,11 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
         </div>
         <div className="flex items-center gap-2">
           {t.issues.length > 0 && (
-            <span className="tone-bad inline-flex items-center gap-1 border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]">
+            <span className="tag tone-bad text-caption">
               <AlertTriangle className="h-2.5 w-2.5" /> {t.issues.length} failed
             </span>
           )}
-          <span className={cn("whitespace-nowrap border px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.14em]", st.tone)}>{st.label}</span>
+          <span className={cn("tag", st.tone)}>{st.label}</span>
         </div>
       </button>
 
@@ -170,14 +170,14 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
         />
       )}
       {expanded && (
-        <div className="border-t border-border">
+        <div className="border-t border-stroke-mild">
           <Figures t={t} />
           <TradeSteps t={t} />
           {/* Wider than the card on narrow screens: it scrolls sideways rather than clipping Steps and Next */}
           {t.fills.length > 0 && (
             <div className="overflow-x-auto">
-            <table className="w-full min-w-[1180px] text-[12px]">
-              <thead className="border-y border-border bg-secondary/30">
+            <table className="w-full min-w-[1180px] text-caption">
+              <thead className="border-y border-stroke-mild bg-screen">
                 <tr>
                   <th className="th text-left">Fill</th>
                   <th className="th text-left">C3 document</th>
@@ -195,10 +195,10 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
               </thead>
               <tbody>
                 {t.fills.map((f) => (
-                  <tr key={f.fill} className="border-b border-border/60 last:border-0 align-top">
-                    <td className="px-3 py-3 font-mono">{f.fill}</td>
+                  <tr key={f.fill} className="border-b border-stroke-soft last:border-0 align-top">
+                    <td className="px-3 py-3">{f.fill}</td>
                     <td className="px-3 py-3">
-                      <Link to="/transactions/$transactionId" params={{ transactionId: f.c3.id }} className="font-mono text-[12px] text-primary hover:underline">
+                      <Link to="/transactions/$transactionId" params={{ transactionId: f.c3.id }} className="text-caption text-fg-brand hover:underline">
                         {f.c3.document_no}
                       </Link>
                       <div className="mt-1">
@@ -208,22 +208,22 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
                     <td className="whitespace-nowrap px-3 py-3">
                       {f.rerouted_from ? (
                         <span title={`Re-routed from route ${f.rerouted_from} after an arbitrage sale (A2X → C3R)`}>
-                          <span className="text-muted-foreground">{f.rerouted_from} → </span>
+                          <span className="text-fg-secondary">{f.rerouted_from} → </span>
                           {f.route}
                         </span>
                       ) : (
                         f.route
                       )}
-                      {f.rail ? <span className="text-muted-foreground"> · {f.rail}</span> : null}
+                      {f.rail ? <span className="text-fg-secondary"> · {f.rail}</span> : null}
                     </td>
-                    <td className="px-3 py-3 text-right font-mono">{rate(f.client_sell_rate)}</td>
-                    <td className="px-3 py-3 text-right font-mono">{rate(f.quoted_buy_rate)}</td>
-                    <td className={cn("px-3 py-3 text-right font-mono", f.actual_buy_rate && f.quoted_buy_rate && f.actual_buy_rate > f.quoted_buy_rate && "text-[hsl(32_60%_30%)]")} title={f.actual_buy_rate && f.quoted_buy_rate ? `${f.actual_buy_rate > f.quoted_buy_rate ? "Worse" : f.actual_buy_rate < f.quoted_buy_rate ? "Better" : "Same"} than the quote by ${Math.abs(f.actual_buy_rate - f.quoted_buy_rate).toFixed(2)}` : undefined}>
+                    <td className="px-3 py-3 text-right">{rate(f.client_sell_rate)}</td>
+                    <td className="px-3 py-3 text-right">{rate(f.quoted_buy_rate)}</td>
+                    <td className={cn("px-3 py-3 text-right ", f.actual_buy_rate && f.quoted_buy_rate && f.actual_buy_rate > f.quoted_buy_rate && "text-warning-text")} title={f.actual_buy_rate && f.quoted_buy_rate ? `${f.actual_buy_rate > f.quoted_buy_rate ? "Worse" : f.actual_buy_rate < f.quoted_buy_rate ? "Better" : "Same"} than the quote by ${Math.abs(f.actual_buy_rate - f.quoted_buy_rate).toFixed(2)}` : undefined}>
                       {rate(f.actual_buy_rate)}
                     </td>
-                    <td className="px-3 py-3 text-right font-mono">{f.ngn == null ? "—" : ngn(f.ngn)}</td>
-                    <td className="px-3 py-3 text-right font-mono">{formatMoney(f.usd_owed, "USD")}</td>
-                    <td className="px-3 py-3 text-right font-mono">{f.expected_spread == null ? "—" : ngn(f.expected_spread)}</td>
+                    <td className="px-3 py-3 text-right">{f.ngn == null ? "—" : ngn(f.ngn)}</td>
+                    <td className="px-3 py-3 text-right">{formatMoney(f.usd_owed, "USD")}</td>
+                    <td className="px-3 py-3 text-right">{f.expected_spread == null ? "—" : ngn(f.expected_spread)}</td>
                     <td className="px-3 py-3 text-right">
                       <Margin m={f} label={`${t.trade_id} · fill ${f.fill}`} charges={f.charges} income={f.income} />
                     </td>
@@ -237,16 +237,16 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
                         ))}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-3 font-mono text-[11.5px]">
+                    <td className="whitespace-nowrap px-3 py-3 text-caption">
                       {f.complete ? (
-                        <span className="text-[hsl(158_52%_21%)]">Done</span>
+                        <span className="text-positive-text">Done</span>
                       ) : f.next_event ? (
                         <div className="flex items-center gap-1">
                           <StepButton step={{ event_type: f.next_event, trade: t.trade_id, fill: f.fill, sources: f.next_sources || [f.c3.id] }} title={`Enter ${f.next} for fill ${f.fill}`}>
                             {f.next}
                           </StepButton>
                           {f.arbitrage_available && (
-                            <button type="button" className="btn btn-ghost !px-2 !py-[3px] !text-[11px]" onClick={() => setArbFill(f)} title="Sell the A2 coin back for naira on Stabyl Pro and re-route this fill through a Route B LP (A2X + C3R)">
+                            <button type="button" className="btn btn-tertiary !h-6 !px-2.5 !text-caption" onClick={() => setArbFill(f)} title="Sell the A2 coin back for naira on Stabyl Pro and re-route this fill through a Route B LP (A2X + C3R)">
                               <ArrowLeftRight className="h-3 w-3" /> Arbitrage
                             </button>
                           )}
@@ -262,15 +262,15 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
             </div>
           )}
           {t.issues.length > 0 && (
-            <div className="border-t border-border px-5 py-3">
+            <div className="border-t border-stroke-mild px-5 py-3">
               <p className="eyebrow mb-2">Failed journals on this trade</p>
-              <ul className="space-y-1 text-[12px]">
+              <ul className="space-y-1 text-caption">
                 {t.issues.map((j) => (
                   <li key={j.id}>
-                    <Link to="/transactions/$transactionId" params={{ transactionId: j.id }} className="font-mono text-primary hover:underline">
+                    <Link to="/transactions/$transactionId" params={{ transactionId: j.id }} className="text-fg-brand hover:underline">
                       {j.id}
                     </Link>{" "}
-                    <span className="text-muted-foreground">
+                    <span className="text-fg-secondary">
                       {j.step} · {j.document_no || "no document"} · {j.failure_stage === "validation" ? "validation" : "Business Central"}
                     </span>
                   </li>
@@ -289,25 +289,25 @@ function FillBar({ t, base }) {
   if (t.offramp) {
     const o = t.offramp;
     return (
-      <p className="font-mono text-[11px] text-muted-foreground">
+      <p className="text-caption text-fg-secondary">
         {formatMoney(o.destination, "USD")} to {o.beneficiary || "the beneficiary"} · fee {o.pct}% ({formatMoney(o.fee, "USD")})
         <span className="block">
           {t.deposited ? `USDT ${formatMoney(t.deposited, "USD").replace("$", "")} of ${formatMoney(o.due, "USD").replace("$", "")} received` : `USDT ${formatMoney(o.due, "USD").replace("$", "")} due · not received yet`}
-          {o.short_open > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {formatMoney(o.short_open, "USD")} short (11011): top up</span> : null}
+          {o.short_open > 0.005 ? <span className="text-warning-text"> · {formatMoney(o.short_open, "USD")} short (11011): top up</span> : null}
           {o.to_pro > 0.005 ? ` · USDT ${formatMoney(o.to_pro, "USD").replace("$", "")} over: credited to the client's Pro balance` : null}
         </span>
       </p>
     );
   }
-  if (!base) return <p className="text-[12px] text-muted-foreground">{t.due ? `Locked ${depositMoney(t, t.due)} · nothing deposited yet` : "Nothing deposited yet"}</p>;
+  if (!base) return <p className="text-caption text-fg-secondary">{t.due ? `Locked ${depositMoney(t, t.due)} · nothing deposited yet` : "Nothing deposited yet"}</p>;
   const pct = (n) => `${Math.max(0, Math.min(100, (n / base) * 100))}%`;
   return (
     <div className="min-w-0">
-      <div className="flex h-2 overflow-hidden rounded-full bg-secondary">
-        <div className="bg-[hsl(158_45%_32%)]" style={{ width: pct(t.converted) }} title={`Converted ${depositMoney(t, t.converted)}`} />
-        <div className="bg-[hsl(205_25%_60%)]" style={{ width: pct(t.refunded) }} title={`Refunded ${ngn(t.refunded)}`} />
+      <div className="flex h-2 overflow-hidden rounded-full bg-surface">
+        <div className="bg-positive" style={{ width: pct(t.converted) }} title={`Converted ${depositMoney(t, t.converted)}`} />
+        <div className="bg-stroke-strong" style={{ width: pct(t.refunded) }} title={`Refunded ${ngn(t.refunded)}`} />
       </div>
-      <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
+      <p className="mt-1.5 text-caption text-fg-secondary">
         {t.batched_into ? (
           <>Converted in batch {t.batched_into.trade_id} · {ngn(t.converted)} of {ngn(base)} · payout and C4 are on the batch</>
         ) : (
@@ -315,7 +315,7 @@ function FillBar({ t, base }) {
             {t.fills.length} fill{t.fills.length === 1 ? "" : "s"} · {ngn(t.converted)} of {ngn(base)} converted
           </>
         )}
-        {t.unfilled > 0.005 ? <span className="text-[hsl(32_60%_30%)]"> · {ngn(t.unfilled)} unfilled</span> : null}
+        {t.unfilled > 0.005 ? <span className="text-warning-text"> · {ngn(t.unfilled)} unfilled</span> : null}
       </p>
     </div>
   );
@@ -336,11 +336,11 @@ function Figures({ t }) {
       ["Gross P&L (USD)", t.gross_pnl != null ? <Margin m={t} label={t.trade_id} charges={t.fills.flatMap((f) => f.charges || [])} income={t.fills.flatMap((f) => f.income || [])} /> : "—"],
     ];
     return (
-      <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4 xl:grid-cols-8">
+      <div className="grid grid-cols-2 gap-px bg-stroke-mild sm:grid-cols-4 xl:grid-cols-8">
         {off.map(([k, v]) => (
-          <div key={k} className="bg-card px-5 py-3">
+          <div key={k} className="bg-elevated px-5 py-3">
             <p className="eyebrow">{k}</p>
-            <div className="mt-1 font-mono text-[12.5px]">{v}</div>
+            <div className="mt-1 text-body">{v}</div>
           </div>
         ))}
       </div>
@@ -352,7 +352,7 @@ function Figures({ t }) {
     [t.prefunded ? "Pre-funded" : t.deposit_currency && t.deposit_currency !== "NGN" ? "Deposited at Bridge" : "Deposited", t.prefunded ? "Yes (P2)" : depositMoney(t, t.deposited)],
     // Client naira received into Wema, Providus or KongaPay's own account and not yet swept into 10130 (C2S)
     ...(t.unswept?.length
-      ? [["Not yet in 10130", <span title="A1 / B1 pay from the KongaPay settlement account (10130): sweep first (C2S)">{t.unswept.map((u) => <span key={u.key} className="block text-[hsl(32_60%_30%)]">{ngn(u.ngn)} · {u.key === "KONGAPAY_DIRECT" ? "at KongaPay" : u.key === "WEMA" ? "Wema" : "Providus"}</span>)}</span>]]
+      ? [["Not yet in 10130", <span title="A1 / B1 pay from the KongaPay settlement account (10130): sweep first (C2S)">{t.unswept.map((u) => <span key={u.key} className="block text-warning-text">{ngn(u.ngn)} · {u.key === "KONGAPAY_DIRECT" ? "at KongaPay" : u.key === "WEMA" ? "Wema" : "Providus"}</span>)}</span>]]
       : []),
     ["Converted", `${ngn(t.converted)}${t.filled_pct != null ? ` · ${t.filled_pct}%` : ""}`],
     ["Refunded", ngn(t.refunded)],
@@ -361,11 +361,11 @@ function Figures({ t }) {
     ["Gross P&L", t.gross_pnl != null ? <Margin m={t} label={t.trade_id} charges={[...t.fills.flatMap((f) => f.charges || []), ...(t.trade_charges || [])]} income={[...t.fills.flatMap((f) => f.income || []), ...(t.trade_income || [])]} /> : "—"],
   ];
   return (
-    <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4 xl:grid-cols-8">
+    <div className="grid grid-cols-2 gap-px bg-stroke-mild sm:grid-cols-4 xl:grid-cols-8">
       {cells.map(([k, v]) => (
-        <div key={k} className="bg-card px-5 py-3">
+        <div key={k} className="bg-elevated px-5 py-3">
           <p className="eyebrow">{k}</p>
-          <div className="mt-1 font-mono text-[12.5px]">{v}</div>
+          <div className="mt-1 text-body">{v}</div>
         </div>
       ))}
     </div>
@@ -382,7 +382,7 @@ function Destination({ d }) {
   return (
     <span>
       {fmt(d.locked)}
-      {gap && <span className="block text-[10.5px] text-muted-foreground">{fmt(d.converted)} converted</span>}
+      {gap && <span className="block text-caption text-fg-secondary">{fmt(d.converted)} converted</span>}
     </span>
   );
 }
@@ -395,8 +395,8 @@ function Margin({ m, label, charges = [], income = [] }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <span className={cn("block font-mono", m.gross_pnl < 0 && "text-destructive")}>{pnlMoney(m, m.gross_pnl)}</span>
-      <button type="button" onClick={() => setOpen(true)} className="text-[10.5px] text-primary hover:underline" aria-label="Show the Gross P&L computation">
+      <span className={cn("block ", m.gross_pnl < 0 && "text-negative-text")}>{pnlMoney(m, m.gross_pnl)}</span>
+      <button type="button" onClick={() => setOpen(true)} className="text-caption text-fg-brand hover:underline" aria-label="Show the Gross P&L computation">
         See more
       </button>
       {open && <PnlModal m={m} label={label} charges={charges} income={income} onClose={() => setOpen(false)} />}
@@ -424,36 +424,36 @@ function PnlModal({ m, label, charges, income = [], onClose }) {
   ];
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 text-left" role="dialog" aria-modal="true" aria-label="Gross P&L computation">
-      <div className="absolute inset-0 bg-foreground/20 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative max-h-[85vh] w-full max-w-[640px] overflow-y-auto rounded-md border border-border bg-card shadow-lg">
-        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
+      <div className="absolute inset-0 bg-overlay backdrop-blur-sm" onClick={onClose} />
+      <div className="relative max-h-[85vh] w-full max-w-[640px] overflow-y-auto rounded-md border border-stroke-mild bg-elevated shadow-lg">
+        <div className="flex items-start justify-between gap-4 border-b border-stroke-mild px-5 py-4">
           <div>
             <p className="eyebrow">Gross P&amp;L computation</p>
-            <p className="mt-1 font-mono text-[12.5px]">{label}</p>
+            <p className="mt-1 text-body">{label}</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-sm p-1 text-muted-foreground hover:text-foreground">
-            <X className="h-4 w-4" strokeWidth={1.6} />
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-sm p-1 text-fg-secondary hover:text-fg-primary">
+            <X className="h-4 w-4" />
           </button>
         </div>
-        <table className="w-full text-[12.5px]">
+        <table className="w-full text-body">
           <tbody>
             {rows.map(([k, v, note]) => (
-              <tr key={k} className="border-b border-border/60">
+              <tr key={k} className="border-b border-stroke-soft">
                 <td className="px-5 py-2.5">
                   {k}
-                  <span className="block text-[11px] text-muted-foreground">{note}</span>
+                  <span className="block text-caption text-fg-secondary">{note}</span>
                 </td>
-                <td className={cn("px-5 py-2.5 text-right font-mono", v < 0 && "text-destructive")}>{signed(v, ccy)}</td>
+                <td className={cn("px-5 py-2.5 text-right ", v < 0 && "text-negative-text")}>{signed(v, ccy)}</td>
               </tr>
             ))}
-            <tr className="bg-secondary/30 font-medium">
+            <tr className="bg-screen font-medium">
               <td className="px-5 py-3">Gross P&amp;L</td>
-              <td className={cn("px-5 py-3 text-right font-mono", m.gross_pnl < 0 && "text-destructive")}>{formatMoney(m.gross_pnl, ccy)}</td>
+              <td className={cn("px-5 py-3 text-right ", m.gross_pnl < 0 && "text-negative-text")}>{formatMoney(m.gross_pnl, ccy)}</td>
             </tr>
           </tbody>
         </table>
         {income.length > 0 && (
-          <div className="border-b border-border px-5 py-4">
+          <div className="border-b border-stroke-mild px-5 py-4">
             <p className="eyebrow mb-2">Customer fee &amp; other income</p>
             <LineTable rows={income} ccy={ccy} />
           </div>
@@ -461,11 +461,11 @@ function PnlModal({ m, label, charges, income = [], onClose }) {
         <div className="px-5 py-4">
           <p className="eyebrow mb-2">Charges, fees &amp; recharges</p>
           {charges.length === 0 ? (
-            <p className="text-[12px] text-muted-foreground">None on this {label?.includes("fill") ? "fill" : "trade"}'s journals yet.</p>
+            <p className="text-caption text-fg-secondary">None on this {label?.includes("fill") ? "fill" : "trade"}'s journals yet.</p>
           ) : (
             <LineTable rows={charges} ccy={ccy} />
           )}
-          <p className="mt-3 text-[11px] text-muted-foreground">{ccy === "USD" ? "Valued in USD, Stabyl Payments' currency. Staged and queued journals count, as they do for the steps." : <>Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps. Cost of funds: each P6 accrual on the trade plus the console's cost-of-funds markup, as the monthly P7 recharges it to Stabyl Payments, shared across fills by the naira each converted.</>}</p>
+          <p className="mt-3 text-caption text-fg-secondary">{ccy === "USD" ? "Valued in USD, Stabyl Payments' currency. Staged and queued journals count, as they do for the steps." : <>Non-naira charges are valued at the fill's actual rate, as the FX forward is. Staged and queued journals count, as they do for the steps. Cost of funds: each P6 accrual on the trade plus the console's cost-of-funds markup, as the monthly P7 recharges it to Stabyl Payments, shared across fills by the naira each converted.</>}</p>
         </div>
       </div>
     </div>
@@ -476,8 +476,8 @@ function PnlModal({ m, label, charges, income = [], onClose }) {
 function LineTable({ rows, ccy = "NGN" }) {
   return (
     <div className="overflow-x-auto">
-    <table className="w-full min-w-[420px] text-[12px]">
-      <thead className="border-b border-border text-muted-foreground">
+    <table className="w-full min-w-[420px] text-caption">
+      <thead className="border-b border-stroke-mild text-fg-secondary">
         <tr>
           <th className="py-1.5 pr-2 text-left font-normal">Step</th>
           <th className="py-1.5 pr-2 text-left font-normal">Account</th>
@@ -487,19 +487,19 @@ function LineTable({ rows, ccy = "NGN" }) {
       </thead>
       <tbody>
         {rows.map((c, i) => (
-          <tr key={`${c.journal_id}-${i}`} className="border-b border-border/60 last:border-0 align-top">
+          <tr key={`${c.journal_id}-${i}`} className="border-b border-stroke-soft last:border-0 align-top">
             <td className="py-1.5 pr-2">
-              <Link to="/transactions/$transactionId" params={{ transactionId: c.journal_id }} className="font-mono text-primary hover:underline">
+              <Link to="/transactions/$transactionId" params={{ transactionId: c.journal_id }} className="text-fg-brand hover:underline">
                 {c.step || c.document_no}
               </Link>
-              {c.status !== "posted" && <span className="block text-[10.5px] text-muted-foreground">{c.status === "draft" ? "staged" : c.status}</span>}
+              {c.status !== "posted" && <span className="block text-caption text-fg-secondary">{c.status === "draft" ? "staged" : c.status}</span>}
             </td>
             <td className="py-1.5 pr-2">
-              <span className="font-mono">{c.account_no}</span> {c.account_name}
-              {c.description && <span className="block text-[11px] text-muted-foreground">{c.description}</span>}
+              <span className="tabular">{c.account_no}</span> {c.account_name}
+              {c.description && <span className="block text-caption text-fg-secondary">{c.description}</span>}
             </td>
-            <td className="py-1.5 pr-2 text-right font-mono">{formatMoney(c.amount, c.currency)}</td>
-            <td className="py-1.5 text-right font-mono">{formatMoney(c.ngn, ccy)}</td>
+            <td className="py-1.5 pr-2 text-right">{formatMoney(c.amount, c.currency)}</td>
+            <td className="py-1.5 text-right">{formatMoney(c.ngn, ccy)}</td>
           </tr>
         ))}
       </tbody>
@@ -566,7 +566,7 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
   const field = (label, k, props = {}) => (
     <label className="block">
       <span className="eyebrow">{label}</span>
-      <input value={form[k]} onChange={set(k)} className="field mt-1 w-full font-mono" {...props} />
+      <input value={form[k]} onChange={set(k)} className="field mt-1 w-full" {...props} />
     </label>
   );
   const figures = rr
@@ -582,24 +582,24 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
     : [];
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 text-left" role="dialog" aria-modal="true" aria-label="Route A arbitrage">
-      <div className="absolute inset-0 bg-foreground/20 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-md border border-border bg-card shadow-lg">
-        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
+      <div className="absolute inset-0 bg-overlay backdrop-blur-sm" onClick={onClose} />
+      <div className="relative max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-md border border-stroke-mild bg-elevated shadow-lg">
+        <div className="flex items-start justify-between gap-4 border-b border-stroke-mild px-5 py-4">
           <div>
             <p className="eyebrow">Arbitrage: re-route to Route B</p>
-            <p className="mt-1 font-mono text-[12.5px]">
+            <p className="mt-1 text-body">
               {t.trade_id} · fill {f.fill}
             </p>
-            <p className="mt-1 text-[11.5px] text-muted-foreground">
+            <p className="mt-1 text-caption text-fg-secondary">
               Sells the {asset} A2 bought on Stabyl Pro (A2X), then a re-route C3 (C3R) pays a Route B LP from that naira for the same USD owed. The original C3 and its revenue stay as booked; the naira left is the gain. The fill then pays out on the new route (no B1), then C4.
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-sm p-1 text-muted-foreground hover:text-foreground">
-            <X className="h-4 w-4" strokeWidth={1.6} />
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-sm p-1 text-fg-secondary hover:text-fg-primary">
+            <X className="h-4 w-4" />
           </button>
         </div>
         <div className="grid gap-3 px-5 py-4 sm:grid-cols-2">
-          <label className="flex items-start gap-2 text-[12px] sm:col-span-2">
+          <label className="flex items-start gap-2 text-caption sm:col-span-2">
             <input type="checkbox" checked={form.lpOnly} onChange={(e) => setForm((x) => ({ ...x, lpOnly: e.target.checked }))} className="mt-0.5" />
             <span>
               Sell only what the LP needs, and keep the gain in {asset}. The {asset} to sell is the LP's naira ÷ the order-book price, rounded up. Once the Pro fill is done, untick this and enter the actual {asset} sold and naira received if they differ.
@@ -625,35 +625,35 @@ function ArbitrageModal({ t, f, onClose, onDone }) {
           {field("LP code", "lp_code", { placeholder: "LP01" })}
           {field("Value date", "value_date", { type: "date" })}
         </div>
-        <div className="border-t border-border px-5 py-4">
+        <div className="border-t border-stroke-mild px-5 py-4">
           {!ready ? (
-            <p className="text-[12px] text-muted-foreground">Enter the naira received (or the order-book price), the LP's rate and its code (LP01…LP99) to see the figures. Amounts must be numbers.</p>
+            <p className="text-caption text-fg-secondary">Enter the naira received (or the order-book price), the LP's rate and its code (LP01…LP99) to see the figures. Amounts must be numbers.</p>
           ) : !check ? (
-            <p className="text-[12px] text-muted-foreground">Working out the figures…</p>
+            <p className="text-caption text-fg-secondary">Working out the figures…</p>
           ) : (
             <>
-              <table className="w-full text-[12.5px]">
+              <table className="w-full text-body">
                 <tbody>
                   {figures.map(([k, v, bad]) => (
-                    <tr key={k} className="border-b border-border/60 last:border-0">
+                    <tr key={k} className="border-b border-stroke-soft last:border-0">
                       <td className="py-1.5 pr-2">{k}</td>
-                      <td className={cn("py-1.5 text-right font-mono", bad && "text-destructive")}>{v}</td>
+                      <td className={cn("py-1.5 text-right ", bad && "text-negative-text")}>{v}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
               {[...(check.errors || [])].map((e) => (
-                <p key={e} className="mt-2 text-[12px] text-destructive">{e}</p>
+                <p key={e} className="mt-2 text-caption text-negative-text">{e}</p>
               ))}
               {[...(check.warnings || [])].map((w) => (
-                <p key={w} className="mt-2 text-[12px] text-[hsl(32_60%_30%)]">{w}</p>
+                <p key={w} className="mt-2 text-caption text-warning-text">{w}</p>
               ))}
             </>
           )}
-          {failed && <p className="mt-2 text-[12px] text-destructive">{failed}</p>}
+          {failed && <p className="mt-2 text-caption text-negative-text">{failed}</p>}
         </div>
-        <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+        <div className="flex justify-end gap-2 border-t border-stroke-mild px-5 py-3">
+          <button type="button" className="btn btn-tertiary" onClick={onClose}>
             Cancel
           </button>
           <button type="button" className="btn btn-primary" disabled={!ready || !check?.valid || busy} onClick={submit}>
@@ -676,7 +676,7 @@ function StepButton({ step, title, children, primary }) {
   // A refund (C2R) opens with its reason and amounts filled in
   if (step.prefill) search.prefill = step.prefill;
   return (
-    <Link to="/new" search={search} title={title} className={cn("btn !px-2 !py-[3px] !text-[11px]", primary ? "btn-primary" : "btn-ghost")}>
+    <Link to="/new" search={search} title={title} className={cn("btn !h-6 !px-2.5 !text-caption", primary ? "btn-primary" : "btn-tertiary")}>
       <Plus className="h-3 w-3" /> {children}
     </Link>
   );
@@ -689,12 +689,12 @@ function TradeSteps({ t }) {
   const actions = t.actions || [];
   if (!steps.length && !actions.length) return null;
   return (
-    <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-5 py-3">
+    <div className="flex flex-wrap items-center gap-1.5 border-t border-stroke-mild px-5 py-3">
       <span className="eyebrow mr-2">Trade steps</span>
       {steps.map((s) => (
         <StepChip key={s.id} s={{ ...s, code: stepCodeOf(s.document_no) || s.step }} />
       ))}
-      {actions.length > 0 && <span className="mx-2 h-4 w-px bg-border" />}
+      {actions.length > 0 && <span className="mx-2 h-4 w-px bg-stroke-mild" />}
       {actions.map((a) => (
         <StepButton key={a.kind} step={{ ...a, trade: t.trade_id }} primary={a.kind === "next"} title={`${a.label}: enter ${a.code} for ${t.trade_id}`}>
           {a.label} ({a.code})
@@ -705,7 +705,7 @@ function TradeSteps({ t }) {
 }
 
 function StepChip({ s, extra }) {
-  const cls = cn("inline-flex items-center border px-1.5 py-[2px] font-mono text-[10.5px] tracking-[0.06em]", CHIP[s.status] || CHIP.missing, extra && "opacity-80");
+  const cls = cn("inline-flex items-center tag ", CHIP[s.status] || CHIP.missing, extra && "opacity-80");
   const title = `${s.code}: ${CHIP_TITLE[s.status] || s.status}${s.document_no ? ` · ${s.document_no}` : ""}`;
   return s.id ? (
     <Link to="/transactions/$transactionId" params={{ transactionId: s.id }} className={cn(cls, "hover:brightness-95")} title={title}>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Copy, KeyRound, Plus, RotateCcw } from "lucide-react";
+import { Copy, KeyRound, Plus, RotateCcw } from "@/components/ui/icons";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 import { notify } from "@/lib/toast";
@@ -64,7 +64,7 @@ export default function Users() {
   const roles = data?.roles || {};
   const field = (k, label, props = {}) => (
     <label className="block">
-      <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-caption text-fg-secondary">{label}</span>
       <input className="field w-full" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} {...props} />
     </label>
   );
@@ -79,23 +79,23 @@ export default function Users() {
 
       {secret && (
         <div className="mb-6 rounded-sm border tone-warn px-5 py-4">
-          <p className="font-mono text-[10px] uppercase tracking-[0.16em]">
+          <p className="text-caption">
             {secret.kind} for {secret.who}: shown once
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-3">
-            <code className="break-all rounded-sm bg-card px-3 py-2 font-mono text-[13px]">{secret.value}</code>
+            <code className="break-all rounded-sm bg-elevated px-3 py-2 code text-body">{secret.value}</code>
             <button
               type="button"
-              className="btn btn-ghost !py-1"
+              className="btn btn-tertiary !py-1"
               onClick={() => navigator.clipboard.writeText(secret.value).then(() => notify("Copied"))}
             >
               <Copy className="h-3.5 w-3.5" /> Copy
             </button>
-            <button type="button" className="btn btn-ghost !py-1" onClick={() => setSecret(null)}>
+            <button type="button" className="btn btn-tertiary !py-1" onClick={() => setSecret(null)}>
               Done
             </button>
           </div>
-          <p className="mt-2 text-[11.5px]">
+          <p className="mt-2 text-caption">
             {secret.kind === "API key"
               ? "Keep it in your platform's secret store and send it as Authorization: Bearer <key>. Only a hash is kept: it can't be shown again, only replaced."
               : "Pass it on privately. They must choose their own password when they first sign in."}
@@ -109,9 +109,9 @@ export default function Users() {
           <Loading />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-sm">
+            <table className="w-full min-w-[760px] text-body">
               <thead>
-                <tr className="border-y border-border bg-secondary/40 text-left">
+                <tr className="border-y border-stroke-mild bg-screen text-left">
                   <th className="th">User</th>
                   <th className="th">Role</th>
                   <th className="th">Sign-in</th>
@@ -121,17 +121,17 @@ export default function Users() {
               </thead>
               <tbody>
                 {data.data.map((u) => (
-                  <tr key={u.id} className={`border-b border-border/70 last:border-0 ${u.active ? "" : "opacity-50"}`}>
+                  <tr key={u.id} className={`border-b border-stroke-soft last:border-0 ${u.active ? "" : "opacity-50"}`}>
                     <td className="px-4 py-3">
-                      <span className="block">{u.full_name}{u.id === me.id && <span className="ml-1.5 text-[11px] text-muted-foreground">(you)</span>}</span>
-                      <span className="block font-mono text-[11px] text-muted-foreground">
+                      <span className="block">{u.full_name}{u.id === me.id && <span className="ml-1.5 text-caption text-fg-secondary">(you)</span>}</span>
+                      <span className="block text-caption text-fg-secondary">
                         {u.id}
                         {u.email ? ` · ${u.email}` : ""}
                       </span>
                     </td>
                     <td className="px-4 py-3">
                       <select
-                        className="field !py-1 text-[12.5px]"
+                        className="field !py-1 text-body"
                         value={u.role}
                         disabled={busy || u.id === me.id}
                         onChange={(e) => update(u, { role: e.target.value })}
@@ -145,29 +145,29 @@ export default function Users() {
                           ))}
                       </select>
                     </td>
-                    <td className="px-4 py-3 text-[12px] text-muted-foreground">
+                    <td className="px-4 py-3 text-caption text-fg-secondary">
                       {u.role === "technical"
                         ? u.api_key_prefix
-                          ? <>API key <span className="font-mono">{u.api_key_prefix}…</span> · {formatDate(u.api_key_created_at)}</>
+                          ? <>API key <span className="tabular">{u.api_key_prefix}…</span> · {formatDate(u.api_key_created_at)}</>
                           : "No API key yet"
                         : u.must_change_password
                           ? "Temporary password (not yet changed)"
                           : "Password set"}
                     </td>
-                    <td className="px-4 py-3 text-[12px] text-muted-foreground">{u.last_login_at ? formatDate(u.last_login_at) : "—"}</td>
+                    <td className="px-4 py-3 text-caption text-fg-secondary">{u.last_login_at ? formatDate(u.last_login_at) : "—"}</td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-2">
                         {u.role === "technical" ? (
-                          <button type="button" disabled={busy || !u.active} onClick={() => newKey(u)} className="btn btn-ghost !py-1 !text-[11px]">
+                          <button type="button" disabled={busy || !u.active} onClick={() => newKey(u)} className="btn btn-tertiary !py-1 !text-caption">
                             <KeyRound className="h-3.5 w-3.5" /> {u.api_key_prefix ? "New key" : "Issue key"}
                           </button>
                         ) : (
-                          <button type="button" disabled={busy || !u.active} onClick={() => reset(u)} className="btn btn-ghost !py-1 !text-[11px]">
+                          <button type="button" disabled={busy || !u.active} onClick={() => reset(u)} className="btn btn-tertiary !py-1 !text-caption">
                             <RotateCcw className="h-3.5 w-3.5" /> Reset password
                           </button>
                         )}
                         {u.id !== me.id && (
-                          <button type="button" disabled={busy} onClick={() => update(u, { active: !u.active })} className={`btn !py-1 !text-[11px] ${u.active ? "btn-danger" : "btn-ghost"}`}>
+                          <button type="button" disabled={busy} onClick={() => update(u, { active: !u.active })} className={`btn !py-1 !text-caption ${u.active ? "btn-destructive-secondary" : "btn-tertiary"}`}>
                             {u.active ? "Deactivate" : "Reactivate"}
                           </button>
                         )}
@@ -187,7 +187,7 @@ export default function Users() {
           {field("full_name", "Full name")}
           {field("email", "Email (optional)", { type: "email" })}
           <label className="block">
-            <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.16em] text-muted-foreground">Role</span>
+            <span className="mb-1 block text-caption text-fg-secondary">Role</span>
             <select className="field w-full" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
               {Object.entries(roles).map(([k, r]) => (
                 <option key={k} value={k}>
@@ -200,7 +200,7 @@ export default function Users() {
             <Plus className="h-3.5 w-3.5" /> Add user
           </button>
         </form>
-        <p className="border-t border-border px-5 py-3 text-[11.5px] text-muted-foreground">
+        <p className="border-t border-stroke-mild px-5 py-3 text-caption text-fg-secondary">
           A person gets a temporary password to change at first sign-in; a technical user gets an API key. Each is shown once.
         </p>
       </Panel>

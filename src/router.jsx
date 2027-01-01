@@ -26,8 +26,8 @@ function NotFound() {
   return (
     <div className="py-24 text-center">
       <p className="eyebrow">404</p>
-      <p className="mt-3 font-display text-3xl">Nothing posted here.</p>
-      <Link to="/" className="mt-6 inline-block font-mono text-[11px] uppercase tracking-[0.16em] text-primary">
+      <p className="mt-3 font-display text-title-h6 font-semibold">Nothing posted here.</p>
+      <Link to="/" className="link mt-6 text-body">
         Back to overview
       </Link>
     </div>

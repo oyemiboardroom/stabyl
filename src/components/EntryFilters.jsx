@@ -1,7 +1,7 @@
 import { PRODUCTS, STATUS_META } from "@/lib/products";
 import { formatMoney, formatNumber } from "@/lib/format";
 
-const FIELD = "h-9 rounded-sm border border-input bg-card px-2.5 text-[12px] outline-none transition-colors focus:border-primary";
+const FIELD = "h-9 rounded-sm border border-stroke-mild bg-elevated px-2.5 text-caption outline-none transition-colors focus:border-stroke-focus";
 export const EMPTY_FILTERS = { search: "", product: "all", status: "all", accountNo: "all", dateFrom: "", dateTo: "" };
 
 export default function EntryFilters({ filters, accounts = [], onChange, totals, total }) {
@@ -36,19 +36,19 @@ export default function EntryFilters({ filters, accounts = [], onChange, totals,
             </option>
           ))}
         </select>
-        <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="flex items-center gap-1.5 text-caption text-fg-secondary">
           <input type="date" value={filters.dateFrom} onChange={(event) => set({ dateFrom: event.target.value })} className={FIELD} aria-label="From date" />
           <span>to</span>
           <input type="date" value={filters.dateTo} onChange={(event) => set({ dateTo: event.target.value })} className={FIELD} aria-label="To date" />
         </span>
         {active ? (
-          <button type="button" onClick={() => onChange(EMPTY_FILTERS)} className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+          <button type="button" onClick={() => onChange(EMPTY_FILTERS)} className="text-caption text-fg-secondary underline-offset-4 hover:text-fg-primary hover:underline">
             Clear
           </button>
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-caption text-fg-secondary">
         <span>{formatNumber(total)} journals</span>
         <span>Lines Dr {formatMoney(totals?.debits || 0, "USD")} (LCY mixed)</span>
         <span>Value ≈ {formatMoney(totals?.value || 0, "USD")}</span>

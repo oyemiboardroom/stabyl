@@ -526,7 +526,7 @@ server/
   tax.js       tax report per company and period, by tax code (LCY, and CAD for Stabyl Payments)
   bc.js        builds the BC OData $batch request (tax fields, tax lines folded); simulates posting and the posting-date lock
   index.js     HTTP API (no framework) + static hosting of the built console
-src/           React + TanStack Router + Tailwind console (reuses the existing Stably components)
+src/           React + TanStack Router + Tailwind console (reuses the existing Stabyl components)
 ```
 
 ## Posting to a real Business Central environment

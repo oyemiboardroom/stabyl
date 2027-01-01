@@ -1,0 +1,313 @@
+/*
+ * Stabyl Product Design System tokens.
+ * Values copied from the DS artifact's generated tokens.css ("Stabyl Product Design System").
+ * Build with the semantic tokens (text-*, bg-*, stroke-*, sentiment-*, btn-*); primitives are the palette behind them.
+ * Light theme is the default; [data-theme="dark"] on <html> switches to the charcoal theme.
+ */
+:root,
+[data-theme="light"] {
+  /* Text */
+  --text-primary: var(--grey-900);
+  --text-secondary: var(--grey-600);
+  --text-tertiary: var(--grey-500);
+  --text-placeholder: var(--grey-500);
+  --text-disabled: var(--grey-300);
+  --text-inverse: var(--grey-0);
+  --text-on-brand: var(--static-white);
+  --text-on-accent: var(--grey-900);
+  --text-brand: var(--blue-500);
+  --text-link: var(--blue-500);
+  --text-error: var(--red-700);
+
+  /* Backgrounds */
+  --bg-screen: var(--grey-25);
+  --bg-elevated: var(--grey-0);
+  --bg-surface: var(--grey-50);
+  --bg-subtle: var(--grey-100);
+  --bg-neutral: var(--black-opacity-5);
+  --bg-overlay: var(--black-opacity-30);
+  --bg-inverse: var(--slate-900);
+  --bg-brand-blue: var(--blue-500);
+  --bg-brand-blue-subtle: var(--blue-50);
+  --bg-brand-green: var(--neon-green-500);
+  --bg-brand-green-subtle: var(--neon-green-50);
+
+  /* Strokes */
+  --stroke-soft: var(--black-opacity-5);
+  --stroke-mild: var(--black-opacity-10);
+  --stroke-strong: var(--black-opacity-20);
+  --stroke-focus: var(--blue-500);
+
+  /* Sentiment */
+  --sentiment-negative-subtle: var(--red-100);
+  --sentiment-negative-default: var(--red-700);
+  --sentiment-negative-hover: var(--red-800);
+  --sentiment-negative-pressed: var(--red-900);
+  --sentiment-negative-disabled: var(--red-200);
+  --sentiment-negative-text: var(--red-700);
+  --sentiment-negative-on-subtle: var(--red-800);
+  --sentiment-negative-on-default: var(--static-white);
+  --sentiment-warning-subtle: var(--amber-100);
+  --sentiment-warning-default: var(--amber-700);
+  --sentiment-warning-hover: var(--amber-800);
+  --sentiment-warning-pressed: var(--amber-900);
+  --sentiment-warning-disabled: var(--amber-200);
+  --sentiment-warning-text: var(--amber-800);
+  --sentiment-warning-on-subtle: var(--amber-800);
+  --sentiment-warning-on-default: var(--static-white);
+  --sentiment-positive-subtle: var(--green-100);
+  --sentiment-positive-default: var(--green-700);
+  --sentiment-positive-hover: var(--green-800);
+  --sentiment-positive-pressed: var(--green-900);
+  --sentiment-positive-disabled: var(--green-200);
+  --sentiment-positive-text: var(--green-800);
+  --sentiment-positive-on-subtle: var(--green-800);
+  --sentiment-positive-on-default: var(--static-white);
+  --sentiment-info-subtle: var(--blue-50);
+  --sentiment-info-default: var(--blue-500);
+  --sentiment-info-hover: var(--blue-600);
+  --sentiment-info-pressed: var(--blue-700);
+  --sentiment-info-disabled: var(--blue-200);
+  --sentiment-info-text: var(--blue-500);
+  --sentiment-info-on-subtle: var(--blue-700);
+  --sentiment-info-on-default: var(--static-white);
+
+  /* Buttons */
+  --btn-primary-bg-default: var(--blue-500);
+  --btn-primary-text-default: var(--static-white);
+  --btn-primary-bg-hover: var(--blue-600);
+  --btn-primary-text-hover: var(--static-white);
+  --btn-primary-bg-pressed: var(--blue-700);
+  --btn-primary-text-pressed: var(--static-white);
+  --btn-primary-bg-disabled: var(--blue-100);
+  --btn-primary-text-disabled: var(--static-white);
+  --btn-secondary-bg-default: var(--grey-50);
+  --btn-secondary-text-default: var(--blue-500);
+  --btn-secondary-bg-hover: var(--grey-100);
+  --btn-secondary-text-hover: var(--blue-600);
+  --btn-secondary-bg-pressed: var(--grey-200);
+  --btn-secondary-text-pressed: var(--blue-700);
+  --btn-secondary-bg-disabled: var(--grey-50);
+  --btn-secondary-text-disabled: var(--blue-200);
+  --btn-tertiary-border-default: var(--stroke-soft);
+  --btn-tertiary-text-default: var(--text-primary);
+  --btn-tertiary-bg-hover: var(--grey-50);
+  --btn-tertiary-bg-pressed: var(--grey-100);
+  --btn-tertiary-border-disabled: var(--stroke-soft);
+  --btn-tertiary-text-disabled: var(--text-disabled);
+  --btn-links-text-default: var(--blue-500);
+  --btn-links-text-hover: var(--blue-600);
+  --btn-links-text-pressed: var(--blue-700);
+  --btn-links-text-disabled: var(--grey-300);
+  --btn-destructive-bg-default: var(--red-700);
+  --btn-destructive-text-default: var(--static-white);
+  --btn-destructive-bg-hover: var(--red-800);
+  --btn-destructive-text-hover: var(--static-white);
+  --btn-destructive-bg-pressed: var(--red-900);
+  --btn-destructive-text-pressed: var(--static-white);
+  --btn-destructive-bg-disabled: var(--red-200);
+  --btn-destructive-text-disabled: var(--static-white);
+  --btn-destructive-secondary-border-default: var(--red-700);
+  --btn-destructive-secondary-text-default: var(--sentiment-negative-text);
+  --btn-destructive-secondary-bg-hover: var(--red-800);
+  --btn-destructive-secondary-bg-pressed: var(--red-900);
+  --btn-destructive-secondary-text-on-fill: var(--static-white);
+  --btn-destructive-secondary-border-disabled: var(--red-200);
+  --btn-destructive-secondary-text-disabled: var(--red-200);
+
+  /* Primitives: Stabyl Blue */
+  --blue-50: #f0f4ff;
+  --blue-100: #d7e0fd;
+  --blue-200: #9eaffc;
+  --blue-300: #557bfe;
+  --blue-400: #2b59e8;
+  --blue-500: #0835d0;
+  --blue-600: #062bab;
+  --blue-700: #042184;
+  --blue-800: #03175d;
+  --blue-900: #021555;
+  --blue-950: #000823;
+  --blue-soft-24: #0835d03d;
+  --blue-soft-16: #0835d029;
+  --blue-soft-10: #0835d01a;
+
+  /* Primitives: Neon Green */
+  --neon-green-50: #f4ffe9;
+  --neon-green-100: #dbffb5;
+  --neon-green-200: #d0fca0;
+  --neon-green-300: #c9fc90;
+  --neon-green-400: #c5fc88;
+  --neon-green-500: #c1fc81;
+  --neon-green-600: #a5d170;
+  --neon-green-700: #88a964;
+  --neon-green-800: #5c7541;
+  --neon-green-900: #445d2c;
+  --neon-green-950: #314917;
+
+  /* Primitives: grey and slate */
+  --grey-0: #ffffff;
+  --grey-25: #f9f9f9;
+  --grey-50: #f0f0f0;
+  --grey-100: #e4e4e4;
+  --grey-200: #d2d2d2;
+  --grey-300: #b5b5b5;
+  --grey-400: #9a9a9a;
+  --grey-500: #737373;
+  --grey-600: #5e5e5e;
+  --grey-650: #515151;
+  --grey-700: #444444;
+  --grey-750: #3d3d3d;
+  --grey-800: #2e2e2e;
+  --grey-900: #1c1c1c;
+  --grey-950: #121212;
+  --grey-975: #0a0a0a;
+  --slate-900: #1b1d21;
+  --slate-850: #282b34;
+  --slate-800: #30333c;
+  --slate-750: #3a3d46;
+  --slate-700: #454852;
+  --static-black: #000000;
+  --static-white: #ffffff;
+
+  /* Primitives: opacity */
+  --black-opacity-5: #0000000d;
+  --black-opacity-10: #0000001a;
+  --black-opacity-20: #00000033;
+  --black-opacity-30: #0000004d;
+  --black-opacity-60: #00000099;
+  --white-opacity-5: #ffffff0d;
+  --white-opacity-10: #ffffff1a;
+  --white-opacity-20: #ffffff33;
+
+  /* Primitives: status ramps (Tailwind red, amber, emerald) */
+  --red-100: #fee2e2;
+  --red-200: #fecaca;
+  --red-300: #fca5a5;
+  --red-400: #f87171;
+  --red-700: #b91c1c;
+  --red-800: #991b1b;
+  --red-900: #7f1d1d;
+  --red-950: #450a0a;
+  --amber-100: #fef3c7;
+  --amber-200: #fde68a;
+  --amber-300: #fcd34d;
+  --amber-400: #fbbf24;
+  --amber-700: #b45309;
+  --amber-800: #92400e;
+  --amber-900: #78350f;
+  --amber-950: #451a03;
+  --green-100: #d1fae5;
+  --green-200: #a7f3d0;
+  --green-300: #6ee7b7;
+  --green-400: #34d399;
+  --green-700: #047857;
+  --green-800: #065f46;
+  --green-900: #064e3b;
+  --green-950: #022c22;
+
+  /* Shadows */
+  --shadow-xs: 0 2px 4px -1px #00000005, 0 5px 13px -5px #0000000d;
+  --shadow-sm: 0 10px 20px 3px #0000000a;
+  --shadow-md: 0 4px 6px -2px #00000008, 0 16px 24px -4px #00000014;
+  --shadow-lg: 0 0 3px -1px #0000000a, 0 14px 22px -9px #00000024;
+  --shadow-xl: 0 8px 8px -4px #00000008, 0 24px 32px -4px #00000014;
+  --shadow-xxl: 0 32px 54px -12px #0000002e;
+}
+
+[data-theme="dark"] {
+  --text-primary: var(--grey-0);
+  --text-secondary: var(--grey-300);
+  --text-tertiary: var(--grey-400);
+  --text-placeholder: var(--grey-400);
+  --text-disabled: var(--grey-650);
+  --text-inverse: var(--grey-900);
+  --text-brand: var(--blue-200);
+  --text-link: var(--blue-200);
+  --text-error: var(--red-300);
+  --bg-screen: var(--slate-900);
+  --bg-elevated: var(--slate-850);
+  --bg-surface: var(--slate-800);
+  --bg-subtle: var(--slate-750);
+  --bg-neutral: var(--white-opacity-5);
+  --bg-overlay: var(--black-opacity-60);
+  --bg-inverse: var(--grey-25);
+  --bg-brand-blue: var(--blue-400);
+  --bg-brand-blue-subtle: var(--blue-900);
+  --bg-brand-green-subtle: var(--neon-green-950);
+  --stroke-soft: var(--white-opacity-5);
+  --stroke-mild: var(--white-opacity-10);
+  --stroke-strong: var(--white-opacity-20);
+  --stroke-focus: var(--blue-300);
+  --sentiment-negative-subtle: var(--red-950);
+  --sentiment-negative-disabled: var(--slate-750);
+  --sentiment-negative-text: var(--red-300);
+  --sentiment-negative-on-subtle: var(--red-300);
+  --sentiment-warning-subtle: var(--amber-950);
+  --sentiment-warning-disabled: var(--slate-750);
+  --sentiment-warning-text: var(--amber-400);
+  --sentiment-warning-on-subtle: var(--amber-300);
+  --sentiment-positive-subtle: var(--green-950);
+  --sentiment-positive-disabled: var(--slate-750);
+  --sentiment-positive-text: var(--green-400);
+  --sentiment-positive-on-subtle: var(--green-300);
+  --sentiment-info-subtle: var(--blue-900);
+  --sentiment-info-default: var(--blue-400);
+  --sentiment-info-hover: var(--blue-500);
+  --sentiment-info-pressed: var(--blue-600);
+  --sentiment-info-disabled: var(--slate-750);
+  --sentiment-info-text: var(--blue-200);
+  --sentiment-info-on-subtle: var(--blue-200);
+  --btn-primary-bg-default: var(--blue-400);
+  --btn-primary-bg-hover: var(--blue-500);
+  --btn-primary-bg-pressed: var(--blue-600);
+  --btn-primary-bg-disabled: var(--slate-750);
+  --btn-primary-text-disabled: var(--grey-500);
+  --btn-secondary-bg-default: var(--slate-800);
+  --btn-secondary-text-default: var(--blue-100);
+  --btn-secondary-bg-hover: var(--slate-750);
+  --btn-secondary-text-hover: var(--blue-50);
+  --btn-secondary-bg-pressed: var(--slate-700);
+  --btn-secondary-text-pressed: var(--grey-0);
+  --btn-secondary-bg-disabled: var(--slate-800);
+  --btn-secondary-text-disabled: var(--grey-500);
+  --btn-tertiary-border-default: var(--stroke-mild);
+  --btn-tertiary-bg-hover: var(--slate-800);
+  --btn-tertiary-bg-pressed: var(--slate-750);
+  --btn-links-text-default: var(--blue-200);
+  --btn-links-text-hover: var(--blue-100);
+  --btn-links-text-pressed: var(--blue-50);
+  --btn-links-text-disabled: var(--grey-500);
+  --btn-destructive-bg-disabled: var(--slate-750);
+  --btn-destructive-text-disabled: var(--grey-500);
+  --btn-destructive-secondary-border-default: var(--red-400);
+  --btn-destructive-secondary-border-disabled: var(--slate-750);
+  --btn-destructive-secondary-text-disabled: var(--grey-500);
+}
+
+:root {
+  /* Spacing */
+  --size-2: 2px;
+  --size-4: 4px;
+  --size-8: 8px;
+  --size-12: 12px;
+  --size-16: 16px;
+  --size-24: 24px;
+  --size-32: 32px;
+  --size-40: 40px;
+  --size-48: 48px;
+
+  /* Radius (tokens.css names; radius-full is used by the DS buttons) */
+  --radius-xs: 8px;
+  --radius-md: 12px;
+  --radius-xl: 24px;
+  --radius-xxl: 32px;
+  --radius-full: 9999px;
+
+  /* Layout */
+  --content-desktop: 1224px;
+  --content-pc: 808px;
+
+  /* Type families: Host Grotesk for display, titles, labels, buttons; Inter for body */
+  --font-display: "Host Grotesk", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, sans-serif;
+}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { ArrowLeft, CheckCheck, Pencil, Send, XCircle, AlertTriangle, Info } from "lucide-react";
+import { ArrowLeft, CheckCheck, Pencil, Send, XCircle, AlertTriangle, Info } from "@/components/ui/icons";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { notify } from "@/lib/toast";
@@ -59,7 +59,7 @@ export default function TransactionDetail() {
 
   return (
     <div>
-      <Link to="/transactions" className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground hover:text-foreground">
+      <Link to="/transactions" className="link text-caption">
         <ArrowLeft className="h-3 w-3" /> Staging queue
       </Link>
 
@@ -67,11 +67,11 @@ export default function TransactionDetail() {
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <StatusPill status={j.status} />
-            {j.step && <span className="border border-primary/25 bg-primary/5 px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.12em] text-primary">Guide step {j.step}</span>}
-            {j.intercompany && <span className="border tone-info px-2 py-[3px] font-mono text-[10px] uppercase tracking-[0.12em]">MEM intercompany</span>}
+            {j.step && <span className="tag border-brand-blue bg-brand-blue-subtle text-caption text-fg-brand">Guide step {j.step}</span>}
+            {j.intercompany && <span className="tag tone-info text-caption">MEM intercompany</span>}
           </div>
-          <h1 className="mt-3 font-display text-[36px] leading-tight tracking-tight">{j.title}</h1>
-          <p className="mt-1.5 font-mono text-[12px] text-muted-foreground">
+          <h1 className="mt-3 font-display text-title-h6 font-semibold sm:text-title-h5">{j.title}</h1>
+          <p className="mt-1.5 text-caption text-fg-secondary">
             {j.external_id}{j.reference && j.reference !== j.external_id ? ` · ref ${j.reference}` : ""} · {j.id} · {j.event_type}
           </p>
         </div>
@@ -88,12 +88,12 @@ export default function TransactionDetail() {
           )}
           {/* resubmitting assigns new document numbers: not safe while BC may hold the originals */}
           {can("make") && ["failed", "draft", "rejected"].includes(j.status) && !["bc_transport", "bc_partial"].includes(j.failure_stage) && (
-            <button type="button" onClick={() => navigate({ to: "/new", search: { from: j.id } })} className="btn btn-ghost">
+            <button type="button" onClick={() => navigate({ to: "/new", search: { from: j.id } })} className="btn btn-tertiary">
               <Pencil className="h-3.5 w-3.5" /> Correct & resubmit
             </button>
           )}
           {checker && ["draft", "queued", "failed"].includes(j.status) && (
-            <button type="button" disabled={busy} onClick={() => act("reject", { reason: `Rejected by ${user.full_name}` })} className="btn btn-danger">
+            <button type="button" disabled={busy} onClick={() => act("reject", { reason: `Rejected by ${user.full_name}` })} className="btn btn-destructive-secondary">
               <XCircle className="h-3.5 w-3.5" /> Reject
             </button>
           )}
@@ -101,12 +101,12 @@ export default function TransactionDetail() {
       </div>
 
       {selfApproval && (
-        <p className="mt-4 rounded-sm border tone-warn px-4 py-2.5 text-[12px]">
+        <p className="mt-4 rounded-sm border tone-warn px-4 py-2.5 text-caption">
           You submitted this journal, so maker-checker blocks you from approving it: another checker must approve it.
         </p>
       )}
 
-      <div className="mt-6 grid grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-lg border border-border bg-card md:grid-cols-5 md:divide-y-0">
+      <div className="mt-6 grid grid-cols-2 divide-x divide-y divide-stroke-soft overflow-hidden rounded-lg border border-stroke-mild bg-elevated md:grid-cols-5 md:divide-y-0">
         <Fact k="Product" v={PRODUCT_LABELS[j.product] || j.product || "—"} />
         <Fact k="Value / posting date" v={formatDate(j.value_date)} />
         <Fact k="Document No." v={j.document_no || "—"} mono />
@@ -118,10 +118,10 @@ export default function TransactionDetail() {
 
       {j.errors?.length > 0 && (
         <div className="mt-6 rounded-lg border tone-bad px-5 py-4">
-          <p className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.16em]">
+          <p className="flex items-center gap-2 text-caption">
             <AlertTriangle className="h-3.5 w-3.5" /> {{ business_central: "Rejected by Business Central", bc_partial: "Partly posted in Business Central: post again to finish", bc_transport: "Connection to Business Central failed: post again to retry" }[j.failure_stage] || "Failed validation, nothing sent to BC"}
           </p>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-[12.5px]">
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-body">
             {j.errors.map((e) => (
               <li key={e}>{e}</li>
             ))}
@@ -129,7 +129,7 @@ export default function TransactionDetail() {
         </div>
       )}
       {j.warnings?.length > 0 && (
-        <div className="mt-3 rounded-lg border tone-warn px-5 py-3 text-[12px]">
+        <div className="mt-3 rounded-lg border tone-warn px-5 py-3 text-caption">
           {j.warnings.map((w) => (
             <p key={w} className="flex items-center gap-2">
               <Info className="h-3.5 w-3.5 shrink-0" /> {w}
@@ -142,9 +142,9 @@ export default function TransactionDetail() {
         <Panel eyebrow="Computed by the rule" title={j.memo.title} className="mt-6">
           <dl className="grid gap-x-8 px-5 py-3 sm:grid-cols-2">
             {j.memo.rows.map(([k, v, ccy]) => (
-              <div key={k} className="flex items-baseline justify-between gap-4 border-b border-border/60 py-2 last:border-0">
-                <dt className="text-[12px] text-muted-foreground">{k}</dt>
-                <dd className="font-mono text-[12px] tabular">{typeof v === "number" ? formatMoney(v, ccy) : v}</dd>
+              <div key={k} className="flex items-baseline justify-between gap-4 border-b border-stroke-soft py-2 last:border-0">
+                <dt className="text-caption text-fg-secondary">{k}</dt>
+                <dd className="text-caption tabular">{typeof v === "number" ? formatMoney(v, ccy) : v}</dd>
               </div>
             ))}
           </dl>
@@ -154,18 +154,18 @@ export default function TransactionDetail() {
       <div className="mt-6 space-y-6">
         {j.documents.map((d) => (
           <div key={d.company} className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_280px]">
-            <Panel eyebrow={`BC company · LCY ${d.lcy}`} title={d.company_name} action={<span className="font-mono text-[11px] text-muted-foreground">{d.document_no}</span>}>
+            <Panel eyebrow={`BC company · LCY ${d.lcy}`} title={d.company_name} action={<span className="text-caption text-fg-secondary">{d.document_no}</span>}>
               <GlLinesTable lines={d.lines} currency={d.lcy} />
             </Panel>
             <div className="space-y-4">
               <BalanceCheck debits={d.totals.debit} credits={d.totals.credit} currency={d.lcy} note={`${d.lines.length} lines · posted per company in LCY; source amounts keep their currency for revaluation.`} />
               {j.bc?.entries?.find((e) => e.company === d.company) && (
-                <div className="rounded-lg border tone-ok p-4 text-[12px]">
+                <div className="rounded-lg border tone-ok p-4 text-caption">
                   <p className="eyebrow !text-current">Business Central</p>
                   {(() => {
                     const e = j.bc.entries.find((x) => x.company === d.company);
                     return (
-                      <p className="mt-2 font-mono">
+                      <p className="mt-2">
                         G/L entries {e.gl_entry_from}–{e.gl_entry_to}
                       </p>
                     );
@@ -199,11 +199,11 @@ export default function TransactionDetail() {
               (bcLog.data ? (
                 <JsonBlock title={`${bcLog.data.id} · HTTP ${bcLog.data.status} · ${bcLog.data.duration_ms} ms`} value={bcLog.data.response} />
               ) : (
-                <p className="py-8 text-center text-[12.5px] text-muted-foreground">Not sent to Business Central yet. Approve, then post.</p>
+                <p className="py-8 text-center text-body text-fg-secondary">Not sent to Business Central yet. Approve, then post.</p>
               ))}
             {tab === "event" && <JsonBlock title="POST /api/v1/events" value={envelope} />}
-            <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-              Lines go to a custom API page (<span className="font-mono">api/stabyl/posting/v1.0</span>) because the standard v2.0 journalLines entity carries no currency code or factor. Every line in a document shares an atomicity group, so a document posts in full or not at all.
+            <p className="mt-3 text-caption leading-relaxed text-fg-secondary">
+              Lines go to a custom API page (<span className="tabular">api/stabyl/posting/v1.0</span>) because the standard v2.0 journalLines entity carries no currency code or factor. Every line in a document shares an atomicity group, so a document posts in full or not at all.
             </p>
           </div>
         </Panel>
@@ -211,13 +211,13 @@ export default function TransactionDetail() {
         <Panel eyebrow="Audit trail" title="History">
           <ol className="space-y-0 px-5 py-4">
             {j.history.map((h, i) => (
-              <li key={i} className="relative border-l border-border pb-4 pl-4 last:pb-0">
-                <span className={`absolute -left-[4.5px] top-1 h-2 w-2 rounded-full ${h.action.includes("fail") || h.action.includes("reject") ? "bg-destructive" : h.action === "posted" ? "bg-primary" : "bg-muted-foreground/50"}`} />
-                <p className="text-[12px] tracking-tight">
-                  <span className="font-medium capitalize">{h.action.replaceAll("_", " ")}</span> <span className="text-muted-foreground">· {h.by}</span>
+              <li key={i} className="relative border-l border-stroke-mild pb-4 pl-4 last:pb-0">
+                <span className={`absolute -left-[4.5px] top-1 h-2 w-2 rounded-full ${h.action.includes("fail") || h.action.includes("reject") ? "bg-negative" : h.action === "posted" ? "bg-brand-blue" : "bg-stroke-strong"}`} />
+                <p className="text-caption">
+                  <span className="font-medium capitalize">{h.action.replaceAll("_", " ")}</span> <span className="text-fg-secondary">· {h.by}</span>
                 </p>
-                <p className="font-mono text-[10px] text-muted-foreground">{formatDateTime(h.at)}</p>
-                {h.note && <p className="mt-0.5 text-[11.5px] text-muted-foreground">{h.note}</p>}
+                <p className="text-caption text-fg-secondary">{formatDateTime(h.at)}</p>
+                {h.note && <p className="mt-0.5 text-caption text-fg-secondary">{h.note}</p>}
               </li>
             ))}
           </ol>
@@ -230,33 +230,33 @@ export default function TransactionDetail() {
 // The trade's funding chain: what this journal settles, what settles it, and what's still open in its lot
 function FundingLinks({ f }) {
   const chip = (x) => (
-    <Link key={x.id} to="/transactions/$transactionId" params={{ transactionId: x.id }} className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-1 font-mono text-[11px] hover:border-primary">
-      {x.step} · {x.id} <span className="text-muted-foreground">{x.status}</span>
+    <Link key={x.id} to="/transactions/$transactionId" params={{ transactionId: x.id }} className="inline-flex items-center gap-1.5 rounded-sm border border-stroke-mild bg-screen px-2 py-1 text-caption focus:border-stroke-focus">
+      {x.step} · {x.id} <span className="text-fg-secondary">{x.status}</span>
     </Link>
   );
   const open = Object.entries(f.open);
   return (
-    <div className="mt-6 grid gap-4 rounded-lg border border-border bg-card px-5 py-4 md:grid-cols-3">
+    <div className="mt-6 grid gap-4 rounded-lg border border-stroke-mild bg-elevated px-5 py-4 md:grid-cols-3">
       <div>
         <p className="eyebrow">Funded by</p>
-        <div className="mt-2 flex flex-wrap gap-1.5">{f.funded_by.length ? f.funded_by.map(chip) : <span className="text-[12px] text-muted-foreground">—</span>}</div>
-        {(f.auto || f.backfilled) && <p className="mt-1.5 text-[10.5px] text-muted-foreground">{f.backfilled ? "Linked after posting (backfill); amounts unchanged" : "Matched by trade_id"}</p>}
+        <div className="mt-2 flex flex-wrap gap-1.5">{f.funded_by.length ? f.funded_by.map(chip) : <span className="text-caption text-fg-secondary">—</span>}</div>
+        {(f.auto || f.backfilled) && <p className="mt-1.5 text-caption text-fg-secondary">{f.backfilled ? "Linked after posting (backfill); amounts unchanged" : "Matched by trade_id"}</p>}
       </div>
       <div>
         <p className="eyebrow">Linked steps</p>
-        <div className="mt-2 flex flex-wrap gap-1.5">{f.linked.length ? f.linked.map(chip) : <span className="text-[12px] text-muted-foreground">—</span>}</div>
+        <div className="mt-2 flex flex-wrap gap-1.5">{f.linked.length ? f.linked.map(chip) : <span className="text-caption text-fg-secondary">—</span>}</div>
         {f.batched_into && (
-          <p className="mt-1.5 text-[10.5px] text-muted-foreground">
-            Batched into <span className="font-mono text-foreground">{f.batched_into.trade_id}</span> ({f.batched_into.id}): later steps run under the batch's trade ID; this trade's client money and revenue carry its CUSTOMER.
+          <p className="mt-1.5 text-caption text-fg-secondary">
+            Batched into <span className="text-fg-primary">{f.batched_into.trade_id}</span> ({f.batched_into.id}): later steps run under the batch's trade ID; this trade's client money and revenue carry its CUSTOMER.
           </p>
         )}
       </div>
       <div>
         <p className="eyebrow">Open in this trade's lot</p>
         {open.length ? (
-          <dl className="mt-2 space-y-1 text-[11.5px]">
+          <dl className="mt-2 space-y-1 text-caption">
             {open.map(([acct, o]) => (
-              <div key={acct} className="flex justify-between gap-3 font-mono">
+              <div key={acct} className="flex justify-between gap-3">
                 <dt>{acct}</dt>
                 <dd className="tabular">
                   {formatMoney(o.ngn, "NGN")} · {formatMoney(o.usd, "USD")}
@@ -266,7 +266,7 @@ function FundingLinks({ f }) {
             ))}
           </dl>
         ) : (
-          <p className="mt-2 text-[12px] text-muted-foreground">Nothing open: settled in NGN and USD</p>
+          <p className="mt-2 text-caption text-fg-secondary">Nothing open: settled in NGN and USD</p>
         )}
       </div>
     </div>
@@ -277,8 +277,8 @@ function Fact({ k, v, sub, mono }) {
   return (
     <div className="px-5 py-4">
       <p className="eyebrow">{k}</p>
-      <p className={`mt-2 truncate text-[13px] tracking-tight ${mono ? "font-mono text-[12px]" : ""}`}>{v}</p>
-      {sub && <p className="mt-0.5 font-mono text-[10.5px] text-muted-foreground">{sub}</p>}
+      <p className={`mt-2 truncate text-body  ${mono ? " text-caption" : ""}`}>{v}</p>
+      {sub && <p className="mt-0.5 text-caption text-fg-secondary">{sub}</p>}
     </div>
   );
 }
