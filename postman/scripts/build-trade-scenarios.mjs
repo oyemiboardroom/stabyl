@@ -57,8 +57,11 @@ const row = (pm.response.json().rows || []).find((r) => r.trade_id === pm.collec
 pm.test("complete", () => { pm.expect(row, "tracker row").to.be.ok; pm.expect(row.state).to.eql("complete"); });
 pm.test("nothing unfilled", () => pm.expect(row.unfilled).to.be.below(0.005));
 // 40120's default tax code (Tax page, read in 00 Setup) may carve GST/HST out of the fee: the P&L counts what is left
-const feeCode = JSON.parse(pm.collectionVariables.get("taxDefaultsPay") || "{}")["40120"];
-const feeRate = JSON.parse(pm.collectionVariables.get("taxRatesPay") || "{}")[feeCode] || 0;
+const taxRate = (account) => JSON.parse(pm.collectionVariables.get("taxRatesPay") || "{}")[JSON.parse(pm.collectionVariables.get("taxDefaultsPay") || "{}")[account]] || 0;
+const feeRate = taxRate("40120");
+// USD 5,000 at 1450 / 1430 / 1435: spread NGN 100,000, variance NGN 25,000
+pm.test("expected spread is net of any GST/HST in 40110", () => pm.expect(row.expected_spread).to.be.closeTo(100000 / (1 + taxRate("40110")), 0.011));
+pm.test("execution variance is net of any GST/HST in 40190", () => pm.expect(row.execution_variance).to.be.closeTo(25000 / (1 + taxRate("40190")), 0.011));
 pm.test("Gross P&L counts the lock's fee (40120 NGN 3,500, less any GST/HST in it)", () => pm.expect(row.income_ngn).to.be.closeTo(Math.round((3500 / (1 + feeRate)) * 100) / 100, 0.011));
 pm.test("Gross P&L = spread − variance + fee − charges", () => pm.expect(row.gross_pnl).to.be.closeTo(row.expected_spread - row.execution_variance + row.income_ngn + (row.fx_forward_ngn || 0) + (row.arbitrage_gain_ngn || 0) - row.charges_ngn, 0.011));`,
       }),

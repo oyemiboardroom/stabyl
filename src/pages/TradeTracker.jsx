@@ -394,6 +394,9 @@ function Destination({ d }) {
 
 const signed = (n, ccy = "NGN") => `${n > 0 ? "+" : n < 0 ? "−" : ""}${formatMoney(Math.abs(n), ccy)}`;
 
+// The GST/HST carved out of a P&L line: owed to the CRA (20150), so not in the figure
+const lessTax = (n) => (Math.abs(n || 0) >= 0.005 ? `, net of ${formatMoney(Math.abs(n), "NGN")} GST/HST (20150)` : "");
+
 // Gross P&L = expected spread − execution variance + customer fee and other income + FX forward
 // gain (− loss) + arbitrage − charges, fees & recharges. "See more" opens the computation (server: tradeTracker)
 function Margin({ m, label, charges = [], income = [] }) {
@@ -420,8 +423,8 @@ function PnlModal({ m, label, charges, income = [], onClose }) {
     ["Off-ramp fee & other income", m.income_ngn || 0, "Stabyl Payments' 4xxxx lines: the fee on top (40120) on O2"],
     ["Charges, fees & recharges", -(m.charges_ngn || 0), "Stabyl Payments' 5xxxx lines: swap spreads (50135), gas (50140), Bridge's fee (50130)"],
   ] : [
-    ["Expected spread", m.expected_spread, "40110 at the lock day's market"],
-    ["Execution variance", -m.execution_variance, "40190: executed vs quoted rate"],
+    ["Expected spread", m.expected_spread, `40110 at the lock day's market${lessTax(m.spread_tax_ngn)}`],
+    ["Execution variance", -m.execution_variance, `40190: executed vs quoted rate${lessTax(m.variance_tax_ngn)}`],
     ...(m.income_ngn != null ? [["Customer fee & other income", m.income_ngn, "Stabyl Payments' other 4xxxx lines: the customer fee (40120) on the C3 or kept on a refund (C2R), Stabyl Pro's trading fee (40210) on A2b"]] : []),
     ["FX forward gain / (loss)", m.fx_forward_ngn, "79050"],
     ...(m.arbitrage_gain_ngn ? [["Arbitrage gain / (loss)", m.arbitrage_gain_ngn, "40130 on the re-route C3 (C3R): naira left after the desk's coin was sold and the LP paid"]] : []),

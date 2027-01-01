@@ -1257,6 +1257,34 @@ function incomeLines(journals, rate) {
         }
   return { items, total: r2(items.reduce((t, i) => t + i.ngn, 0)) };
 }
+// GST/HST carved out of one account's Stabyl Payments lines on a journal, in NGN, signed as income
+// (positive on a credit): an NGN line's own tax, any other's LCY tax times `rate`, as chargeLines
+// values a charge. Zero while the account's tax code is exempt.
+function carvedTax(documents, accountNo, rate) {
+  return r2(
+    (documents || [])
+      .filter((d) => d.company === "STABYL-PAY")
+      .flatMap((d) => d.lines || [])
+      .filter((l) => String(l.account_no) === accountNo && l.tax_base)
+      .reduce((t, l) => t + (l.credit > 0 ? 1 : -1) * (l.currency === "NGN" ? Number(l.tax_fcy) || 0 : (Number(l.tax_lcy) || 0) * (rate || 0)), 0),
+  );
+}
+/**
+ * A C3's margin in NGN, each part net of the GST/HST carved out of it (owed to the CRA on 20150, not
+ * income): the expected spread at the lock day's market (40110 as posted: a forward's market move
+ * since the lock is restated out of it into 79050), the execution variance (40190, positive = a
+ * cost) and the FX forward gain or loss (79050). The forward is in USD, valued in NGN at the fill's
+ * actual rate, as the C3 posts it.
+ */
+export function c3Margin(payload, documents) {
+  const e = c3Economics(payload);
+  const rate = Number(actualBuy(payload)) || 0;
+  const forwardUsd = r2((Array.isArray(payload.forward) ? payload.forward : []).reduce((t, f) => t + (Number(f.usd) || 0), 0));
+  const forwardNgn = r2(forwardUsd * rate);
+  const spreadTax = carvedTax(documents, "40110", rate);
+  const varianceTax = r2(-carvedTax(documents, "40190", rate));
+  return { usdOwed: e.usdOwed, rate, forwardUsd, forwardNgn, spreadTax, varianceTax, spread: r2(e.spread - forwardNgn - spreadTax), variance: r2(e.variance - varianceTax) };
+}
 // The cost-of-funds recharge a pre-funded trade carries: P7 recharges the month's facility interest
 // to Stabyl Payments (50160) with the console's markup, split by route and corridor rather than by
 // trade, so the trade's share is its own P6 accruals (Settyl 70110) plus that markup. One line per
@@ -1462,15 +1490,8 @@ export function tradeTracker(query = {}) {
           return { code, status: best?.status || "missing", id: best?.id || null, document_no: best?.document_no || null, failure_stage: best?.failure_stage || null };
         });
         const extras = steps.filter((x) => !need.includes(x.code));
-        const e = c3Economics(cp);
-        // Margin: the expected spread at the lock day's market (40110 as posted: a forward's market
-        // move since the lock is restated out of it into 79050), net of the execution variance
-        // (40190) and the FX forward gain or loss (79050). The forward is in USD, valued in NGN at
-        // the fill's actual rate, as the C3 posts it.
-        const ar = Number(actualBuy(cp)) || 0;
-        const fwdUsd = r2((Array.isArray(cp.forward) ? cp.forward : []).reduce((t, f) => t + (Number(f.usd) || 0), 0));
-        const fwdNgn = r2(fwdUsd * ar);
-        const expectedSpread = r2(e.spread - fwdNgn);
+        const m = c3Margin(cp, c3.documents);
+        const ar = m.rate;
         // Charges on this fill: its C3 and the steps entered for it (staged, queued or posted), and
         // its share of the trade's cost of funds (by the naira it converted)
         const fillJournals = ok.filter((j) => j.id === c3.id || (STEP_EVENT[j.event_type] && fillOf(j) === fill));
@@ -1495,21 +1516,23 @@ export function tradeTracker(query = {}) {
           variant: reroute ? null : variant,
           rail: reroute ? reroute.payload?.lp_code || null : cp.rail || null,
           ngn: r2(ngn(cp.principal_ngn) + ngn(cp.fee_ngn)),
-          usd_owed: e.usdOwed,
+          usd_owed: m.usdOwed,
           client_sell_rate: Number(clientSell(cp)) || null, // the client's rate (the lock's)
           quoted_buy_rate: Number(quotedBuy(cp)) || null, // the desk / LP quote (fill 1's on every fill)
           actual_buy_rate: Number(actualBuy(cp)) || null, // what the fill executed at
-          expected_spread: expectedSpread,
-          execution_variance: e.variance, // positive = executed worse than quoted (a cost)
-          fx_forward_ngn: fwdNgn, // positive = gain
-          fx_forward_usd: fwdUsd,
+          expected_spread: m.spread, // net of spread_tax_ngn
+          spread_tax_ngn: m.spreadTax, // GST/HST carved out of 40110
+          execution_variance: m.variance, // positive = executed worse than quoted (a cost); net of variance_tax_ngn
+          variance_tax_ngn: m.varianceTax, // GST/HST carved out of 40190
+          fx_forward_ngn: m.forwardNgn, // positive = gain
+          fx_forward_usd: m.forwardUsd,
           charges_ngn: charges.total, // charges, fees & recharges (positive = a cost)
           charges: charges.items,
           arbitrage_gain_usd: arbUsd, // 40130 on the re-route C3 (positive = a gain)
           arbitrage_gain_ngn: arbNgn,
           income_ngn: income.total, // customer fee and other income (positive = income)
           income: income.items,
-          gross_pnl: r2(expectedSpread - e.variance + fwdNgn + arbNgn + income.total - charges.total),
+          gross_pnl: r2(m.spread - m.variance + m.forwardNgn + arbNgn + income.total - charges.total),
           path,
           extras,
           // The next step to enter: the first on the path not yet staged or posted (a staged C3
@@ -1655,7 +1678,9 @@ export function tradeTracker(query = {}) {
       destination,
       // Over the fills converted so far (null before the first C3)
       expected_spread: total("expected_spread"),
+      spread_tax_ngn: total("spread_tax_ngn"),
       execution_variance: total("execution_variance"),
+      variance_tax_ngn: total("variance_tax_ngn"),
       fx_forward_ngn: total("fx_forward_ngn"),
       arbitrage_gain_ngn: total("arbitrage_gain_ngn"),
       // Charges, fees & recharges: the fills' and the trade's own (P2, C2R, …)

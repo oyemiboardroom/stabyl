@@ -12,7 +12,7 @@ import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport } from "./tax
 import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
-import { augustusDailyBalances, augustusMonthFees, fitsFill, monthPrincipalByRoute, monthVolumeByRoute, p2Terms, reconcileFxAccounts } from "./service.js";
+import { augustusDailyBalances, augustusMonthFees, c3Margin, fitsFill, monthPrincipalByRoute, monthVolumeByRoute, p2Terms, reconcileFxAccounts } from "./service.js";
 import { augustusFeeFor, augustusTermsOn, clientRatePct, conversionFee, dailyInterest, depositTierFor, fboAccountFeesFor, minimumBalanceRuns, monthInterest, platformFeeFor } from "./augustusFees.js";
 import * as tp from "./transferPricing.js";
 import { bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
@@ -773,6 +773,30 @@ check("FX forward: a C3 on a lock settling later than T+2 moves the market move 
   const ic = build("fx.revaluation", { as_of: "2026-11-30", lines: [{ company: "STABYL-PAY", lcy: "USD", account_no: "13013", currency: "NGN", balance_fcy: 28442155.37, closing_rate: 1380.7885, amount_lcy: -404.26, dims: { PRODUCT: "OTC" } }] }, "2026-11-30");
   assert.deepEqual(ic.errors, []);
   assert.equal(line(ic.documents[0], "79020").dims.CORRIDOR, "NGN-USD");
+});
+
+check("Gross P&L margin: the spread and the variance are net of the GST/HST carved out of 40110 / 40190, a forward's restatement included", () => {
+  const p = { trade_id: "T", principal_ngn: 7250000, fee_ngn: 3500, client_sell_rate: 1450, quoted_buy_rate: 1430, actual_buy_rate: 1435, route: "B-VIA", rail: "LP02", corridor: "NGN-USD" };
+  const margin = (codes, extra = {}) => {
+    const payload = { ...p, ...extra };
+    const taxDefaults = { ...TAX_DEFAULTS, [SP_ID]: { ...TAX_DEFAULTS[SP_ID], ...codes } };
+    const j = buildJournal({ event_type: "otc.conversion_executed", external_id: "T", value_date: "2026-12-09", payload }, { ...ctx, taxDefaults });
+    assert.deepEqual(j.errors, []);
+    return { ...c3Margin(payload, j.documents), doc: j.documents[0] };
+  };
+  const pick = (m) => [m.spread, m.spreadTax, m.variance, m.varianceTax];
+  assert.deepEqual(pick(margin({})), [100000, 0, 25000, 0], "exempt: the whole spread");
+  const gst = margin({ 40110: "CA-GST5", 40120: "CA-GST5" });
+  assert.deepEqual(pick(gst), [95238.1, 4761.9, 25000, 0]);
+  assert.equal(gst.spread, line(gst.doc, "40110").amount_fcy, "what the C3 posts to 40110");
+  const both = margin({ 40110: "CA-GST5", 40190: "CA-GST5" });
+  assert.deepEqual(pick(both), [95238.1, 4761.9, 23809.52, 1190.48], "a taxed variance is a smaller cost");
+  assert.equal(both.variance, line(both.doc, "40190").amount_fcy);
+  // Favourable variance: a gain, its tax taken off the gain
+  assert.deepEqual(pick(margin({ 40190: "CA-GST5" }, { actual_buy_rate: 1425 })), [100000, 0, -23809.52, -1190.48]);
+  // Forward loss of USD 10.50: 40110 is restated up by it, GST 0.50 included; 79050 stays whole
+  const f = margin({ 40110: "CA-GST5" }, { forward: [{ trade_id: "T", locked_on: "2026-12-01", expected_settlement_date: "2026-12-09", days: 8, principal_ngn: 7250000, lock_rate: 1368, rate: 1370, usd: -10.5 }] });
+  assert.deepEqual([f.forwardNgn, f.spreadTax, f.spread], [-15067.5, 5479.4, 109588.1]);
 });
 
 check("narrations show their formula: C3 fee, spread and variance; realised FX against the book rate; all within BC's 100 characters", () => {
