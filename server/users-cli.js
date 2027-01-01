@@ -3,7 +3,8 @@
 //   npm run users -- reset <username>     new temporary password, printed here
 // It works on the store the server uses (.env: SUPABASE_URL, STABYL_STATE_ID; or server/data/
 // db.json). For production's store, set STABYL_STATE_ID=default (the deployment's row) for the
-// run. The state is written whole, so run it while nobody is making changes.
+// run. With STABYL_STORE=tables only the user changed is written; with the single row the state
+// is written whole, so run it while nobody is making changes.
 import "./bcConfig.js"; // loads .env
 import * as store from "./store.js";
 import * as auth from "./auth.js";

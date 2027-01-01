@@ -3239,4 +3239,27 @@ check("facility control: 25010 holds the facility (P0) less repayments; the mont
   assert.match(short.rows.find((x) => x.label.startsWith("25010 holds")).explain, /book the disbursement \(P0/);
 });
 
+check("opening balances (OB): one document per company against 30010; an NGN account in a USD company keeps the opening's LCY", () => {
+  const j = build("opening.balances", {
+    as_of: "2026-11-01",
+    lines: [
+      { company: "STABYL-PAY", account_no: "10220", currency: "USD", amount: 120000, amount_lcy: 120000, holder: "OWN" },
+      { company: "STABYL-PAY", account_no: "10210", currency: "NGN", amount: 50000000, amount_lcy: 34843.21, holder: "OWN" },
+      { company: "STABYL-PAY", account_no: "10451", currency: "USD", amount: 2000, amount_lcy: 2000, holder: "CLIENT" },
+      { company: "SETTYL", account_no: "10131", currency: "NGN", amount: -1500, amount_lcy: -1500, holder: "OWN" },
+    ],
+  }, "2026-11-01");
+  assert.deepEqual(j.errors, []);
+  assert.deepEqual(j.documents.map((d) => d.company).sort(), ["SETTYL", "STABYL-PAY"]);
+  const pay = j.documents.find((d) => d.company === "STABYL-PAY");
+  assert.equal(pay.totals.debit, pay.totals.credit);
+  assert.equal(line(pay, "10210").debit, 34843.21, "LCY as entered");
+  assert.equal(line(pay, "10210").amount_fcy, 50000000);
+  assert.equal(line(pay, "10451").dimensions?.HOLDER ?? line(pay, "10451").dims?.HOLDER, "CLIENT");
+  assert.equal(pay.lines.filter((l) => l.account_no === "30010").reduce((t, l) => t + l.credit - l.debit, 0), 156843.21, "30010 takes the offset");
+  const st = j.documents.find((d) => d.company === "SETTYL");
+  assert.equal(line(st, "10131").credit, 1500, "an overdrawn opening credits the account");
+  assert.equal(line(st, "30010").debit, 1500);
+});
+
 console.log(`\n${passed} checks passed`);

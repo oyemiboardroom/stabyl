@@ -482,6 +482,30 @@ export const CLIENT_MONEY_ACCOUNTS = {
   XOF: ["10440"],
 };
 
+// Operating accounts: each company's banks and wallets, the accounts the opening-balance journal
+// (OB) carries into BC as at the console's opening date. holder is the HOLDER the opening posts
+// under: the company's own money, except Augustus FBO, which only ever holds client USD.
+export const OPERATING_ACCOUNTS = [
+  { company: "SETTYL", account: "10130", holder: "OWN" },
+  { company: "SETTYL", account: "10131", holder: "OWN" },
+  { company: "SETTYL", account: "10140", holder: "OWN" },
+  { company: "SETTYL", account: "10141", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10210", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10220", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10310", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10321", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10322", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10323", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10324", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10330", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10340", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10350", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10450", holder: "OWN" },
+  { company: "STABYL-PAY", account: "10451", holder: "CLIENT" },
+  { company: "STABYL-INC", account: "10510", holder: "OWN" },
+];
+export const OPENING_EQUITY_ACCOUNT = "30010";
+
 // OTC: where Settyl receives a client's naira (C2, P3 received_into). KONGAPAY, the settlement
 // account, is the default and the only one payouts leave from; the others are swept into it (C2S).
 // KONGAPAY_DIRECT: the client paid KongaPay's own account; Settyl holds a receivable from KongaPay

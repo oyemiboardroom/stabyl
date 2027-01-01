@@ -41,7 +41,7 @@ export default function Ledger() {
       <PageHeader
         eyebrow="Balances"
         title="Account balances by company"
-        description="Balances are in each company's local currency (LCY), built from journals posted to Business Central. Pending shows staged and approved journals not yet posted. Opening balances are demo migration figures, stored in LCY with debits positive."
+        description="Balances are in each company's local currency (LCY), built from journals posted to Business Central. Pending shows staged and approved journals not yet posted. Opening balances are stored in LCY with debits positive. The banks and wallets are carried into BC from Overview (opening balances): once that journal posts, its amounts move out of Opening and into the posted balance, and Opening shows only what is not in BC yet."
         actions={<Tabs value={company} onChange={pick} options={COMPANY_TABS} />}
       />
       <ErrorNote error={error} />

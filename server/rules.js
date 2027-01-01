@@ -4029,6 +4029,47 @@ export const RULES = [
     },
   },
   {
+    code: "opening.balances",
+    step: "OB",
+    product: null,
+    title: "Opening balances (banks and wallets)",
+    description:
+      "Carries the console's opening balances of the operating accounts (each company's banks and wallets) into BC as at the opening date, one document per company, against 30010 Share Capital & Opening Balance Equity. The console stages it from the opening balances on Overview: each line's LCY is the opening balance as entered, and its amount in the account's currency is translated at the opening date's rate. Once it posts, the console moves those amounts out of its own openings and into the ledger, so nothing is counted twice. HOLDER is OWN, except Augustus FBO (10451), which only holds client USD.",
+    entities: ["STABYL-PAY", "SETTYL", "STABYL-INC"],
+    required: ["as_of", "lines"],
+    sample: {
+      as_of: "2026-11-01",
+      lines: [
+        { company: "STABYL-PAY", account_no: "10220", currency: "USD", amount: 120000, amount_lcy: 120000, holder: "OWN" },
+        { company: "STABYL-PAY", account_no: "10210", currency: "NGN", amount: 50000000, amount_lcy: 34843.21, holder: "OWN" },
+      ],
+    },
+    build(p) {
+      const byCompany = new Map();
+      for (const l of p.lines || []) {
+        const lcyAmt = r2(num(l.amount_lcy));
+        if (!lcyAmt) continue;
+        const lcy = l.company === "SETTYL" ? "NGN" : "USD";
+        const ccy = l.currency || lcy;
+        const fcy = ccy === lcy ? Math.abs(lcyAmt) : Math.abs(r2(num(l.amount)));
+        const dims = { HOLDER: l.holder || "OWN", ...(ccy !== lcy || ["10321", "10322", "10323", "10324"].includes(l.account_no) ? { ASSET: ccy } : {}) };
+        const side = lcyAmt > 0 ? "D" : "C";
+        const rows = byCompany.get(l.company) || [];
+        rows.push(L(l.account_no, side, ccy, fcy, dims, `Opening balance ${p.as_of}`, ccy === lcy ? {} : { lcy: Math.abs(lcyAmt), rate_source: "opening balance" }));
+        rows.push(L("30010", side === "D" ? "C" : "D", lcy, Math.abs(lcyAmt), {}, `Opening balance ${l.account_no}`));
+        byCompany.set(l.company, rows);
+      }
+      if (!byCompany.size) throw new Error("no opening balances to post");
+      const documents = [...byCompany].map(([company, lines]) => ({ company, lines }));
+      return {
+        common: {},
+        documents,
+        product: "TREASURY",
+        headline: { amount: r2((p.lines || []).filter((l) => l.company !== "SETTYL" && num(l.amount_lcy) > 0).reduce((s, l) => s + num(l.amount_lcy), 0)), currency: "USD", counterparty: `Opening balances ${p.as_of}` },
+      };
+    },
+  },
+  {
     code: "manual.journal",
     step: "MJ",
     product: null,

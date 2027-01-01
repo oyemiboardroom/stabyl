@@ -65,7 +65,7 @@ const route = (method, pattern, handler, { auth = true, perm = null, duringPassw
 };
 function permFor(method, pattern) {
   if (method === "GET") return "read";
-  if (/^\/api\/v1\/(settings|rates|admin|controls\/settings|jobs)(\/|$)/.test(pattern) || pattern.endsWith("/opening")) return "settings";
+  if (/^\/api\/v1\/(settings|rates|admin|controls\/settings|jobs)(\/|$)/.test(pattern) || pattern.endsWith("/opening") || pattern === "/api/v1/openings/date") return "settings";
   if (/\/(approve|reject|post|signoff)$/.test(pattern) || pattern === "/api/v1/journals/bulk") return "check";
   return "make";
 }
@@ -237,6 +237,16 @@ route("POST", "/api/v1/journals/:id/resubmit", ({ params, actor, body }) => svc.
 // ── ledger views ──
 route("GET", "/api/v1/balances", ({ query }) => svc.balances(query.company || "STABYL-PAY"));
 route("PUT", "/api/v1/balances/:company/:account/opening", ({ params, body }) => svc.setOpening(params.company, params.account, Number(body?.amount) || 0));
+// Opening balances of the operating accounts as at the opening date; staged to BC as one OB journal
+route("GET", "/api/v1/openings", () => svc.openingBalances());
+route("PUT", "/api/v1/openings/date", ({ body }) => svc.setOpeningDate(body?.date));
+route("POST", "/api/v1/openings/journal", async ({ body, query, actor, user, res }) => {
+  res.statusCode = 201;
+  const j = svc.stageOpeningJournal(actor);
+  if (!wantsDirect(body || {}, query, user) || j.status !== "draft") return j;
+  svc.approve(j.id, actor, { self: true });
+  return postAndEnrol(j.id, actor);
+});
 route("GET", "/api/v1/ledger/:company/:account", ({ params }) => svc.accountHistory(params.company, params.account));
 route("GET", "/api/v1/trial-balance", ({ query }) => svc.trialBalance(query.company || "STABYL-PAY", query.as_of || undefined));
 // Management accounts: ?company=STABYL-PAY|SETTYL|STABYL-INC|GROUP&from=YYYY-MM-DD&to=YYYY-MM-DD

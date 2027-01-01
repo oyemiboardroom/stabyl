@@ -10,16 +10,9 @@ import StatTile from "@/components/StatTile";
 import ProductMix from "@/components/ProductMix";
 import PostingsTable from "@/components/PostingsTable";
 import AccountBalances from "@/components/AccountBalances";
+import OpeningBalances from "@/components/OpeningBalances";
 import { Panel, PageHeader, Loading } from "@/components/Panel";
 import { ControlRow, FundsRow } from "@/components/ControlRow";
-
-const PIPELINE = [
-  { key: "received", label: "Platform event", note: "POST /v1/events" },
-  { key: "rules", label: "Posting rules", note: "Guide step → lines" },
-  { key: "draft", label: "Staged", note: "Balanced + dimensions" },
-  { key: "queued", label: "Checker approved", note: "Maker-checker" },
-  { key: "posted", label: "Posted in BC", note: "$batch · journal post" },
-];
 
 export default function Overview() {
   const stats = useApi("/stats");
@@ -82,18 +75,8 @@ export default function Overview() {
         <StatTile label="Failed" value={c.failed ?? "–"} meta="Validation or BC rejections to fix" tone={c.failed ? "text-negative-text" : ""} />
       </div>
 
-      <div className="mt-6 grid gap-px overflow-hidden rounded-lg border border-stroke-mild bg-stroke-mild sm:grid-cols-5">
-        {PIPELINE.map((p, i) => (
-          <div key={p.key} className="bg-elevated px-4 py-4">
-            <p className="text-caption text-fg-secondary">
-              {String(i + 1).padStart(2, "0")} · {p.note}
-            </p>
-            <p className="mt-1.5 flex items-baseline justify-between text-body">
-              {p.label}
-              {c[p.key] !== undefined && <span className="text-caption tabular text-fg-brand">{c[p.key]}</span>}
-            </p>
-          </div>
-        ))}
+      <div className="mt-6">
+        <OpeningBalances onChange={() => [stats, recent, balances].forEach((x) => x.reload())} />
       </div>
 
       <div className="mt-8 grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">

@@ -14,7 +14,8 @@
     "bc:setup": "node server/bc-setup.js setup",
     "bc:publish": "node server/bc-publish.js",
     "bc:group-statements": "node server/bc-group-statements.js",
-    "users": "node server/users-cli.js"
+    "users": "node server/users-cli.js",
+    "store:migrate": "node server/migrate-store.js"
   },
   "dependencies": {
     "@remixicon/react": "^4.9.0",

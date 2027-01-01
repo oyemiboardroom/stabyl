@@ -1,5 +1,5 @@
 // Staging workflow: submit -> staged (draft) -> approved (queued) -> posted | failed | rejected
-import { ACCOUNTS, accountByNo, managementAccountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS, TAX_ACCOUNTS } from "./domain.js";
+import { ACCOUNTS, OPERATING_ACCOUNTS, OPENING_EQUITY_ACCOUNT, accountByNo, managementAccountByNo, BRIDGE_REWARDS_END, CLIENT_MONEY_ACCOUNTS, COMPANIES, companyById, IC, OS_PAYMENT_DAYS, OTC_CLIENT_NAIRA_ACCOUNTS, OTC_RECEIVING, OUSD_WALLETS, TAX_ACCOUNTS } from "./domain.js";
 import { buildJournal, ledgerFrom, lotFrom, requiredDims, stageCode } from "./engine.js";
 import { BRIDGE_FLOAT_ACCOUNT, PORTAL_BALANCE, WITHDRAWALS, bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { makeDocNoFactory, nextStamp, tradeDocNo, tradeStampOf } from "./docno.js";
@@ -140,7 +140,9 @@ const FROM_C3 = {
   "otc.margin_remitted": (c, e) => ({ amount_ngn: e.margin, corridor: c.corridor, route: c.route }),
 };
 const fmtNum = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const liveJournals = (excludeId) => S().journals.filter((j) => j.id !== excludeId && LEDGER_STATUSES.includes(j.status) && inThisLedger(j));
+// An opening-balance journal (OB) counts only once posted: until then the console's own openings
+// carry those amounts, and counting both would double them
+const liveJournals = (excludeId) => S().journals.filter((j) => j.id !== excludeId && LEDGER_STATUSES.includes(j.status) && inThisLedger(j) && !(j.event_type === OPENING_EVENT && j.status !== "posted"));
 const lotBookFor = (sources, excludeId) => lotFrom(liveJournals(excludeId), sources);
 // A trade's deposits are one pot: a deposit and its top-ups are drawn on together by each fill, so
 // what's open on 21010 is the trade's, not each deposit's. Returns the ids given plus their trades'
@@ -3413,6 +3415,7 @@ function recordPost(j, actor, request, res, started, mode) {
   store.dropDetails(dropped).catch((e) => console.error(e));
   if (res.ok) {
     j.status = "posted";
+    if (j.event_type === OPENING_EVENT) carryOpenings(j);
     // a retried partial or transport failure: clear what the earlier failure recorded
     j.errors = [];
     delete j.failure_stage;
@@ -3568,9 +3571,101 @@ export function setOpening(company, accountNo, amount) {
   const a = accountByNo(accountNo);
   if (!a || !a.companies.includes(company)) throw new ApiError(404, `Account ${accountNo} is not set up in ${company}`);
   if (a.type !== "Posting") throw new ApiError(400, `${accountNo} ${a.name} is a ${a.type} account; enter opening balances on ${a.totaling}`);
+  const live = liveOpeningJournal();
+  if (live && live.documents.some((d) => d.company === company && d.lines.some((l) => l.account_no === accountNo)))
+    throw new ApiError(409, `${accountNo}'s opening balance is in ${live.id}, which is ${live.status === "draft" ? "staged" : "approved"}: post or reject it before changing the opening`);
   S().openings[company][accountNo] = r2(amount);
   store.save();
   return { company, account_no: accountNo, opening_balance: r2(amount) };
+}
+
+// ── Opening balances of the operating accounts (banks and wallets), dated and posted to BC ──
+const OPENING_EVENT = "opening.balances";
+const DEFAULT_OPENING_DATE = "2026-11-01";
+export const openingDate = () => S().settings.openingDate || DEFAULT_OPENING_DATE;
+const liveOpeningJournal = () => S().journals.find((j) => j.event_type === OPENING_EVENT && ["draft", "queued"].includes(j.status) && inThisLedger(j));
+
+// Posting moves the amounts out of the console's openings and into the ledger: each line's LCY
+// (30010 included) comes off the opening it was taken from, so balances don't count it twice
+function carryOpenings(j) {
+  const o = S().openings;
+  for (const d of j.documents)
+    for (const l of d.lines) {
+      const row = (o[d.company] ||= {});
+      const left = r2((row[l.account_no] || 0) - (l.debit - l.credit));
+      if (Math.abs(left) < 0.005) delete row[l.account_no];
+      else row[l.account_no] = left;
+    }
+}
+
+export function openingBalances() {
+  const state = S();
+  const asOf = openingDate();
+  const { rates, rate_date } = ratesOn(state, asOf);
+  const obs = state.journals.filter((j) => j.event_type === OPENING_EVENT && inThisLedger(j));
+  const posted = {};
+  for (const j of obs.filter((x) => x.status === "posted"))
+    for (const d of j.documents) for (const l of d.lines) if (l.account_no !== OPENING_EQUITY_ACCOUNT) posted[`${d.company}|${l.account_no}`] = r2((posted[`${d.company}|${l.account_no}`] || 0) + l.debit - l.credit);
+  const live = liveOpeningJournal();
+  const accounts = OPERATING_ACCOUNTS.map(({ company, account, holder }) => {
+    const a = accountByNo(account);
+    const lcy = companyById(company).lcy;
+    const currency = a.currency || lcy;
+    const unposted = r2(state.openings[company]?.[account] || 0);
+    const inBc = posted[`${company}|${account}`] || 0;
+    const opening = r2(unposted + inBc);
+    return {
+      company,
+      account_no: account,
+      name: a.name,
+      currency,
+      lcy,
+      holder,
+      opening_lcy: opening,
+      opening_fcy: currency === lcy ? opening : r2((opening / (rates[lcy] || 1)) * (rates[currency] || 1)),
+      posted_lcy: inBc,
+      unposted_lcy: unposted,
+    };
+  });
+  const earlier = state.journals.filter((j) => LEDGER_STATUSES.includes(j.status) && inThisLedger(j) && j.event_type !== OPENING_EVENT && String(j.value_date) < asOf).length;
+  return {
+    as_of: asOf,
+    rate_date,
+    accounts,
+    to_post: accounts.filter((x) => Math.abs(x.unposted_lcy) >= 0.005).length,
+    live: live ? { id: live.id, status: live.status } : null,
+    journals: obs.map((j) => ({ id: j.id, status: j.status, value_date: j.value_date, document_no: j.document_no || null })),
+    journals_before: earlier,
+  };
+}
+
+export function setOpeningDate(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) throw new ApiError(400, "date must be yyyy-mm-dd");
+  const live = liveOpeningJournal();
+  if (live) throw new ApiError(409, `${live.id} is ${live.status === "draft" ? "staged" : "approved"} as at ${live.value_date}: post or reject it before changing the opening date`);
+  if (S().journals.some((j) => j.event_type === OPENING_EVENT && j.status === "posted" && inThisLedger(j) && j.value_date !== date))
+    throw new ApiError(409, "Opening balances are already posted to BC at another date: reverse them in BC before moving the opening date");
+  S().settings.openingDate = date;
+  store.save();
+  return openingBalances();
+}
+
+// Stages one OB journal for every operating account whose opening isn't in BC yet
+export function stageOpeningJournal(actor) {
+  const state = S();
+  const live = liveOpeningJournal();
+  if (live) throw new ApiError(409, `${live.id} is already ${live.status === "draft" ? "staged" : "approved"}: post or reject it first`, { journal_id: live.id });
+  const ob = openingBalances();
+  const lines = ob.accounts
+    .filter((a) => Math.abs(a.unposted_lcy) >= 0.005)
+    .map((a) => {
+      const { rates } = ratesOn(state, ob.as_of);
+      const amount = a.currency === a.lcy ? a.unposted_lcy : r2((a.unposted_lcy / (rates[a.lcy] || 1)) * (rates[a.currency] || 1));
+      return { company: a.company, account_no: a.account_no, currency: a.currency, amount, amount_lcy: a.unposted_lcy, holder: a.holder };
+    });
+  if (!lines.length) throw new ApiError(400, "Every operating account's opening balance is already in BC (or zero)");
+  const n = state.journals.filter((j) => j.event_type === OPENING_EVENT).length + 1;
+  return submit({ event_type: OPENING_EVENT, external_id: `OPENING-${ob.as_of}-${n}`, value_date: ob.as_of, payload: { as_of: ob.as_of, lines } }, actor, { source: "console" });
 }
 
 export function accountHistory(company, accountNo) {

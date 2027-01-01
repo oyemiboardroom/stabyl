@@ -1,4 +1,7 @@
-// Tiny state store: the whole console state is one JSON object.
+// State store: the whole console state is one JSON object, in memory.
+// STABYL_STORE=tables (with Supabase) keeps it in one table per collection, one row per record
+// (supabase/stabyl-tables.sql): each write sends only the records that changed, in one
+// transaction (stabyl_apply), and a load reads everything in one call (stabyl_load). Otherwise,
 // Bulky details only one screen reads (each Business Central request and response) are kept out of
 // it, in rows of their own (id "<state id>:bc:<log id>", or files under data/bc/): every write
 // uploads the whole state, and every instance that is behind downloads it.
@@ -57,7 +60,8 @@ function supabase() {
   if (!url || !key) return null;
   return { url, key, table: (process.env.SUPABASE_STATE_TABLE || "stabyl_state").trim(), id: (process.env.STABYL_STATE_ID || "default").trim() };
 }
-export const backend = () => (supabase() ? "supabase" : "file");
+export const backend = () => (supabase() ? (tablesMode() ? "supabase tables" : "supabase") : "file");
+const tablesMode = () => (process.env.STABYL_STORE || "").trim().toLowerCase() === "tables";
 
 async function sb(cfg, query, init = {}) {
   const res = await fetch(`${cfg.url}/rest/v1/${cfg.table}?${query}`, {
@@ -84,6 +88,14 @@ export function recheckInBackground() {
   checkedAt = Date.now();
   const id = `id=eq.${encodeURIComponent(cfg.id)}`;
   checking = (async () => {
+    if (tablesMode()) {
+      if ((await tablesRev(cfg)) === rev || dirty) return;
+      const got = await tablesLoad(cfg);
+      if (!got || dirty) return;
+      adopt(got);
+      console.log(`State store: reloaded "${cfg.id}" from the tables (written by another process)`);
+      return;
+    }
     const [head] = await sb(cfg, `${id}&select=rev`);
     if (!head || head.rev === rev || dirty) return;
     const [row] = await sb(cfg, `${id}&select=data,rev`);
@@ -112,6 +124,17 @@ export async function load({ fresh = false } = {}) {
     return state;
   }
   if (state && (!fresh || dirty)) return state;
+  if (tablesMode()) {
+    if (state && (await tablesRev(cfg)) === rev) return state;
+    const got = await tablesLoad(cfg);
+    if (got) adopt(got);
+    else {
+      state = null;
+      rev = null;
+      known = null;
+    }
+    return state;
+  }
   const id = `id=eq.${encodeURIComponent(cfg.id)}`;
   if (state) {
     const [head] = await sb(cfg, `${id}&select=rev`);
@@ -136,6 +159,7 @@ export async function load({ fresh = false } = {}) {
 export async function exists() {
   const cfg = supabase();
   if (!cfg) return fs.existsSync(FILE);
+  if (tablesMode()) return (await tablesRev(cfg)) != null;
   const [row] = await sb(cfg, `id=eq.${encodeURIComponent(cfg.id)}&select=id`);
   return !!row;
 }
@@ -179,6 +203,7 @@ export function flush() {
     const cfg = supabase();
     if (!cfg) return saveNow();
     extractDetails();
+    if (tablesMode()) return tablesFlush(cfg);
     await writeDetails(cfg);
     dirty = false;
     const next = crypto.randomUUID();
@@ -245,6 +270,10 @@ export async function getDetail(id) {
       return null;
     }
   }
+  if (tablesMode()) {
+    const [row] = await rest(cfg, `stabyl_bc_details?state_id=eq.${encodeURIComponent(cfg.id)}&id=eq.${encodeURIComponent(id)}&select=data`);
+    return row?.data ?? null;
+  }
   const [row] = await sb(cfg, `id=eq.${encodeURIComponent(`${cfg.id}:bc:${id}`)}&select=data`);
   return row?.data ?? null;
 }
@@ -257,6 +286,11 @@ export async function dropDetails(ids) {
     for (const id of ids) fs.rmSync(detailFile(id), { force: true });
     return;
   }
+  if (tablesMode()) {
+    // the next write deletes them, in its transaction
+    for (const id of ids) droppedDetails.add(id);
+    return;
+  }
   const list = ids.map((id) => `"${cfg.id}:bc:${id}"`).join(",");
   await sb(cfg, `id=in.(${encodeURIComponent(list)})`, { method: "DELETE" });
 }
@@ -267,4 +301,129 @@ function saveNow() {
   writeDetailFiles();
   fs.mkdirSync(DIR, { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(state, null, 1));
+}
+
+// ── one table per collection (STABYL_STORE=tables) ──
+// State key -> table (stabyl_<table>). newestFirst: the collection grows at the front (unshift),
+// so pos counts from the end and a new record leaves the others' pos alone. Anything not listed
+// here is kept in stabyl_meta.
+export const COLLECTIONS = {
+  journals: { table: "journals", newestFirst: true },
+  bcLog: { table: "bc_log", newestFirst: true },
+  clients: { table: "clients" },
+  agents: { table: "agents" },
+  users: { table: "users" },
+  statements: { table: "statements", newestFirst: true },
+  controlRuns: { table: "control_runs", newestFirst: true },
+  reconItems: { table: "recon_items", newestFirst: true },
+  statementImports: { table: "statement_imports", newestFirst: true },
+  statementLines: { table: "statement_lines" },
+  matches: { table: "matches" },
+  bridgeActivity: { table: "bridge_activity" },
+  bridgeInvoices: { table: "bridge_invoices", newestFirst: true },
+  // Objects keyed by date, one row per day: the rate history grows daily, so it stays out of meta
+  rateHistory: { table: "rate_history", object: true },
+  rateHistoryMeta: { table: "rate_history_meta", object: true },
+};
+let known = null; // what the tables hold: { meta: hash, <table>: Map(id -> hash) }; null = unknown (write whole)
+const droppedDetails = new Set();
+const digest = (text) => crypto.createHash("sha1").update(text).digest("base64");
+
+async function rest(cfg, pathAndQuery, init = {}) {
+  const res = await fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
+    signal: AbortSignal.timeout(30000),
+    ...init,
+    headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json", ...init.headers },
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`Supabase ${init.method || "GET"} ${pathAndQuery.split("?")[0]}: ${res.status} ${text}`);
+  return text ? JSON.parse(text) : null;
+}
+async function tablesRev(cfg) {
+  const [row] = await rest(cfg, `stabyl_meta?state_id=eq.${encodeURIComponent(cfg.id)}&select=rev`);
+  return row?.rev ?? null;
+}
+async function tablesLoad(cfg) {
+  return rest(cfg, "rpc/stabyl_load", { method: "POST", body: JSON.stringify({ p_state: cfg.id }) });
+}
+
+// A record's row id: its own id, else a hash of its content; a repeat gets #2, #3...
+function rowsOf(key, arr) {
+  const { newestFirst, object } = COLLECTIONS[key];
+  if (object) return Object.entries(arr || {}).map(([id, data], pos) => ({ id, pos, data, hash: digest(`${pos}|${JSON.stringify(data)}`) }));
+  const seen = new Map();
+  return (arr || []).map((r, i) => {
+    const text = JSON.stringify(r);
+    let id = r && typeof r === "object" && r.id != null ? String(r.id) : `h:${digest(text).slice(0, 16)}`;
+    const n = (seen.get(id) || 0) + 1;
+    seen.set(id, n);
+    if (n > 1) id = `${id}#${n}`;
+    const pos = newestFirst ? arr.length - 1 - i : i;
+    return { id, pos, data: r, hash: digest(`${pos}|${text}`) };
+  });
+}
+const metaOf = (st) => Object.fromEntries(Object.entries(st).filter(([k]) => !COLLECTIONS[k]));
+
+// Rebuild the state from stabyl_load's answer, and remember what the tables hold
+function adopt(got) {
+  const next = { ...got.meta };
+  const k = { meta: digest(JSON.stringify(got.meta)) };
+  for (const [key, { table, newestFirst, object }] of Object.entries(COLLECTIONS)) {
+    const rows = got.tables?.[table] || [];
+    if (object) next[key] = Object.fromEntries(rows.map((r) => [r.id, r.data]));
+    else {
+      const arr = rows.map((r) => r.data);
+      next[key] = newestFirst ? arr.reverse() : arr;
+    }
+    k[table] = new Map(rowsOf(key, next[key]).map((r) => [r.id, r.hash]));
+  }
+  state = next;
+  rev = got.rev;
+  known = k;
+  dirty = false;
+}
+
+// Write what changed since the last load or write, in one transaction
+async function tablesFlush(cfg) {
+  const whole = !known;
+  const next = crypto.randomUUID();
+  const changes = { rev: next, tables: {} };
+  const k = { meta: digest(JSON.stringify(metaOf(state))) };
+  if (whole || k.meta !== known.meta) changes.meta = metaOf(state);
+  for (const [key, { table }] of Object.entries(COLLECTIONS)) {
+    const rows = rowsOf(key, state[key]);
+    const before = whole ? new Map() : known[table];
+    const upsert = rows.filter((r) => before.get(r.id) !== r.hash).map(({ id, pos, data }) => ({ id, pos, data }));
+    const ids = new Set(rows.map((r) => r.id));
+    const del = whole ? [] : [...before.keys()].filter((id) => !ids.has(id));
+    if (whole || upsert.length || del.length) changes.tables[table] = { ...(whole ? { clear: true } : {}), upsert, delete: del };
+    k[table] = new Map(rows.map((r) => [r.id, r.hash]));
+  }
+  const details = [...pendingDetails];
+  const dropped = [...droppedDetails].filter((id) => !pendingDetails.has(id));
+  if (details.length || dropped.length) changes.tables.bc_details = { upsert: details.map(([id, d]) => ({ id, pos: 0, data: d })), delete: dropped };
+  dirty = false;
+  try {
+    await rest(cfg, "rpc/stabyl_apply", { method: "POST", body: JSON.stringify({ p_state: cfg.id, p_changes: changes }) });
+    rev = next;
+    known = k;
+    for (const [id] of details) pendingDetails.delete(id);
+    for (const id of dropped) droppedDetails.delete(id);
+  } catch (e) {
+    dirty = true;
+    throw e;
+  }
+}
+
+// For the move from one row to the tables (server/migrate-store.js): write a whole state to
+// the tables of the Supabase project and state id given, with its BC details
+export async function writeTables(cfg, whole, details = []) {
+  const changes = { rev: crypto.randomUUID(), meta: metaOf(whole), tables: {} };
+  for (const [key, { table }] of Object.entries(COLLECTIONS)) changes.tables[table] = { clear: true, upsert: rowsOf(key, whole[key]).map(({ id, pos, data }) => ({ id, pos, data })) };
+  changes.tables.bc_details = { clear: true, upsert: details.map(([id, d]) => ({ id, pos: 0, data: d })) };
+  await rest(cfg, "rpc/stabyl_apply", { method: "POST", body: JSON.stringify({ p_state: cfg.id, p_changes: changes }) });
+  return changes;
+}
+export async function readTables(cfg) {
+  return tablesLoad(cfg);
 }
