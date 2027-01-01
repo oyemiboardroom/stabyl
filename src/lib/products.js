@@ -22,4 +22,11 @@ export const STATUS_META = {
 // Queued, or failed in transit (BC may not have answered): posting again checks BC for existing entries first
 export const canPost = (j) => j.status === "queued" || (j.status === "failed" && ["bc_transport", "bc_partial"].includes(j.failure_stage));
 
+// Route A's variants (server: rules.js ROUTE_A_VARIANTS). ROUTE stays A in BC; BANK is Augustus
+// National Bank (off-ramp into the DDA, 10450, and payout from it: A3d, A4b)
+export const VARIANT_LABEL = { BRIDGE: "BRIDGE", BANK: "BANK (Augustus)", LP: "LP" };
+export const variantLabel = (v) => VARIANT_LABEL[String(v || "BRIDGE").toUpperCase()] || v;
+// "A · BANK (Augustus)" for route A, the route alone otherwise
+export const routeLabel = (route, variant) => (route === "A" ? `A · ${variantLabel(variant)}` : route || "");
+
 export const COMPANY_SHORT = { "STABYL-PAY": "Stabyl Payments", SETTYL: "Settyl", "STABYL-INC": "Stabyl, Inc." };

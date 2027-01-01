@@ -333,6 +333,31 @@ export const COLLECTIONS = {
   rateHistory: { table: "rate_history", object: true },
   rateHistoryMeta: { table: "rate_history_meta", object: true },
 };
+// Stored forms. A journal's lines are its documents' lines with the company (service.js
+// flatten): a third of the state, twice. They are left out when they match and rebuilt on load.
+const flattenDocs = (documents) => documents.flatMap((d) => d.lines.map((l) => ({ ...l, company: d.company })));
+const canonical = (v) => (Array.isArray(v) ? v.map(canonical) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v);
+const PACK = {
+  journals: {
+    pack(j) {
+      if (!j || !Array.isArray(j.lines) || !Array.isArray(j.documents) || !j.documents.every((d) => Array.isArray(d.lines))) return j;
+      const rebuilt = flattenDocs(j.documents);
+      const same = JSON.stringify(rebuilt) === JSON.stringify(j.lines) || JSON.stringify(canonical(rebuilt)) === JSON.stringify(canonical(j.lines));
+      if (!same) return j;
+      const { lines, ...rest } = j;
+      return { ...rest, lines_from_documents: true };
+    },
+    unpack(d) {
+      if (!d?.lines_from_documents) return d;
+      const { lines_from_documents, ...rest } = d;
+      rest.lines = flattenDocs(rest.documents);
+      return rest;
+    },
+  },
+};
+const packOf = (key) => PACK[key]?.pack || ((x) => x);
+const unpackOf = (key) => PACK[key]?.unpack || ((x) => x);
+
 let known = null; // what the tables hold: { meta: hash, <table>: Map(id -> hash) }; null = unknown (write whole)
 const droppedDetails = new Set();
 const digest = (text) => crypto.createHash("sha1").update(text).digest("base64");
@@ -368,6 +393,7 @@ async function tablesRev(cfg) {
 // stabyl_meta.rev in its transaction: a rev that moved during the reads means a write landed
 // in between, so the reads are done again.
 const PAGE = 1000; // Supabase answers at most 1000 rows a request
+const JOURNAL_PAGE = 200; // journals (a few KB each) in pages of 200, fetched together
 const SINCE_MARGIN_MS = 60000; // updated_at is a transaction's start: re-read a minute back
 async function restWithCount(cfg, q) {
   const res = await fetch(`${cfg.url}/rest/v1/${q}`, { signal: AbortSignal.timeout(30000), headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, Prefer: "count=exact" } });
@@ -376,21 +402,31 @@ async function restWithCount(cfg, q) {
   const total = Number((res.headers.get("content-range") || "").split("/")[1]);
   return { rows: text ? JSON.parse(text) : [], total: Number.isFinite(total) ? total : null, date: res.headers.get("date") };
 }
-async function selectRows(cfg, table, { since = null, select = "id,pos,data,updated_at" } = {}) {
+// The first page says how many rows there are; the rest are fetched in parallel, so a big table
+// (journals) comes back as several smaller answers at once rather than one large one
+async function selectRows(cfg, table, { since = null, select = "id,pos,data,updated_at", page = PAGE } = {}) {
   const base = `stabyl_${table}?state_id=eq.${encodeURIComponent(cfg.id)}&select=${select}${since ? `&updated_at=gt.${encodeURIComponent(since)}` : ""}&order=pos,id`;
-  const rows = [];
-  let total = null;
-  for (let from = 0; ; from += PAGE) {
-    const page = await restWithCount(cfg, `${base}&limit=${PAGE}&offset=${from}`);
-    rows.push(...page.rows);
-    total = page.total;
-    if (page.rows.length < PAGE) break;
+  const first = await restWithCount(cfg, `${base}&limit=${page}&offset=0`);
+  const rows = [...first.rows];
+  if (first.rows.length === page) {
+    const total = first.total ?? Infinity;
+    if (Number.isFinite(total)) {
+      const offsets = [];
+      for (let from = page; from < total; from += page) offsets.push(from);
+      const pages = await Promise.all(offsets.map((from) => restWithCount(cfg, `${base}&limit=${page}&offset=${from}`)));
+      for (const p of pages) rows.push(...p.rows);
+    } else
+      for (let from = page; ; from += page) {
+        const p = await restWithCount(cfg, `${base}&limit=${page}&offset=${from}`);
+        rows.push(...p.rows);
+        if (p.rows.length < page) break;
+      }
   }
-  return { rows, total };
+  return { rows, total: first.total };
 }
 async function readTable(cfg, table, prev, at) {
   if (!prev || !at) {
-    const { rows } = await selectRows(cfg, table);
+    const { rows } = await selectRows(cfg, table, { page: table === "journals" ? JOURNAL_PAGE : PAGE });
     return new Map(rows.map((r) => [r.id, r]));
   }
   const since = new Date(at - SINCE_MARGIN_MS).toISOString();
@@ -434,13 +470,15 @@ function rowsOf(key, arr, prevPos = new Map()) {
     ? Object.entries(arr || {}).map(([id, data]) => ({ id, data, text: JSON.stringify(data) }))
     : (() => {
         const seen = new Map();
+        const pack = packOf(key);
         return (arr || []).map((r) => {
-          const text = JSON.stringify(r);
+          const data = pack(r);
+          const text = JSON.stringify(data);
           let id = r && typeof r === "object" && r.id != null ? String(r.id) : `h:${digest(text).slice(0, 16)}`;
           const n = (seen.get(id) || 0) + 1;
           seen.set(id, n);
           if (n > 1) id = `${id}#${n}`;
-          return { id, data: r, text };
+          return { id, data, text };
         });
       })();
   // Oldest first: a newest-first collection is walked from its end
@@ -462,13 +500,16 @@ function adopt(got) {
   const k = { meta: digest(JSON.stringify(got.meta)) };
   for (const [key, { table, newestFirst, object }] of Object.entries(COLLECTIONS)) {
     const rows = [...got.rows[table].values()].sort((a, b) => a.pos - b.pos || (a.id < b.id ? -1 : 1));
+    const unpack = unpackOf(key);
     if (object) next[key] = Object.fromEntries(rows.map((r) => [r.id, r.data]));
     else {
-      const arr = rows.map((r) => r.data);
+      const arr = rows.map((r) => unpack(r.data));
       next[key] = newestFirst ? arr.reverse() : arr;
     }
     const stored = new Map(rows.map((r) => [r.id, Number(r.pos)]));
     k[table] = new Map(rowsOf(key, next[key], stored).map((r) => [r.id, { hash: r.hash, pos: r.pos }]));
+    // A row stored before packing (journals with their lines) is rewritten, smaller, by the next write
+    if (PACK[key]) for (const r of rows) if (!r.data?.lines_from_documents && packOf(key)(unpack(r.data)) !== unpack(r.data)) k[table].set(r.id, { ...k[table].get(r.id), hash: "unpacked" });
   }
   state = next;
   rev = got.rev;
@@ -523,6 +564,10 @@ export async function readTables(cfg) {
   const got = await fetchState(cfg, null);
   if (!got) return null;
   const tables = {};
-  for (const [t, m] of Object.entries(got.rows)) tables[t] = [...m.values()].sort((a, b) => a.pos - b.pos || (a.id < b.id ? -1 : 1)).map(({ id, pos, data }) => ({ id, pos, data }));
+  const keyOf = Object.fromEntries(Object.entries(COLLECTIONS).map(([k, c]) => [c.table, k]));
+  for (const [t, m] of Object.entries(got.rows)) {
+    const unpack = unpackOf(keyOf[t]);
+    tables[t] = [...m.values()].sort((a, b) => a.pos - b.pos || (a.id < b.id ? -1 : 1)).map(({ id, pos, data }) => ({ id, pos, data: unpack(data) }));
+  }
   return { rev: got.rev, meta: got.meta, tables };
 }

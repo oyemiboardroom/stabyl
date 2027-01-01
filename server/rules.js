@@ -1743,7 +1743,7 @@ export const RULES = [
     tradeStep: "A3D", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A3d",
     product: "OTC",
-    title: "Route A: USDC off-ramped to USD at Augustus",
+    title: "Route A, variant BANK: USDC off-ramped to USD at Augustus",
     description:
       "Route A, variant BANK. The desk's USDC goes to Stabyl Payments' Stablecoin Wallet at Augustus, which off-ramps it into Stabyl Payments' own deposit account (DDA, 10450): Dr 10450 (HOLDER = OWN) the USD credited / Cr 10322 USDC. Augustus debits its fees from the account, so they post as paid: the off-ramp fee from Schedule A (0.07% up to USD 10M of the month's conversion volume, 0.06% to 25M, 0.04% above, minimum USD 5) to 50130 Off-ramp Fees, and the on-chain incoming fee (USD 2) to 50110, both RAIL = AUGUSTUS, against 10450. fee_usd overrides the two together. The month's volume before this conversion comes from the ledger (mtd_volume_usd overrides it). Only a gap between the USDC sent and the USD credited goes to conversion spread (50135); gas goes to 50140. Until Augustus has its final approval (augustusLiveFrom on the console), this entry warns.",
     entities: ["STABYL-PAY"],
@@ -1793,7 +1793,7 @@ export const RULES = [
     tradeStep: "A4B", // Document No. stage: STB-<trade stamp>-<fill><code>
     step: "A4b",
     product: "OTC",
-    title: "Route A: Augustus pays the beneficiary",
+    title: "Route A, variant BANK: Augustus pays the beneficiary",
     description:
       "Route A, variant BANK. Augustus pays the beneficiary from Stabyl Payments' deposit account: Dr 21020 / Cr 10450. Its rail fee comes from Schedule A by payment_rail (FEDWIRE by default, USD 15; ACH 0.50, ACH_SAMEDAY 1, RTP or FEDNOW 2, SWIFT 35, BOOK 0). Augustus debits it from the account, so it posts as paid: Dr 50110 Payout / Bank Rail Fees (RAIL = AUGUSTUS) / Cr 10450. fee_usd, from Augustus's advice, overrides it.",
     entities: ["STABYL-PAY"],

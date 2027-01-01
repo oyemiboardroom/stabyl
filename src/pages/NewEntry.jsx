@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, Send, Braces, ListChecks } from "@/compone
 import { api } from "@/lib/api";
 import { useMeta } from "@/lib/meta";
 import { notify } from "@/lib/toast";
-import { PRODUCTS, PRODUCT_LABELS } from "@/lib/products";
+import { PRODUCTS, PRODUCT_LABELS, variantLabel } from "@/lib/products";
 import GlLinesTable from "@/components/GlLinesTable";
 import LinesEditor from "@/components/LinesEditor";
 import JsonBlock from "@/components/JsonBlock";
@@ -653,7 +653,7 @@ function NewEntryForm({ search }) {
   // O2 (not a top-up): fee_pct and destination_amount from the O1; less USDT than is due pays the
   // beneficiary pro rata (destination × received / due), the fee the rest
   const o2Terms = code === "otc.offramp_received" && offTerms && !offTerms.topup ? offTerms : null;
-  // O2: the variant the USDT goes out by (BRIDGE, BANK = Augustus, LP); a top-up keeps the first receipt's
+  // O2: the route A variant the USDT goes out by (BRIDGE, BANK = Augustus, LP); a top-up keeps the first receipt's
   const isO2 = code === "otc.offramp_received";
   // AC: the agents with commission open on the picked trade (server: trades() agent_open)
   const acOpen = code === "otc.agent_commission_paid" && payload.trade_id ? trades?.rows.find((r) => r.trade_id === payload.trade_id)?.agent_open || [] : [];
@@ -938,7 +938,7 @@ function NewEntryForm({ search }) {
                         <RouteFields key={key} payload={payload} hasVariant={hasVariantField} setFields={setFields} allowed={optionsFor(rule, "route")} />
                       ) : o2Fixed && (key === "variant" || key === "rail") ? (
                         <Field key={key} label={`${key === "rail" ? "LP (rail)" : "variant"} (from the first receipt)`}>
-                          <p className="field flex w-full items-center bg-screen">{key === "variant" ? (o2Fixed.variant === "BANK" ? "AUGUSTUS" : o2Fixed.variant) : o2Fixed.rail}</p>
+                          <p className="field flex w-full items-center bg-screen">{key === "variant" ? variantLabel(o2Fixed.variant) : o2Fixed.rail}</p>
                         </Field>
                       ) : isO2 && key === "variant" ? (
                         <VariantField key={key} payload={{ ...payload, route: "A" }} setFields={(f) => setFields({ ...f, ...(String(f.variant || "").toUpperCase() !== "LP" ? { rail: "" } : {}) })} allowed={optionsFor(rule, "variant")} routes={["A"]} />
@@ -1477,7 +1477,7 @@ function VariantField({ payload, setFields, allowed, routes }) {
         {payload.route === "A" &&
           [...new Set([...others, ...(value ? [value] : [])])].map((v) => (
             <option key={v} value={v}>
-              {v === "BANK" ? "AUGUSTUS" : v /* BANK is the Augustus FBO variant; the value stays BANK */}
+              {variantLabel(v) /* BANK: Augustus, off-ramp into the DDA (10450) and payout from it */}
             </option>
           ))}
       </select>

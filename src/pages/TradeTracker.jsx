@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { routeLabel } from "@/lib/products";
 import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, Layers, Plus, RefreshCw, X } from "@/components/ui/icons";
 import { api, arbitrage } from "@/lib/api";
 import { notify } from "@/lib/toast";
@@ -35,6 +36,9 @@ const pnlMoney = (m, n) => formatMoney(n, m?.pnl_currency || "NGN");
 const depositMoney = (t, n) => formatMoney(n, t.deposit_currency || "NGN");
 // A rate as NGN per unit, to 2 decimals; "—" when the fill has none
 const rate = (n) => (n ? Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "—");
+
+// A trade's route A variant: the off-ramp's (O2), else its fills' when they agree
+const tradeVariant = (t) => t.offramp?.variant || (t.fills?.length && t.fills.every((f) => f.variant === t.fills[0].variant) ? t.fills[0].variant : null);
 
 export default function TradeTracker() {
   const [state, setState] = useState("open");
@@ -139,7 +143,7 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
         <div className="min-w-0">
           <p className="text-body">{t.trade_id}</p>
           <p className="mt-0.5 truncate text-caption text-fg-secondary">
-            {t.batch_of?.length ? `Batch of ${t.batch_of.join(", ")}` : t.client_name || t.client_id || "No client"} · {t.route || (t.batched_into ? "in batch" : "no route")}
+            {t.batch_of?.length ? `Batch of ${t.batch_of.join(", ")}` : t.client_name || t.client_id || "No client"} · {t.route ? routeLabel(t.route, tradeVariant(t)) : t.batched_into ? "in batch" : "no route"}
             {t.prefunded ? " · pre-funded" : ""}
             {t.offramp ? " · USDT off-ramp" : ""}
             {(t.received_into || []).filter((k) => k !== "KONGAPAY").map((k) => ` · paid to ${k === "KONGAPAY_DIRECT" ? "KongaPay direct" : k === "WEMA" ? "Wema" : "Providus"}`).join("")} · {formatDate(t.value_date)}
@@ -212,9 +216,10 @@ function TradeCard({ t, expanded, onToggle, onChanged }) {
                           {f.route}
                         </span>
                       ) : (
-                        f.route
+                        routeLabel(f.route, f.variant)
                       )}
-                      {f.rail ? <span className="text-fg-secondary"> · {f.rail}</span> : null}
+                      {/* BANK always pays through Augustus: the variant's label already says so */}
+                      {f.rail && !(f.route === "A" && f.variant === "BANK") ? <span className="text-fg-secondary"> · {f.rail}</span> : null}
                     </td>
                     <td className="px-3 py-3 text-right">{rate(f.client_sell_rate)}</td>
                     <td className="px-3 py-3 text-right">{rate(f.quoted_buy_rate)}</td>

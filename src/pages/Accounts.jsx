@@ -633,7 +633,7 @@ function AugustusSettings({ c, setC, className }) {
   const tiers = (t.conversionTiers || []).map((x) => x.bps + " bps" + (x.upToUsd ? " to " + usd(x.upToUsd) : " above")).join(", ");
   return (
     <div className={className}>
-      <p className="mb-2 text-caption text-fg-secondary">Augustus National Bank (variant BANK, and D2 into the FBO programme)</p>
+      <p className="mb-2 text-caption text-fg-secondary">Augustus National Bank: route A, variant BANK (A3d off-ramp into the DDA, 10450; A4b payout), and D2 into the FBO programme (10451)</p>
       <div className="grid gap-4 md:grid-cols-2">
         <label className="block">
           <span className="mb-1 block text-caption text-fg-secondary">Live from</span>
