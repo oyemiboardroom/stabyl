@@ -433,6 +433,7 @@ async function interestIfDue() {
   if (s.interestRunAt && Date.now() - Date.parse(s.interestRunAt) < 60 * 60 * 1000) return;
   s.interestRunAt = new Date().toISOString();
   store.save();
+  await store.flush(); // claim the hour at once, so another instance's request doesn't run it too
   await interest();
 }
 

@@ -294,11 +294,27 @@ export async function livePost(journal, settings, { customerName = () => null, a
 // attempt can leave unposted lines (BC doesn't always roll a failed $batch back): lines for this
 // document (the G/L check above showed it isn't posted) and blank stubs (no account, zero amount)
 // are removed. Any other line belongs to something else, so posting stops before writing anything.
-async function clearLeftoverLines(companyGuid, batchName, documentNo) {
+// Lines of another document, or a read that fails while another post changes the batch ("JIT
+// loading of field(s) … failed"), mean a post from elsewhere is in flight: wait for it (up to ~20 s).
+async function clearLeftoverLines(companyGuid, batchName, documentNo, { tries = 8, waitMs = 2500 } = {}) {
   const base = `${customApiPath()}/companies(${companyGuid})`;
-  const { value = [] } = await bcCall(`${base}/journalLines?${filter(eq("journalBatchName", batchName))}&$select=id,documentNumber,lineNumber,accountNumber,amount`);
   const stale = (l) => l.documentNumber === documentNo || (!l.accountNumber && !Number(l.amount));
-  const foreign = value.filter((l) => !stale(l));
+  let value = [];
+  let foreign = [];
+  for (let attempt = 1; ; attempt++) {
+    try {
+      ({ value = [] } = await bcCall(`${base}/journalLines?${filter(eq("journalBatchName", batchName))}&$select=id,documentNumber,lineNumber,accountNumber,amount`));
+    } catch (e) {
+      if (attempt < tries && /JIT loading/i.test(e.message)) {
+        await sleep(waitMs);
+        continue;
+      }
+      throw e;
+    }
+    foreign = value.filter((l) => !stale(l));
+    if (!foreign.length || attempt >= tries) break;
+    await sleep(waitMs);
+  }
   if (foreign.length) {
     throw new BcError(
       `Journal batch ${batchName} already holds unposted lines (${foreign.map((l) => `${l.documentNumber} line ${l.lineNumber}`).join(", ")}). Posting would post them too: post or delete them in Business Central first.`,
@@ -313,6 +329,8 @@ async function entriesFor(journal, companyIds) {
     posted[i].length ? entryRange(d.company, d.document_no, posted[i]) : { company: d.company, document_no: d.document_no, gl_entry_from: null, gl_entry_to: null },
   );
 }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function cid() {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {

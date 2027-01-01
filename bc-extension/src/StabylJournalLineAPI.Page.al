@@ -51,6 +51,9 @@ page 50100 "Stabyl Journal Line API"
                 field(vatAmount; VATAmount) { Caption = 'VAT Amount (the engine''s tax, within Max. VAT Difference)'; }
                 field(currencyFactor; Rec."Currency Factor") { Caption = 'Currency Factor'; Editable = false; }
                 field(dimensionSetId; Rec."Dimension Set ID") { Caption = 'Dimension Set ID'; Editable = false; }
+                // Read-only (from 1.0.0.20): other extensions' fields on the line as their captions read now
+                // (e.g. MEM's entity, captioned after MEM's entity term), for diagnosing a posting check
+                field(extensionFields; ExtensionFields) { Caption = 'Extension Fields'; Editable = false; }
                 part(dimensionSetLines; "Stabyl Dim. Line API")
                 {
                     Caption = 'Dimension Set Lines';
@@ -84,9 +87,11 @@ page 50100 "Stabyl Journal Line API"
         TaxGroupCode: Code[20];
         TaxLiable: Boolean;
         VATAmount: Decimal;
+        ExtensionFields: Text;
 
     trigger OnAfterGetRecord()
     begin
+        ExtensionFields := StabylPostingMgt.DescribeExtensionFields(Rec);
         PostingDate := Rec."Posting Date";
         DocumentNo := Rec."Document No.";
         ExternalDocNo := Rec."External Document No.";

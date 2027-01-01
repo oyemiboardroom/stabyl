@@ -877,17 +877,19 @@ export async function accrueFacilityInterest({ tradeId = null, asOf = now().slic
     }
   }
   // Idle interest (P6I): one a day on the facility outstanding less what trades use that day, from the
-  // facility's disbursement date (OTC charges). Nothing until the loan is on 25010 (P0). Skipped when
-  // a trade is asked for (tradeId).
+  // facility's disbursement date (OTC charges). Skipped when a trade is asked for (tradeId). Worked
+  // out from posted journals only: nothing accrues until the loan is in Business Central on 25010
+  // (P0 or the opening balance posted). A P0 still in draft, approved or posting isn't the loan yet:
+  // accruing on it posted interest ahead of the loan and raced the P0's own post.
   if (!tradeId) {
     const from = otcCharges().facilityDisbursedOn;
     if (/^\d{4}-\d{2}-\d{2}$/.test(from || "")) {
-      const live = () => S().journals.filter((j) => inThisLedger(j) && usable(j) && LEDGER_STATUSES.includes(j.status));
+      const live = () => S().journals.filter((j) => inThisLedger(j) && j.status === "posted");
       const done = tp.idleDaysAccrued(S().journals.filter((j) => inThisLedger(j) && usable(j)));
       const { allowPostingFrom } = S().settings;
       for (let d = from > (allowPostingFrom || "") ? from : allowPostingFrom, n = 0; d <= asOf && n < 400; d = addDays(d, 1), n++) {
         if (done.has(d)) continue;
-        const x = tp.idleOn(live(), S().openings, d);
+        const x = tp.idleOn(live(), {}, d); // openings not yet posted aren't in BC
         if (!(x.idle > 0)) continue;
         let j;
         try {
@@ -3469,7 +3471,16 @@ export async function post(id, actor) {
   }
   return j;
 }
-async function sendToBc(id, actor) {
+// One post to Business Central at a time from this server: the daily interest and a user's post
+// otherwise write into the same company's journal batch at once, and each batch's post action posts
+// every line in it. (Another instance is caught in bc.js, which waits for the batch to empty.)
+let bcQueue = Promise.resolve();
+function sendToBc(id, actor) {
+  const run = bcQueue.then(() => sendToBcNow(id, actor));
+  bcQueue = run.catch(() => {});
+  return run;
+}
+async function sendToBcNow(id, actor) {
   if (!isLive()) return postSimulated(id, actor);
   const state = S();
   const j = findPostable(id);

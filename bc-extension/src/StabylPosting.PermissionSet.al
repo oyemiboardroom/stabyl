@@ -32,6 +32,7 @@ permissionset 50100 "STABYL POSTING"
         page "Stabyl Tax Detail API" = X,
         page "Stabyl VAT Posting Setup API" = X,
         page "Stabyl Tax Entry API" = X,
+        page "Stabyl Table Field API" = X,
         codeunit "Stabyl Fin. Statements" = X,
         tabledata "G/L Entry" = R,
         tabledata "G/L Account" = RM,

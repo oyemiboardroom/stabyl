@@ -808,6 +808,11 @@
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control documentNumber - Property Caption</note>
         </trans-unit>
+        <trans-unit id="Page 2922655810 - Control 3926447908 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Extension Fields</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control extensionFields - Property Caption</note>
+        </trans-unit>
         <trans-unit id="Page 2922655810 - Control 138905291 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
           <source>External Document No.</source>
           <note from="Developer" annotates="general" priority="2"></note>
@@ -887,6 +892,71 @@
           <source>VAT Prod. Posting Group</source>
           <note from="Developer" annotates="general" priority="2"></note>
           <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Journal Line API - Control vatProdPostingGroup - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Table Field</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Property EntityCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Property 631549417" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Table Fields</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Property EntitySetCaption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 3503180919 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Enabled</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control enabled - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 3144404608 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Field Caption</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control fieldCaption - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 1991025256 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Class</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control fieldClass - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 2013802911 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Field Name</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control fieldName - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 1776203787 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Field No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control fieldNumber - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 2562380990 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Type</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control fieldType - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 1624275176 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Length</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control length - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 4093699841 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Relation Field No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control relationFieldNumber - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 1422260061 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Relation Table No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control relationTableNumber - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 1686156363 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Table Name</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control tableName - Property Caption</note>
+        </trans-unit>
+        <trans-unit id="Page 4026371151 - Control 387179503 - Property 2879900210" size-unit="char" translate="yes" xml:space="preserve">
+          <source>Table No.</source>
+          <note from="Developer" annotates="general" priority="2"></note>
+          <note from="Xliff Generator" annotates="general" priority="3">Page Stabyl Table Field API - Control tableNumber - Property Caption</note>
         </trans-unit>
         <trans-unit id="Page 651882757 - Property 3446740159" size-unit="char" translate="yes" xml:space="preserve">
           <source>Tax Area</source>

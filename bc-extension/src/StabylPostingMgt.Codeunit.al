@@ -5,6 +5,8 @@ codeunit 50100 "Stabyl Posting Mgt."
     var
         CustomerDimTok: Label 'CUSTOMER', Locked = true;
         EntityCodeFieldTok: Label 'Company Code', Locked = true;
+        MemEntityFieldTok: Label 'BssiEntityID', Locked = true;
+        MemLineEntityFieldTok: Label 'Bssi Line Entity', Locked = true;
         UnknownDimValueErr: Label 'Dimension value %1 does not exist for dimension %2.', Comment = '%1 = value code, %2 = dimension code';
         OnlyGLAccountErr: Label 'accountType must be "G/L Account" (got "%1").', Comment = '%1 = account type sent';
         GenPostingTypeErr: Label 'genPostingType must be "Sale", "Purchase" or blank (got "%1").', Comment = '%1 = value sent';
@@ -107,6 +109,7 @@ codeunit 50100 "Stabyl Posting Mgt."
         TempDimSetEntry: Record "Dimension Set Entry" temporary;
         GLSetup: Record "General Ledger Setup";
         DimMgt: Codeunit DimensionManagement;
+        EntityCode: Code[20];
     begin
         GenJnlLine.Get(TemplateName, BatchName, LineNo);
         EnsureDimensionValue(DimCode, DimValueCode);
@@ -127,16 +130,25 @@ codeunit 50100 "Stabyl Posting Mgt."
             GenJnlLine.Validate("Shortcut Dimension 1 Code", DimValueCode);
             FillEntityCode(GenJnlLine, DimValueCode);
         end else begin
+            EntityCode := GenJnlLine."Shortcut Dimension 1 Code";
             GenJnlLine."Dimension Set ID" := DimMgt.GetDimensionSetID(TempDimSetEntry);
             DimMgt.UpdateGlobalDimFromDimSetID(GenJnlLine."Dimension Set ID", GenJnlLine."Shortcut Dimension 1 Code", GenJnlLine."Shortcut Dimension 2 Code");
+            // With MEM the line's dimension set as read back leaves out the entity dimension, so the
+            // rebuilt set loses COMPANY and Shortcut Dimension 1 ("Company Code") goes blank, which
+            // MEM then refuses to post. Put the entity back through the field's validation.
+            if (EntityCode <> '') and (GenJnlLine."Shortcut Dimension 1 Code" <> EntityCode) then
+                GenJnlLine.Validate("Shortcut Dimension 1 Code", EntityCode);
         end;
         GenJnlLine.Modify(true);
     end;
 
     /// <summary>
-    /// MEM's Company Code (a field another extension adds to the journal line) is the entity: the
-    /// entity dimension's value. Found by name, so this extension needn't depend on MEM; left alone
-    /// when MEM isn't installed or has already filled it.
+    /// Binary Stream MEM posts a journal line only with its entity set: "Company Code" in this
+    /// tenant, MEM's entity caption renamed to "Company". On the line that is BssiEntityID (the
+    /// batch header entity) and "Bssi Line Entity"; both take the entity dimension's value. MEM
+    /// fills them from its own journal page, not from an API insert, so they are set here. Found
+    /// by name (plus any field captioned "Company Code"), so this extension needn't depend on MEM;
+    /// a field MEM has already filled is left alone, and nothing happens where MEM isn't installed.
     /// </summary>
     local procedure FillEntityCode(var GenJnlLine: Record "Gen. Journal Line"; EntityCode: Code[20])
     var
@@ -147,11 +159,33 @@ codeunit 50100 "Stabyl Posting Mgt."
         RecRef.GetTable(GenJnlLine);
         for i := 1 to RecRef.FieldCount() do begin
             FldRef := RecRef.FieldIndex(i);
-            if (FldRef.Name = EntityCodeFieldTok) and (FldRef.Number >= 50000) then
-                if Format(FldRef.Value) = '' then begin
-                    FldRef.Validate(EntityCode);
-                    RecRef.SetTable(GenJnlLine);
-                end;
+            if (FldRef.Number >= 50000) and (FldRef.Class = FieldClass::Normal) and (FldRef.Type = FieldType::Code) then
+                if (FldRef.Name in [MemEntityFieldTok, MemLineEntityFieldTok]) or (FldRef.Caption = EntityCodeFieldTok) then
+                    if Format(FldRef.Value) = '' then
+                        FldRef.Validate(EntityCode);
+        end;
+        RecRef.SetTable(GenJnlLine);
+    end;
+
+    /// <summary>
+    /// "No. Name [Caption] = Value" for each field another extension adds to the line that has a
+    /// value, plus any field (extension or not) whose current caption mentions "Company".
+    /// </summary>
+    procedure DescribeExtensionFields(GenJnlLine: Record "Gen. Journal Line") Result: Text
+    var
+        RecRef: RecordRef;
+        FldRef: FieldRef;
+        i: Integer;
+        Value: Text;
+    begin
+        RecRef.GetTable(GenJnlLine);
+        for i := 1 to RecRef.FieldCount() do begin
+            FldRef := RecRef.FieldIndex(i);
+            if (FldRef.Class = FieldClass::Normal) and (FldRef.Number < 2000000000) then begin
+                Value := Format(FldRef.Value);
+                if ((FldRef.Number >= 50000) and not (Value in ['', '0', 'No', '0001-01-01', ' '])) or (StrPos(LowerCase(FldRef.Caption), 'company') > 0) then
+                    Result += StrSubstNo('%1 %2 [%3] = %4; ', FldRef.Number, FldRef.Name, FldRef.Caption, Value);
+            end;
         end;
     end;
 
