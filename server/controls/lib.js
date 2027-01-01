@@ -26,6 +26,7 @@ export const DEFAULT_CONTROL_SETTINGS = {
   execution_variance_alert_bps: 25, // 40190 ÷ USD volume, by route, rail and day
   route_margin_target_bps: { A: 60, "B-DIRECT": 45 }, // the pricing model, per route (B-VIA, B-INC: none yet); null drops a route's target
   fx_sanity_tolerance_usd: 100, // |79010| with PRODUCT = OTC, per company in USD
+  payout_coverage_alert_bps: 25, // a trade's backing short of its open payout by more than this, even when own money covers it
   payout_ageing_business_days: 2, // 21020 items older than T+2
   recon_item_alert_days: 5, // an unmatched line, or an item under investigation, older than this alerts
   match_date_window_days: 2, // auto-match by amount: statement and ledger dates this close

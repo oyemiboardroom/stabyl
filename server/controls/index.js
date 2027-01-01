@@ -28,6 +28,7 @@ export const CONTROLS = [
   { id: "otc.fixed_cost_allocation", name: "Fixed-cost allocation", frequency: "monthly", run: otc.fixedCostAllocation, test: "Settlement fee (C5, or the fee at C4), P7 recharging the month's P6 + P6I, Stabyl, Inc.'s recharge, markups inside their agreed ranges, and the C5T true-up in December", pass_condition: "Posted before month-end close" },
   { id: "otc.fx_sanity", name: "FX sanity", frequency: "daily", run: otc.fxSanity, test: "79010 with PRODUCT = OTC", pass_condition: "Close to zero; investigate any material balance" },
   { id: "otc.payout_ageing", name: "Payout ageing", frequency: "daily", run: otc.payoutAgeing, test: "21020 – 21023 items older than T+2", pass_condition: "Investigate and resolve" },
+  { id: "otc.payout_coverage", name: "Payout coverage", frequency: "daily", run: otc.payoutCoverage, test: "Each trade's open 21020 – 21023 vs what backs it: naira its C3 committed and not yet paid out, desk naira (10310), stablecoin, USD at the rails, LP receivables. Shortfalls vs Stabyl's own spare USD (10220, 10330, 10350, 10450). Backing isn't legal safeguarding", pass_condition: "Own spare USD covers every shortfall; alert when a trade is short by more than the limit" },
 ];
 
 export const GROUPS = {

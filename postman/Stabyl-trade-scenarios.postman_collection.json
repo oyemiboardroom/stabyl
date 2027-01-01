@@ -560,6 +560,45 @@
           }
         },
         {
+          "name": "Payout coverage: LP01's receivable backs the payout",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json().rows.flatMap((r) => r.coverage || []).find((x) => x.trade_id === pm.collectionVariables.get(\"t01\"));",
+                  "pm.test(\"USD 6,896.55 owed, backed in full by the LP\", () => pm.expect([t.open, t.backing, t.short, t.parts]).to.eql([6896.55, 6896.55, 0, { lp: 6896.55 }]));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/run/otc.payout_coverage?as_of={{d0}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "run",
+                "otc.payout_coverage"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{d0}}"
+                }
+              ]
+            }
+          }
+        },
+        {
           "name": "B2-direct LP confirms the payout",
           "event": [
             {
@@ -629,6 +668,45 @@
               ]
             },
             "description": "otc.lp_confirmed — posts to Business Central."
+          }
+        },
+        {
+          "name": "Payout coverage: nothing left open once the LP has paid",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response && pm.response.code && pm.collectionVariables.get(\"resendQueued\") !== pm.info.requestId) {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json().rows.flatMap((r) => r.coverage || []).find((x) => x.trade_id === pm.collectionVariables.get(\"t01\"));",
+                  "pm.test(\"the trade is no longer listed\", () => pm.expect(t).to.be.undefined);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/controls/run/otc.payout_coverage?as_of={{d0}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "controls",
+                "run",
+                "otc.payout_coverage"
+              ],
+              "query": [
+                {
+                  "key": "as_of",
+                  "value": "{{d0}}"
+                }
+              ]
+            }
           }
         },
         {

@@ -34,7 +34,17 @@ const otc = [
       step("C2 Client deposit", "otc.client_deposit", "d0", { trade_id: "{{t01}}", amount_ngn: 10005000 }, { checks: [["Cr 21010 NGN 10,005,000", "cr('21010')", 10005000]] }),
       step("C3 Conversion (B-direct, LP01)", "otc.conversion_executed", "d0", { trade_id: "{{t01}}", ...TEN_M, actual_buy_rate: 1435, route: "B-DIRECT", rail: "LP01" }, { checks: [["Cr 21020 USD owed", "cr('21020')", USD_TEN_M], ["Cr 40110 spread", "cr('40110')", 137933.5]] }),
       step("B1 LP paid in naira", "otc.lp_funded", "d0", { trade_id: "{{t01}}", lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 11510 USD due from LP01", "dr('11510')", USD_TEN_M]] }),
+      call("Payout coverage: LP01's receivable backs the payout", "GET", "/controls/run/otc.payout_coverage?as_of={{d0}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const t = pm.response.json().rows.flatMap((r) => r.coverage || []).find((x) => x.trade_id === pm.collectionVariables.get("t01"));
+pm.test("USD 6,896.55 owed, backed in full by the LP", () => pm.expect([t.open, t.backing, t.short, t.parts]).to.eql([6896.55, 6896.55, 0, { lp: 6896.55 }]));`,
+      }),
       step("B2-direct LP confirms the payout", "otc.lp_confirmed", "d0", { trade_id: "{{t01}}", usd_amount: USD_TEN_M, lp_fee_usd: 5, lp_code: "LP01", route: "B-DIRECT" }, { checks: [["Dr 21020", "dr('21020')", USD_TEN_M], ["LP fee to 50120", "dr('50120')", 5]] }),
+      call("Payout coverage: nothing left open once the LP has paid", "GET", "/controls/run/otc.payout_coverage?as_of={{d0}}", {
+        script: `pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const t = pm.response.json().rows.flatMap((r) => r.coverage || []).find((x) => x.trade_id === pm.collectionVariables.get("t01"));
+pm.test("the trade is no longer listed", () => pm.expect(t).to.be.undefined);`,
+      }),
       step("C4 Margin remitted", "otc.margin_remitted", "d0", { trade_id: "{{t01}}" }, { checks: [["Dr 10210 margin", "dr('10210')", 108450.75]] }),
     ],
   },

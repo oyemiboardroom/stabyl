@@ -36,7 +36,7 @@ const ENDPOINTS = [
   ["GET", "/api/v1/controls/locked-quotes", "Open C1 rate locks with no executed C3 (OTC guide §10, D3). Locks settling later than T+2 are flagged as not regular-way (FX forwards), with mtm_usd: the mark-to-market since the lock day, booked at month-end to 11910 / 79050. ?as_of=YYYY-MM-DD"],
   ["GET", "/api/v1/controls/treasury", "Treasury guide §7: Open Standard accrual vs receipt by period (paid within 30 days of month-end), OUSD wallet registration, TREASURY conversion spread and gas by partner, and the Bridge USDB cut-off. ?as_of=YYYY-MM-DD"],
   ["GET", "/api/v1/controls/cngn", "cNGN guide §9: 10324 by holder, client cNGN (10324 CLIENT vs 21110), mint and redemption receivables open over one business day, Vantage incentive by week (accrued vs 9% × balance ÷ 365 vs paid), Polytope rebate open past T+5, deposit fee vs 2 bps × deposits, and CNGN gas. ?as_of=YYYY-MM-DD"],
-  ["GET", "/api/v1/controls", "OTC daily controls (OTC guide §13): the 14 controls, their tests and pass conditions."],
+  ["GET", "/api/v1/controls", "OTC daily controls (OTC guide §13): the 14 controls of the guide and payout coverage, their tests and pass conditions."],
   ["GET", "/api/v1/controls/group/{group}?as_of=", "Results for otc-daily, otc-monthly or otc: the saved run for that date, or computed now (saved: false)."],
   ["POST", "/api/v1/controls/group/{group}/run", "Run the group for { as_of } and save the results. 201 with the run (CTL-…)."],
   ["GET", "/api/v1/controls/run/{id}?as_of=", "One control, computed now (e.g. otc.payout_liability)."],

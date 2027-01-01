@@ -2215,6 +2215,63 @@ check("matchItems finds matched, different, ledger-only and statement-only ticke
   assert.deepEqual([m.matched.length, m.different.length, m.ledger_only.length, m.statement_only.length, m.clean], [1, 1, 1, 1, false]);
 });
 
+check("payout coverage: a trade's open payout is backed step by step; the margin and other trades' surplus don't count; own spare USD covers small gaps", () => {
+  const cov = (js, extra) => runCtl(ledgerState(js, extra), "otc.payout_coverage");
+  const trade = (r, id = T) => r.rows.flatMap((x) => x.coverage || []).find((t) => t.trade_id === id);
+  const near1 = (a, b) => assert.ok(Math.abs(a - b) <= 0.011, `${a} ≈ ${b}`);
+  // C3: the committed naira at Settyl, not the margin with it
+  const atC3 = cov(posted([tradeB.deposit, tradeB.c3]));
+  assert.equal(atC3.status, "pass", JSON.stringify(atC3.rows));
+  assert.deepEqual(trade(atC3).parts, { naira: 6896.55 });
+  // B1: the LP owes it; C4 doesn't change that
+  const atB1 = cov(posted([tradeB.deposit, tradeB.c3, tradeB.b1, tradeB.c4]));
+  assert.equal(atB1.status, "pass");
+  assert.deepEqual([trade(atB1).parts, atB1.figures.lp_exposure_usd], [{ lp: 6896.55 }, { LP01: 6896.55 }]);
+  // Paid out: nothing open, and nothing to check
+  const done = cov(posted([tradeB.deposit, tradeB.c3, tradeB.b1, tradeB.b2, tradeB.c4]));
+  assert.deepEqual([done.status, trade(done)], ["pass", undefined]);
+
+  // No deposit behind the C3's naira: Settyl doesn't hold it
+  const noCash = posted([tradeB.deposit, tradeB.c3]);
+  for (const d of noCash[0].documents) if (d.company === "SETTYL") d.lines = d.lines.filter((l) => l.account_no !== "10130");
+  assert.ok(cov(noCash).rows.find((x) => x.label.startsWith("Naira committed")).pass === false);
+
+  // Route A short by a fee: covered by own money (pass within the limit, alert above it), else a fail
+  const A = { trade_id: T, route: "A", corridor: "NGN-USD" };
+  const routeA = (received) => posted([
+    tradeB.deposit,
+    ["otc.conversion_executed", { ...tradeB.c3[1], route: "A", rail: "STABYLPRO" }, "2026-12-07"],
+    ["otc.desk_funded", { ...A, kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435 }, "2026-12-07"],
+    ["otc.desk_purchase", { ...A, asset: "USDT", amount_ngn: 9896549.25, amount_received: received }, "2026-12-07"],
+  ]);
+  const funded = { openings: { "STABYL-PAY": { 10220: 1000 }, SETTYL: {}, "STABYL-INC": {} } };
+  const small = cov(routeA(6890), funded);
+  near1(trade(small).short, 6.55);
+  assert.deepEqual([small.status, trade(small).parts.stablecoin, small.figures.own_spare_usd], ["pass", 6890, 1000]);
+  const big = cov(routeA(6800), funded);
+  assert.equal(big.status, "alert", "140 bps short, covered");
+  const bare = cov(routeA(6890));
+  assert.equal(bare.status, "fail", "nothing of Stabyl's own to cover it");
+  // Another trade's surplus coin is not spare, nor backing for this one
+  const other = posted([["otc.desk_purchase", { ...A, trade_id: "TRD-OTHER", asset: "USDT", amount_ngn: 1435000, amount_received: 1000 }, "2026-12-07"]]).map((j) => ({ ...j, id: "JX" }));
+  assert.equal(cov([...routeA(6890), ...other]).status, "fail");
+
+  // Pre-funded: the LP was paid by P2, so the C3 commits no client naira
+  const pre = posted([["otc.prefunded_funding", { trade_id: T, kongapay_fee_ngn: 0, amount_ngn: 9896549.25, rate: 1435, lp_code: "LP01", route: "B-DIRECT", corridor: "NGN-USD" }, "2026-12-07"], ["otc.conversion_executed", { ...tradeB.c3[1], prefunded: true }, "2026-12-07"]]);
+  assert.deepEqual([cov(pre).status, trade(cov(pre)).parts], ["pass", { lp: 6896.55 }]);
+
+  // NGN-EUR: owed on 21022, backed in EUR at the trade's own rate, then by 11511
+  const eur = { trade_id: "T-EUR", corridor: "NGN-EUR", route: "B-DIRECT" };
+  const eurSteps = [
+    ["otc.client_deposit", { ...eur, client_id: "CL-1", amount_ngn: 8505000 }, "2026-12-07"],
+    ["otc.conversion_executed", { ...eur, client_id: "CL-1", principal_ngn: 8500000, fee_ngn: 5000, client_sell_rate: 1700, quoted_buy_rate: 1680, actual_buy_rate: 1685, rail: "LP01" }, "2026-12-07"],
+    ["otc.lp_funded", { ...eur, kongapay_fee_ngn: 0, amount_ngn: 8425000, rate: 1685, lp_code: "LP01" }, "2026-12-07"],
+  ];
+  assert.deepEqual(trade(cov(posted(eurSteps.slice(0, 2))), "T-EUR").parts, { naira: 5000 });
+  const e1 = cov(posted(eurSteps));
+  assert.deepEqual([e1.status, trade(e1, "T-EUR").currency, trade(e1, "T-EUR").parts], ["pass", "EUR", { lp: 5000 }]);
+});
+
 check("client funds: 10130 = 21010 = platform after C4; fails by the margin before C4", () => {
   const before = ledgerState(posted([tradeB.deposit, tradeB.c3, tradeB.b1]));
   const r1 = runCtl(before, "otc.client_funds");
@@ -2439,7 +2496,7 @@ check("statements are validated; saved runs need a different checker and a note 
   assert.throws(() => key(s, { type: "WALLET", account: "10999", balance: 1 }), /account must be/);
   assert.throws(() => key(s, { type: "PENDING_PAYOUTS", source: "IFX", balance: 10, items: [{ ref: "X", amount: 9 }] }), /items total/);
   const run = ctl.saveRun(s, "otc-daily", { asOf: "2026-12-09", actor: "ada" });
-  assert.equal(run.total, 14, "13 daily controls and Augustus");
+  assert.equal(run.total, 15, "13 daily controls, Augustus and payout coverage");
   assert.throws(() => ctl.signOff(s, run.id, { actor: "ada", note: "ok" }), /Maker-checker/);
   assert.throws(() => ctl.signOff(s, run.id, { actor: "tunde", note: "" }), /exception/);
   assert.equal(ctl.signOff(s, run.id, { actor: "tunde", note: "Statements to follow" }).signoff.by, "tunde");

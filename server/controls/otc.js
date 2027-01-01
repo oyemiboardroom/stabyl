@@ -687,6 +687,113 @@ export function fxSanity(cx, def) {
   return result(def, cx, rows, { tolerance_usd: tol });
 }
 
+// ── 15. Payout coverage ──────────────────────────────────────────────────────────────────────
+// If every open payout fell due today, is there enough behind it? From C3 on, the client's claim is
+// the payout owed (21020 – 21023); what backs it moves with the trade's steps. Each account's
+// balance is the trade's own lines (by trade ID), HOLDER = CLIENT (Stabyl Pro clients' money) left out.
+const BACKING = {
+  10310: "desk", 10321: "stablecoin", 10322: "stablecoin", 10323: "stablecoin", 10325: "stablecoin",
+  10330: "cash", 10350: "cash", 10450: "cash",
+  13015: "cash", // Stabyl, Inc. holds the trade's USD at Mercury (10510) and owes it to Stabyl Payments
+  11510: "lp", 11511: "lp", 11512: "lp",
+};
+const BACKING_LABEL = { naira: "Client naira at Settyl, committed to the LP or desk", desk: "Desk naira (10310)", stablecoin: "Stablecoin (10321 – 10325)", cash: "USD at the rails (10330, 10350, 10450, Mercury)", lp: "Owed by LPs (11510 – 11512), unsecured" };
+// Stabyl's own USD that can make up a shortfall
+const SPARE_ACCOUNTS = ["10220", "10330", "10350", "10450"];
+const own = (l) => l.dims?.HOLDER !== "CLIENT";
+
+export function payoutCoverage(cx, def) {
+  const limit = num(cx.settings.payout_coverage_alert_bps);
+  const usd = (amount, ccy) => (amount / (cx.rates[ccy] || 1)) * (cx.rates.USD || 1);
+  // Per trade: naira its C3s committed (USD owed × the executed rate) that A1 / B1 hasn't paid out
+  // yet, and the executed rate. The margin in the same account is Stabyl's own: not counted.
+  const naira = new Map(), rates = new Map();
+  for (const j of cx.posted) {
+    const p = j.payload || {}, id = p.trade_id || j.id;
+    if (j.event_type === C3) {
+      rates.set(id, num(p.actual_buy_rate));
+      // Pre-funded (P2): the LP or desk was paid from the facility before the C3
+      if (!(p.prefunded === true || p.prefunded === "true")) naira.set(id, r2((naira.get(id) || 0) + c3Economics(p).ngnPaid));
+    } else if (j.event_type === "otc.desk_funded" || j.event_type === "otc.lp_funded") naira.set(id, r2((naira.get(id) || 0) - num(p.amount_ngn)));
+  }
+  const held = new Map(); // trade → its backing lines
+  for (const l of linesOf(cx, SP, (x) => BACKING[x.account_no] && own(x))) {
+    const id = l.payload.trade_id || l.journal_id;
+    if (!held.has(id)) held.set(id, []);
+    held.get(id).push(l);
+  }
+
+  const rows = [], trades = [], byKind = {}, byLp = {}, used = {};
+  for (const { account, currency } of payablesInUse(cx)) {
+    const open = new Map();
+    for (const i of openPayouts(cx, account)) {
+      const t = open.get(i.key) || { ...i, open: 0 };
+      open.set(i.key, { ...t, open: r2(t.open + i.open) });
+    }
+    for (const t of open.values()) {
+      if (t.open < 0.005) continue; // paid out with nothing owed: payout ageing reports it
+      const rate = rates.get(t.key);
+      // Naira at the trade's executed rate (NGN per destination unit), anything else at the day's rate
+      const inCcy = (amt, ccy) => (ccy === currency ? amt : ccy === "NGN" && rate ? amt / rate : (amt / (cx.rates[ccy] || 1)) * (cx.rates[currency] || 1));
+      const parts = {};
+      const put = (kind, ccy, amt) => { if (amt > 0.005) parts[kind] = (parts[kind] || 0) + inCcy(amt, ccy); };
+      const committed = Math.max(0, naira.get(t.key) || 0);
+      put("naira", "NGN", committed);
+      const balances = {};
+      for (const l of held.get(t.key) || []) {
+        const k = `${l.account_no}|${l.currency}|${BACKING[l.account_no] === "lp" ? l.dims?.RAIL || "—" : ""}`;
+        balances[k] = (balances[k] || 0) + signed(l);
+      }
+      for (const [k, amt] of Object.entries(balances)) {
+        const [acct, ccy, lp] = k.split("|");
+        // Below zero: a fee on a fill already paid, met from own money
+        if (amt <= 0.005) continue;
+        put(BACKING[acct], ccy, amt);
+        if (SPARE_ACCOUNTS.includes(acct)) used[acct] = (used[acct] || 0) + usd(amt, ccy);
+        if (lp) byLp[lp] = (byLp[lp] || 0) + usd(amt, ccy);
+      }
+      for (const [k, v] of Object.entries(parts)) byKind[k] = (byKind[k] || 0) + usd(v, currency);
+      const backing = r2(Object.values(parts).reduce((s, v) => s + v, 0));
+      const short = r2(Math.max(0, t.open - backing));
+      trades.push({ ...t, trade_id: t.key, backing, short, short_bps: Math.round((short / t.open) * 100000) / 10, short_usd: usd(short, currency), committed_ngn: committed, parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, r2(v)])) });
+    }
+    const mine = trades.filter((t) => t.account === account);
+    if (currency !== "USD" && !mine.length) continue;
+    const over = mine.filter((t) => t.short > cx.settings.usd_tolerance && t.short_bps > limit);
+    const owed = r2(mine.reduce((s, t) => s + t.open, 0));
+    const short = r2(mine.reduce((s, t) => s + t.short, 0));
+    rows.push(
+      row({
+        label: `${account} open payouts vs what backs them, by trade`,
+        currency,
+        ledger: owed,
+        external: r2(owed - short), // a trade's surplus doesn't cover another's shortfall
+        external_label: "backed",
+        pass: true,
+        status: over.length ? "alert" : undefined,
+        explain: !mine.length ? "Nothing open" : over.length ? `${over.length} trade(s) short by more than ${limit} bps (${over.slice(0, 5).map((t) => t.key).join(", ")}${over.length > 5 ? ", …" : ""}): find the missing step or the loss` : short ? `Short by ${currency} ${short} in all, each trade within ${limit} bps (conversion spreads and rail fees)` : "Every open payout is backed in full",
+        coverage: mine.map(({ key, customer, client_name, source, currency, open, backing, short, short_bps, parts }) => ({ trade_id: key, client: client_name || customer, source, currency, open, backing, short, short_bps, over_limit: short_bps > limit, parts })),
+      }),
+    );
+  }
+
+  const shortUsd = r2(trades.reduce((s, t) => s + t.short_usd, 0));
+  const spare = r2(SPARE_ACCOUNTS.reduce((s, a) => s + balance(cx, SP, a, own, { opening: true }) - (used[a] || 0), 0));
+  const covered = shortUsd <= cx.settings.usd_tolerance || spare >= shortUsd;
+  rows.push(row({ label: "Shortfalls vs Stabyl's own spare USD (10220, 10330, 10350, 10450)", currency: "USD", ledger: shortUsd, external: spare, external_label: "own spare USD", pass: covered, difference: null, explain: shortUsd <= cx.settings.usd_tolerance ? "No shortfall to cover" : covered ? "Own money covers every shortfall" : `USD ${r2(shortUsd - Math.max(0, spare)).toFixed(2)} of open payouts has nothing behind it. Escalate the same day` }));
+
+  // The committed naira has to be there: client naira at Settyl beyond what is still owed on 21010
+  const committed = r2(trades.reduce((s, t) => s + t.committed_ngn, 0));
+  if (committed > 0) {
+    const free = r2(Object.values(clientNaira(cx)).reduce((s, n) => s + n, 0) + balance(cx, SP, "21010"));
+    const there = free >= committed - cx.settings.ngn_tolerance;
+    rows.push(row({ label: "Naira committed to LPs and the desk vs client naira at Settyl beyond 21010", currency: "NGN", ledger: committed, external: free, external_label: "at Settyl", pass: there, difference: null, explain: there ? "Still at Settyl; anything above it is margin to remit (C4)" : "Settyl doesn't hold the naira these trades' LPs or desk are due: post A1 / B1 if it was paid, or escalate" }));
+  }
+  const kinds = Object.entries(BACKING_LABEL).filter(([k]) => byKind[k] > 0.005);
+  for (const [k, label] of kinds) rows.push(row({ label, currency: "USD", ledger: r2(byKind[k]), status: "info", ...(k === "lp" ? { explain: Object.entries(byLp).sort((a, b) => b[1] - a[1]).map(([c, v]) => `${c} USD ${r2(v).toFixed(2)}`).join(" · ") } : {}) }));
+  return result(def, cx, rows, { figures: { shortfall_usd: shortUsd, own_spare_usd: spare, backing_usd: Object.fromEntries(kinds.map(([k]) => [k, r2(byKind[k])])), lp_exposure_usd: Object.fromEntries(Object.entries(byLp).map(([k, v]) => [k, r2(v)])) } });
+}
+
 // ── 14. Payout ageing ────────────────────────────────────────────────────────────────────────
 export function payoutAgeing(cx, def) {
   const days = cx.settings.payout_ageing_business_days;

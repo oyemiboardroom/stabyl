@@ -192,6 +192,41 @@ function ControlPanel({ r, asOf, onChange }) {
   );
 }
 
+const BACKING = { naira: "naira at Settyl", desk: "desk naira", stablecoin: "stablecoin", cash: "USD at the rail", lp: "owed by the LP" };
+// Payout coverage: each open payout, what backs it and where, the shortest first
+function Coverage({ rows }) {
+  const sorted = [...rows].sort((a, b) => b.short_bps - a.short_bps);
+  return (
+    <div className="mt-2 overflow-x-auto">
+      <table className="w-full min-w-[560px] text-caption tabular">
+        <thead className="text-fg-secondary">
+          <tr>
+            <th className="py-1 pr-2 text-left font-normal">Trade</th>
+            <th className="py-1 pr-2 text-left font-normal">Backed by</th>
+            <th className="py-1 pr-2 text-right font-normal">Owed</th>
+            <th className="py-1 pr-2 text-right font-normal">Backing</th>
+            <th className="py-1 text-right font-normal">Short</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((t) => (
+            <tr key={t.trade_id} className="border-t border-stroke-soft align-top">
+              <td className="py-1 pr-2">
+                {t.trade_id}
+                <span className="block text-fg-secondary">{[t.client, t.source].filter(Boolean).join(" · ")}</span>
+              </td>
+              <td className="py-1 pr-2 text-fg-secondary">{Object.entries(t.parts).map(([k, v]) => `${BACKING[k] || k} ${money(v, t.currency)}`).join(" · ") || "nothing"}</td>
+              <td className="py-1 pr-2 text-right">{money(t.open, t.currency)}</td>
+              <td className="py-1 pr-2 text-right">{money(t.backing, t.currency)}</td>
+              <td className={`py-1 text-right ${t.over_limit ? "text-warning-text" : ""}`}>{t.short ? `${money(t.short, t.currency)} · ${t.short_bps} bps` : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function RowView({ x, asOf, onChange }) {
   const [show, setShow] = useState(false);
   const status = x.pass === false ? "fail" : x.status === "alert" ? "alert" : x.pass === true ? "pass" : "info";
@@ -231,12 +266,18 @@ function RowView({ x, asOf, onChange }) {
           {m.different.map((d) => `${d.ref}: ledger ${d.ledger} vs ${d.statement}`).concat(m.ledger_only.map((d) => `${d.ref}: ledger only`), m.statement_only.map((d) => `${d.ref}: statement only`)).join(" · ")}
         </p>
       )}
+      {x.coverage?.length > 0 && (
+        <button type="button" onClick={() => setShow(!show)} className="mt-1.5 text-caption text-fg-brand">
+          {show ? "Hide" : "Show"} {x.coverage.length} trade{x.coverage.length > 1 ? "s" : ""}
+        </button>
+      )}
+      {show && x.coverage?.length > 0 && <Coverage rows={x.coverage} />}
       {items.length > 0 && (
         <button type="button" onClick={() => setShow(!show)} className="mt-1.5 text-caption text-fg-brand">
           {show ? "Hide" : "Show"} {items.length} item{items.length > 1 ? "s" : ""}
         </button>
       )}
-      {show && (
+      {show && items.length > 0 && (
         <div className="mt-2 overflow-x-auto">
         <table className="w-full text-caption tabular max-sm:block">
           <tbody className="max-sm:block">
