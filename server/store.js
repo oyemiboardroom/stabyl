@@ -534,6 +534,9 @@ async function tablesFlush(cfg) {
     if (whole || upsert.length || del.length) changes.tables[table] = { ...(whole ? { clear: true } : {}), upsert, delete: del };
     k[table] = new Map(rows.map((r) => [r.id, { hash: r.hash, pos: r.pos }]));
   }
+  // A BC log entry that has left the log (trimmed, or the console cleared) takes its request and
+  // response with it
+  if (!whole) for (const id of changes.tables.bc_log?.delete || []) droppedDetails.add(id);
   const details = [...pendingDetails];
   const dropped = [...droppedDetails].filter((id) => !pendingDetails.has(id));
   if (details.length || dropped.length) changes.tables.bc_details = { upsert: details.map(([id, d]) => ({ id, pos: 0, data: d })), delete: dropped };
