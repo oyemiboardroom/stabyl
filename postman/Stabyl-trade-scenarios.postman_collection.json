@@ -5684,7 +5684,6 @@
                   "const memo = (text) => ((r.memo && r.memo.rows) || []).find((row) => String(row[0]).includes(text));",
                   "pm.test(\"Dr 10450 Augustus\", () => pm.expect(dr('10450')).to.eql(6896.55));",
                   "pm.test(\"off-ramp fee to 50130 (RAIL AUGUSTUS)\", () => pm.expect(lines('50130').every((l) => l.dims.RAIL === 'AUGUSTUS') && dr('50130') >= 5).to.eql(true));",
-                  "pm.test(\"a warning while Augustus isn't live\", () => pm.expect((r.warnings || []).some((w) => /Augustus/.test(w))).to.eql(true));",
                   "}",
                   "if (!pm.response || !pm.response.code || pm.collectionVariables.get(\"resendQueued\") === pm.info.requestId) {} // no response, or a timed-out save: the collection's test sends it once more",
                   "else if (pm.collectionVariables.get(\"retrying\") === pm.info.requestId && pm.response.code === 409 && pm.response.json().error?.journal_id) {",

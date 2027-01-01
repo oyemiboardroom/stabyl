@@ -3239,6 +3239,21 @@ check("facility control: 25010 holds the facility (P0) less repayments; the mont
   assert.match(short.rows.find((x) => x.label.startsWith("25010 holds")).explain, /book the disbursement \(P0/);
 });
 
+check("Augustus fees carry no GST: 50110 set to CA-GST5 for other suppliers leaves the AU3 and AU4 fees whole, tagged CA-EXEMPT", () => {
+  const gst = { "STABYL-PAY": { "50110": "CA-GST5" } };
+  const b = (event_type, payload, value_date) => buildJournal({ event_type, external_id: "T", value_date, payload }, { ...ctx, taxDefaults: gst }).documents[0];
+  const au4 = b("augustus.fbo_account_fees", { period: "2027-06", accounts_opened: 10, accounts_open: 50 }, "2027-06-30");
+  assert.equal(line(au4, "50110").debit, 70, "10 × $2 + 50 × $1, no 5/105 carved out");
+  assert.equal(line(au4, "50110").tax_code, "CA-EXEMPT");
+  assert.ok(!line(au4, "11950"), "no GST receivable");
+  const au3 = b("augustus.txn_fee_discount", { period: "2027-06", prior_avg_adb_usd: 6000000, rail_fees_usd: 100, conversion_fees_usd: 300 }, "2027-06-30");
+  assert.equal(line(au3, "50110").credit, 5);
+  assert.equal(line(au3, "50130").credit, 15);
+  // Another supplier's fee on 50110 still takes the account's GST default
+  const other = buildJournal({ event_type: "manual.journal", external_id: "T", value_date: "2026-12-09", payload: { company: "STABYL-PAY", product: "OTC", narration: "fee", lines: [{ account_no: "50110", debit: 105, currency: "USD" }, { account_no: "10220", credit: 105, currency: "USD", dims: { HOLDER: "OWN" } }] } }, { ...ctx, taxDefaults: gst }).documents[0];
+  assert.equal(line(other, "50110").debit, 100, "GST 5 carved out of 105");
+});
+
 check("opening balances (OB): one document per company against 30010; an NGN account in a USD company keeps the opening's LCY", () => {
   const j = build("opening.balances", {
     as_of: "2026-11-01",

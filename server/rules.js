@@ -134,6 +134,10 @@ export const kongapayPayoutFee = (date, schedule = OTC_CHARGE_DEFAULTS.kongapayF
 const devFeeOf = (p, ctx, usd) => (p.developer_fee !== undefined && p.developer_fee !== null && p.developer_fee !== "" ? r2(num(p.developer_fee)) : r2((usd * num(p.developer_fee_bps, num(chargesOf(ctx).onrampDeveloperFeeBps))) / 10000));
 const facilityRateOf = (p, ctx) => num(p.rate_pa, num(chargesOf(ctx).facilityRatePct) / 100);
 const bridgeScheduleOf = (ctx) => (Array.isArray(ctx?.charges?.bridgeFeeSchedule) && ctx.charges.bridgeFeeSchedule.length ? ctx.charges.bridgeFeeSchedule : BRIDGE_FEE_SCHEDULE);
+// Augustus's fees carry no GST/HST: a US bank, a non-resident that doesn't charge it, and bank fees
+// are exempt financial services (ETA Sch. V Part VII). Tagged exempt, so an account's tax default
+// (50110 can be CA-GST5 for other suppliers) doesn't carve GST out of a fee that had none.
+const AUGUSTUS_FEE = { tax_code: "CA-EXEMPT" };
 const augustusScheduleOf = (ctx) => (Array.isArray(ctx?.charges?.augustusFeeSchedule) && ctx.charges.augustusFeeSchedule.length ? ctx.charges.augustusFeeSchedule : AUGUSTUS_FEE_SCHEDULE);
 // Augustus: warns while the bank has no final approval (augustusLiveFrom unset) or before that day
 export const augustusLiveOn = (ctx) => {
@@ -1767,7 +1771,7 @@ export const RULES = [
       const feeRows = [];
       const fee = (acct, amt, label) => {
         if (!(amt > 0)) return;
-        lines.push(L(acct, "D", "USD", amt, {}, label), L("10450", "C", "USD", amt, { HOLDER: "OWN" }, `${label} (debited by Augustus)`));
+        lines.push(L(acct, "D", "USD", amt, {}, label, AUGUSTUS_FEE), L("10450", "C", "USD", amt, { HOLDER: "OWN" }, `${label} (debited by Augustus)`));
         feeRows.push([`${label} (${acct})`, amt, "USD"]);
       };
       if (overridden) fee("50130", r2(num(p.fee_usd)), "Augustus off-ramp fee");
@@ -1806,7 +1810,7 @@ export const RULES = [
       const rail = augustusRailOf(p);
       const fee = augustusFee(p, ctx, { kind: "RAIL_OUT", rail, usd });
       const lines = [...payoutDebit(p, usd, `Payout to ${p.beneficiary || "beneficiary"} (A · Augustus, ${rail})`, ctx), L("10450", "C", "USD", usd, { HOLDER: "OWN" }, `Augustus payout (${rail})`)];
-      if (fee.total > 0) lines.push(L("50110", "D", "USD", fee.total, {}, `Augustus ${rail} payout fee`), L("10450", "C", "USD", fee.total, { HOLDER: "OWN" }, `Augustus ${rail} fee (debited)`));
+      if (fee.total > 0) lines.push(L("50110", "D", "USD", fee.total, {}, `Augustus ${rail} payout fee`, AUGUSTUS_FEE), L("10450", "C", "USD", fee.total, { HOLDER: "OWN" }, `Augustus ${rail} fee (debited)`));
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "AUGUSTUS" },
         documents: [{ company: "STABYL-PAY", lines }],
@@ -2641,7 +2645,7 @@ export const RULES = [
       if (!(total > 0)) throw new Error(`No Augustus platform fee to post for ${p.period}: ${f.note}`);
       return {
         common: { PRODUCT: "TREASURY", RAIL: "AUGUSTUS" },
-        documents: [{ company: "STABYL-PAY", lines: [L("61030", "D", "USD", total, {}, `Augustus platform fee ${p.period}`), L("10450", "C", "USD", total, { HOLDER: "OWN" }, `Augustus platform fee ${p.period} (debited)`)] }],
+        documents: [{ company: "STABYL-PAY", lines: [L("61030", "D", "USD", total, {}, `Augustus platform fee ${p.period}`, AUGUSTUS_FEE), L("10450", "C", "USD", total, { HOLDER: "OWN" }, `Augustus platform fee ${p.period} (debited)`)] }],
         headline: { amount: total, currency: "USD", counterparty: "Augustus" },
         memo: { title: `Augustus platform fee ${p.period}`, rows: [["Platform fee", f.gross, "USD"], [`Deposit tier from USD ${num(tier.fromUsd)}: discount`, -f.discount, "USD"], ["Fee (Schedule A)", f.total, "USD"], ...(given ? [["Posted from the statement (fee_usd)", total, "USD"]] : [])] },
         warnings: [...augustusWarnings(ctx, "the platform fee"), ...(given && Math.abs(total - f.total) > 0.005 ? [`The statement's fee ${total.toFixed(2)} differs from Schedule A's ${f.total.toFixed(2)} (${f.note})`] : [])],
@@ -2717,8 +2721,8 @@ export const RULES = [
       const railPart = base > 0 ? r2((total * railFees) / base) : total;
       const convPart = r2(total - railPart);
       const lines = [L("10450", "D", "USD", total, { HOLDER: "OWN" }, `Augustus fee discount ${p.period}`)];
-      if (railPart > 0) lines.push(L("50110", "C", "USD", railPart, {}, `Augustus rail-fee discount ${p.period} (${pctOff}%)`));
-      if (convPart > 0) lines.push(L("50130", "C", "USD", convPart, {}, `Augustus conversion-fee discount ${p.period} (${pctOff}%)`));
+      if (railPart > 0) lines.push(L("50110", "C", "USD", railPart, {}, `Augustus rail-fee discount ${p.period} (${pctOff}%)`, AUGUSTUS_FEE));
+      if (convPart > 0) lines.push(L("50130", "C", "USD", convPart, {}, `Augustus conversion-fee discount ${p.period} (${pctOff}%)`, AUGUSTUS_FEE));
       return {
         common: { PRODUCT: "TREASURY", RAIL: "AUGUSTUS" },
         documents: [{ company: "STABYL-PAY", lines }],
@@ -2747,7 +2751,7 @@ export const RULES = [
       if (!(total > 0)) throw new Error(`No Augustus FBO account fees for ${p.period}: no accounts opened or open`);
       return {
         common: { PRODUCT: "TREASURY", RAIL: "AUGUSTUS" },
-        documents: [{ company: "STABYL-PAY", lines: [L("50110", "D", "USD", total, {}, `Augustus FBO account fees ${p.period}`), L("10450", "C", "USD", total, { HOLDER: "OWN" }, `Augustus FBO account fees ${p.period} (debited)`)] }],
+        documents: [{ company: "STABYL-PAY", lines: [L("50110", "D", "USD", total, {}, `Augustus FBO account fees ${p.period}`, AUGUSTUS_FEE), L("10450", "C", "USD", total, { HOLDER: "OWN" }, `Augustus FBO account fees ${p.period} (debited)`)] }],
         headline: { amount: total, currency: "USD", counterparty: "Augustus" },
         memo: { title: `Augustus FBO account fees ${p.period}`, rows: [["Issuance", f.issuance, "USD"], ["Maintenance", f.maintenance, "USD"], ...(stated ? [["Posted from the statement (fee_usd)", total, "USD"]] : [])] },
         warnings: augustusWarnings(ctx, "the account fees"),
@@ -2808,7 +2812,7 @@ export const RULES = [
               L(acct, "D", "USD", amt, { HOLDER: "CLIENT" }, `Client USD deposit (${via === "AUGUSTUS" ? "Augustus FBO" : "Bridge"})`),
               L("21110", "C", "USD", amt, { ASSET: "USD" }, "Client balance – USD"),
               ...(fee ? bridgeFeeLines(fee, {}, "Bridge virtual-account deposit fee") : []),
-              ...(aug?.total > 0 ? [L("50110", "D", "USD", aug.total, { RAIL: "AUGUSTUS" }, "Augustus incoming rail fee"), L("10450", "C", "USD", aug.total, { HOLDER: "OWN" }, "Augustus fee (debited from Stabyl's own account)")] : []),
+              ...(aug?.total > 0 ? [L("50110", "D", "USD", aug.total, { RAIL: "AUGUSTUS" }, "Augustus incoming rail fee", AUGUSTUS_FEE), L("10450", "C", "USD", aug.total, { HOLDER: "OWN" }, "Augustus fee (debited from Stabyl's own account)")] : []),
             ],
           },
         ],
