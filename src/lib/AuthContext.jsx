@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, getToken, setToken } from "@/lib/api";
+import { clearApiCache } from "@/lib/useApi";
 
 // The signed-in user (GET /auth/me), and sign-in / sign-out. user is undefined while loading and
 // null when signed out.
@@ -32,6 +33,7 @@ export function AuthProvider({ children }) {
   async function login(username, password) {
     const res = await api("/auth/login", { method: "POST", body: { username, password } });
     setToken(res.token);
+    clearApiCache();
     setUser(res.user);
     return res.user;
   }
@@ -42,6 +44,7 @@ export function AuthProvider({ children }) {
   }
   function logout() {
     setToken(null);
+    clearApiCache(); // the next person to sign in here doesn't see this one's pages
     setUser(null);
   }
   const can = (perm) => !!user?.perms?.includes(perm);

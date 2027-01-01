@@ -27,7 +27,14 @@ apart: the deployment uses `default` and the local dev server uses `local`.
 - **Writes.** Each write sends only the records that changed since the last load or write,
   through `stabyl_apply` in one transaction. Approving a journal sends about 3 KB. The old
   layout sent the whole state, about 1.8 MB.
-- **Loads.** A load reads everything in one call, `stabyl_load`.
+- **Loads.** A cold start reads every table in parallel with plain selects.
+- **Reloads.** When another instance has written, a reload fetches only the rows changed since the
+  last load, less a one-minute margin, plus each table's row count to catch deletions. An
+  earlier version read everything through `stabyl_load`, which built one 4 MB value in the
+  database and ran into Supabase's 8-second statement timeout when several instances loaded at
+  once. It's still there for SQL use; the server no longer calls it.
+- **Positions.** A record keeps its stored position while the order allows, so adding a BC log
+  entry and trimming the oldest rewrites no other row.
 - **Freshness.** Each request compares `stabyl_meta.rev` and reloads only if another instance
   has written since.
 - **Concurrency.** Two instances changing different records no longer overwrite each other. The

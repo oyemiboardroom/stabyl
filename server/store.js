@@ -1,7 +1,8 @@
 // State store: the whole console state is one JSON object, in memory.
 // STABYL_STORE=tables (with Supabase) keeps it in one table per collection, one row per record
 // (supabase/stabyl-tables.sql): each write sends only the records that changed, in one
-// transaction (stabyl_apply), and a load reads everything in one call (stabyl_load). Otherwise,
+// transaction (stabyl_apply); a load reads the tables in parallel, and a reload only the rows
+// changed since. Otherwise,
 // Bulky details only one screen reads (each Business Central request and response) are kept out of
 // it, in rows of their own (id "<state id>:bc:<log id>", or files under data/bc/): every write
 // uploads the whole state, and every instance that is behind downloads it.
@@ -17,7 +18,8 @@ import { DEFAULT_RATES } from "./domain.js";
 // On Vercel without Supabase the deployment is read-only: keep the data in /tmp, which lasts only
 // as long as the function instance (a cold start re-seeds).
 const ON_VERCEL = !!process.env.VERCEL;
-const DIR = ON_VERCEL ? "/tmp/stabyl-data" : path.join(path.dirname(fileURLToPath(import.meta.url)), "data");
+// STABYL_DATA_DIR: another folder for the file store (a scratch copy for load tests)
+const DIR = process.env.STABYL_DATA_DIR || (ON_VERCEL ? "/tmp/stabyl-data" : path.join(path.dirname(fileURLToPath(import.meta.url)), "data"));
 const FILE = path.join(DIR, "db.json");
 
 export function emptyState() {
@@ -52,6 +54,7 @@ let timer = null;
 let dirty = false; // changed since the last write
 let rev = null; // revision of the Supabase row we hold
 let writing = Promise.resolve();
+let loadShared = null; // a table load or rev check in flight, shared by the requests waiting on it
 
 // Read lazily: bcConfig.js loads .env after this module is imported.
 function supabase() {
@@ -125,15 +128,20 @@ export async function load({ fresh = false } = {}) {
   }
   if (state && (!fresh || dirty)) return state;
   if (tablesMode()) {
-    if (state && (await tablesRev(cfg)) === rev) return state;
-    const got = await tablesLoad(cfg);
-    if (got) adopt(got);
-    else {
-      state = null;
-      rev = null;
-      known = null;
-    }
-    return state;
+    // Requests that arrive together (a page asks for several things at once) share one check
+    return (loadShared ||= (async () => {
+      if (state && (await tablesRev(cfg)) === rev) return state;
+      const got = await tablesLoad(cfg);
+      if (dirty) return state; // changed here while loading: keep this instance's changes
+      if (got) adopt(got);
+      else {
+        state = null;
+        rev = null;
+        known = null;
+        loaded = null;
+      }
+      return state;
+    })().finally(() => (loadShared = null)));
   }
   const id = `id=eq.${encodeURIComponent(cfg.id)}`;
   if (state) {
@@ -354,43 +362,118 @@ async function tablesRev(cfg) {
   const [row] = await readOnce("rev check", () => rest(cfg, `stabyl_meta?state_id=eq.${encodeURIComponent(cfg.id)}&select=rev`));
   return row?.rev ?? null;
 }
+// The whole state, read table by table in parallel (plain selects: cheap for the database, unlike
+// building one 4 MB value). With prev (the last load), only rows changed since then are fetched,
+// and a table's ids only when its row count says something was deleted. Every write changes
+// stabyl_meta.rev in its transaction: a rev that moved during the reads means a write landed
+// in between, so the reads are done again.
+const PAGE = 1000; // Supabase answers at most 1000 rows a request
+const SINCE_MARGIN_MS = 60000; // updated_at is a transaction's start: re-read a minute back
+async function restWithCount(cfg, q) {
+  const res = await fetch(`${cfg.url}/rest/v1/${q}`, { signal: AbortSignal.timeout(30000), headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, Prefer: "count=exact" } });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`Supabase GET ${q.split("?")[0]}: ${res.status} ${text}`);
+  const total = Number((res.headers.get("content-range") || "").split("/")[1]);
+  return { rows: text ? JSON.parse(text) : [], total: Number.isFinite(total) ? total : null, date: res.headers.get("date") };
+}
+async function selectRows(cfg, table, { since = null, select = "id,pos,data,updated_at" } = {}) {
+  const base = `stabyl_${table}?state_id=eq.${encodeURIComponent(cfg.id)}&select=${select}${since ? `&updated_at=gt.${encodeURIComponent(since)}` : ""}&order=pos,id`;
+  const rows = [];
+  let total = null;
+  for (let from = 0; ; from += PAGE) {
+    const page = await restWithCount(cfg, `${base}&limit=${PAGE}&offset=${from}`);
+    rows.push(...page.rows);
+    total = page.total;
+    if (page.rows.length < PAGE) break;
+  }
+  return { rows, total };
+}
+async function readTable(cfg, table, prev, at) {
+  if (!prev || !at) {
+    const { rows } = await selectRows(cfg, table);
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+  const since = new Date(at - SINCE_MARGIN_MS).toISOString();
+  const changed = await selectRows(cfg, table, { since });
+  const map = new Map(prev);
+  for (const r of changed.rows) map.set(r.id, r);
+  // count=exact on the changed-rows query counts only those: ask for the table's own count
+  const { total } = await restWithCount(cfg, `stabyl_${table}?state_id=eq.${encodeURIComponent(cfg.id)}&select=id&limit=1`);
+  if (total != null && total !== map.size) {
+    const { rows } = await selectRows(cfg, table, { select: "id" });
+    const ids = new Set(rows.map((r) => r.id));
+    for (const id of [...map.keys()]) if (!ids.has(id)) map.delete(id);
+  }
+  return map;
+}
+// at: the server's clock when the load began (its Date header); the next load reads rows
+// changed since then, less the margin
+let loaded = null; // the last load: { rev, meta, at, rows: { <table>: Map(id -> { id, pos, data, updated_at }) } }
+async function fetchState(cfg, prev) {
+  for (let attempt = 1; ; attempt++) {
+    const first = await restWithCount(cfg, `stabyl_meta?state_id=eq.${encodeURIComponent(cfg.id)}&select=data,rev`);
+    const head = first.rows[0];
+    if (!head) return null;
+    const at = Date.parse(first.date) || null;
+    const rows = {};
+    await Promise.all(Object.values(COLLECTIONS).map(async ({ table }) => (rows[table] = await readTable(cfg, table, prev?.rows?.[table], prev?.at))));
+    const [after] = await rest(cfg, `stabyl_meta?state_id=eq.${encodeURIComponent(cfg.id)}&select=rev`);
+    if (after?.rev === head.rev || attempt >= 3) return { rev: head.rev, meta: head.data, at, rows };
+  }
+}
 async function tablesLoad(cfg) {
-  return readOnce("load", () => rest(cfg, "rpc/stabyl_load", { method: "POST", body: JSON.stringify({ p_state: cfg.id }) }));
+  return readOnce("load", () => fetchState(cfg, loaded));
 }
 
-// A record's row id: its own id, else a hash of its content; a repeat gets #2, #3...
-function rowsOf(key, arr) {
+// A record's row id: its own id, else a hash of its content; a repeat gets #2, #3. pos orders
+// the rows: a record keeps the pos it had (prevPos) while the order allows, so adding one at
+// either end, or trimming the oldest, rewrites no other row.
+function rowsOf(key, arr, prevPos = new Map()) {
   const { newestFirst, object } = COLLECTIONS[key];
-  if (object) return Object.entries(arr || {}).map(([id, data], pos) => ({ id, pos, data, hash: digest(`${pos}|${JSON.stringify(data)}`) }));
-  const seen = new Map();
-  return (arr || []).map((r, i) => {
-    const text = JSON.stringify(r);
-    let id = r && typeof r === "object" && r.id != null ? String(r.id) : `h:${digest(text).slice(0, 16)}`;
-    const n = (seen.get(id) || 0) + 1;
-    seen.set(id, n);
-    if (n > 1) id = `${id}#${n}`;
-    const pos = newestFirst ? arr.length - 1 - i : i;
-    return { id, pos, data: r, hash: digest(`${pos}|${text}`) };
-  });
+  const items = object
+    ? Object.entries(arr || {}).map(([id, data]) => ({ id, data, text: JSON.stringify(data) }))
+    : (() => {
+        const seen = new Map();
+        return (arr || []).map((r) => {
+          const text = JSON.stringify(r);
+          let id = r && typeof r === "object" && r.id != null ? String(r.id) : `h:${digest(text).slice(0, 16)}`;
+          const n = (seen.get(id) || 0) + 1;
+          seen.set(id, n);
+          if (n > 1) id = `${id}#${n}`;
+          return { id, data: r, text };
+        });
+      })();
+  // Oldest first: a newest-first collection is walked from its end
+  const order = !object && newestFirst ? [...items].reverse() : items;
+  let last = -1;
+  for (const it of order) {
+    const p = prevPos.get(it.id);
+    it.pos = p != null && p > last ? p : last + 1;
+    last = it.pos;
+  }
+  return items.map(({ id, pos, data, text }) => ({ id, pos, data, hash: digest(`${pos}|${text}`) }));
 }
 const metaOf = (st) => Object.fromEntries(Object.entries(st).filter(([k]) => !COLLECTIONS[k]));
+const posOf = (table) => new Map([...(known?.[table] || new Map())].map(([id, v]) => [id, v.pos]));
 
-// Rebuild the state from stabyl_load's answer, and remember what the tables hold
+// Rebuild the state from a load, and remember what the tables hold
 function adopt(got) {
   const next = { ...got.meta };
   const k = { meta: digest(JSON.stringify(got.meta)) };
   for (const [key, { table, newestFirst, object }] of Object.entries(COLLECTIONS)) {
-    const rows = got.tables?.[table] || [];
+    const rows = [...got.rows[table].values()].sort((a, b) => a.pos - b.pos || (a.id < b.id ? -1 : 1));
     if (object) next[key] = Object.fromEntries(rows.map((r) => [r.id, r.data]));
     else {
       const arr = rows.map((r) => r.data);
       next[key] = newestFirst ? arr.reverse() : arr;
     }
-    k[table] = new Map(rowsOf(key, next[key]).map((r) => [r.id, r.hash]));
+    const stored = new Map(rows.map((r) => [r.id, Number(r.pos)]));
+    k[table] = new Map(rowsOf(key, next[key], stored).map((r) => [r.id, { hash: r.hash, pos: r.pos }]));
   }
   state = next;
   rev = got.rev;
   known = k;
+  loaded = got;
   dirty = false;
 }
 
@@ -402,13 +485,13 @@ async function tablesFlush(cfg) {
   const k = { meta: digest(JSON.stringify(metaOf(state))) };
   if (whole || k.meta !== known.meta) changes.meta = metaOf(state);
   for (const [key, { table }] of Object.entries(COLLECTIONS)) {
-    const rows = rowsOf(key, state[key]);
+    const rows = rowsOf(key, state[key], whole ? new Map() : posOf(table));
     const before = whole ? new Map() : known[table];
-    const upsert = rows.filter((r) => before.get(r.id) !== r.hash).map(({ id, pos, data }) => ({ id, pos, data }));
+    const upsert = rows.filter((r) => before.get(r.id)?.hash !== r.hash).map(({ id, pos, data }) => ({ id, pos, data }));
     const ids = new Set(rows.map((r) => r.id));
     const del = whole ? [] : [...before.keys()].filter((id) => !ids.has(id));
     if (whole || upsert.length || del.length) changes.tables[table] = { ...(whole ? { clear: true } : {}), upsert, delete: del };
-    k[table] = new Map(rows.map((r) => [r.id, r.hash]));
+    k[table] = new Map(rows.map((r) => [r.id, { hash: r.hash, pos: r.pos }]));
   }
   const details = [...pendingDetails];
   const dropped = [...droppedDetails].filter((id) => !pendingDetails.has(id));
@@ -435,6 +518,11 @@ export async function writeTables(cfg, whole, details = []) {
   await rest(cfg, "rpc/stabyl_apply", { method: "POST", body: JSON.stringify({ p_state: cfg.id, p_changes: changes }) });
   return changes;
 }
+// A whole state as stabyl_load gives it ({ rev, meta, tables: { <table>: [{ id, pos, data }] } }), or null
 export async function readTables(cfg) {
-  return tablesLoad(cfg);
+  const got = await fetchState(cfg, null);
+  if (!got) return null;
+  const tables = {};
+  for (const [t, m] of Object.entries(got.rows)) tables[t] = [...m.values()].sort((a, b) => a.pos - b.pos || (a.id < b.id ? -1 : 1)).map(({ id, pos, data }) => ({ id, pos, data }));
+  return { rev: got.rev, meta: got.meta, tables };
 }

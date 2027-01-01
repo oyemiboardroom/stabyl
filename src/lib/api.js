@@ -26,6 +26,8 @@ export async function api(path, { method = "GET", body } = {}) {
     err.data = data;
     throw err;
   }
+  // A change: reads already in flight may predate it (useApi.js stops sharing them)
+  if (method !== "GET") window.dispatchEvent(new Event("stabyl:changed"));
   return data;
 }
 
