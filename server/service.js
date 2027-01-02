@@ -15,6 +15,7 @@ import { setTaxDefaults, taxDefaultsOf, taxDefaultsView, taxReport as buildTaxRe
 import { taxReconciliation as buildTaxReconciliation } from "./controls/tax.js";
 import { clientProfitability as buildClientProfitability } from "./clientProfitability.js";
 import * as tp from "./transferPricing.js";
+import { AUGUSTUS_RAILS } from "./augustusFees.js";
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const now = () => new Date().toISOString();
@@ -643,6 +644,18 @@ function resolvePayout(event, excludeId) {
     const cp = fillPayload(c3, live); // a re-routed fill returns to, and pays from, its Route B leg
     for (const k of ["route", "variant", "corridor", "client_id", "client_name"]) if ((p[k] === undefined || p[k] === null || p[k] === "") && cp[k]) p[k] = cp[k];
     if (!p.lp_code && p.route === "B-DIRECT" && /^LP\d+$/.test(cp.rail || "")) p.lp_code = cp.rail;
+    // Route A, variant BANK: a return (R1) comes back on the rail the payout went out on (an ACH
+    // return costs USD 30 at Augustus; other rails' returns are free), and a re-send (R2) goes out
+    // on it again. Left out, payment_rail is the fill's latest Augustus payout's (A4b, or an
+    // earlier R2), FEDWIRE when that one named none.
+    if (!hasValue(p.payment_rail) && String(p.route || "") === "A" && variantOf(cp) === "BANK") {
+      const fill = Number(p.fill_seq) || 1;
+      const out = live
+        .filter((j) => ["otc.bank_payout", "otc.payout_resent"].includes(j.event_type) && j.payload?.trade_id === p.trade_id && (Number(j.payload?.fill_seq) || 1) === fill)
+        .sort((a, b) => jrnNo(a.id) - jrnNo(b.id))
+        .at(-1);
+      if (out) p.payment_rail = out.payload?.payment_rail || "FEDWIRE";
+    }
   }
   if (c3 && usd) {
     const cp = c3.payload;
@@ -2548,15 +2561,20 @@ export function augustusMonthFees(journals, period) {
 function resolveAugustus(event, excludeId) {
   const t = event.event_type;
   const out = { errors: [], mtd: 0, derived: null };
-  const isOfframp = t === "otc.bank_offramp";
-  if (!isOfframp && !AUGUSTUS_MONTHLY.includes(t)) return out;
+  // A conversion at Augustus: an off-ramp (A3d) or an on-ramp (D6 through Augustus). Schedule A
+  // prices both on the same tiers, on the month's conversion volume before this one.
+  const augustusOnramp = (j) => j.event_type === "pro.bridge_va_onramp" && String(j.payload?.provider || "").toUpperCase() === "AUGUSTUS";
+  const isConversion = t === "otc.bank_offramp" || augustusOnramp(event);
+  if (!isConversion && !AUGUSTUS_MONTHLY.includes(t)) return out;
   const live = liveJournals(excludeId);
   const p = { ...(event.payload || {}) };
-  if (isOfframp) {
+  if (isConversion) {
     const date = String(event.value_date || "");
     const before = (j) => String(j.value_date) < date || (String(j.value_date) === date && (!excludeId || jrnNo(j.id) < jrnNo(excludeId)));
-    const mine = live.filter((j) => j.event_type === "otc.bank_offramp" && String(j.value_date).slice(0, 7) === date.slice(0, 7) && before(j));
-    out.mtd = r2(usdLines(mine, (l) => l.account_no === "10450" && l.debit > 0).reduce((x, l) => x + Number(l.amount_fcy || 0), 0));
+    const inMonth = live.filter((j) => String(j.value_date).slice(0, 7) === date.slice(0, 7) && before(j));
+    const offramped = usdLines(inMonth.filter((j) => j.event_type === "otc.bank_offramp"), (l) => l.account_no === "10450" && l.debit > 0).reduce((x, l) => x + Number(l.amount_fcy || 0), 0);
+    const onramped = inMonth.filter(augustusOnramp).reduce((x, j) => x + ngn(j.payload?.usd_deposited), 0);
+    out.mtd = r2(offramped + onramped);
     return out;
   }
   if (!/^\d{4}-\d{2}$/.test(p.period || "")) return out;
@@ -3944,7 +3962,7 @@ export function clientFunds() {
 }
 
 // Stabyl Pro credit trades (Pro guide §8): 11710 open by customer and asset, oldest unfunded trade
-// first (FIFO). Overdue past the credit terms (Rates & BC: creditTermsHours, 48 hours by default).
+// first (FIFO). Overdue past the credit terms (Settings: creditTermsHours, 48 hours by default).
 function creditTrades(asOf = now().slice(0, 10)) {
   const lots = new Map();
   const posted = S().journals.filter((j) => j.status === "posted" && inThisLedger(j)).sort((a, b) => String(a.value_date).localeCompare(String(b.value_date)));
@@ -4840,7 +4858,7 @@ export function signOffControlRun(id, actor, note) {
   store.save();
   return run;
 }
-// OTC charges (Accounts → Rates & BC): KongaPay payout fee schedule, recharge markups and Settyl's
+// OTC charges (Settings → OTC charges, Bridge & Augustus, Transfer pricing): KongaPay payout fee schedule, recharge markups and Settyl's
 // monthly service fee. Stored in settings.otcCharges; a value missing there uses the default.
 export const otcCharges = (state = S()) => {
   const c = state.settings?.otcCharges || {};
@@ -5036,9 +5054,26 @@ export function otcChargesPut(body, actor = null) {
       for (const k of ["achReturnUsd", "conversionMinUsd", "platformFeeUsd", "platformWaiverMonths", "minimumDepositUsd", "minimumBreachDays", "clientRateSpreadPct"])
         if (r[k] !== undefined && !(Number.isFinite(Number(r[k])) && Number(r[k]) >= 0)) throw new ApiError(400, `Augustus ${k} (${r.from}) must be zero or more`);
       for (const k of ["railInUsd", "railOutUsd"])
-        for (const [rail, v] of Object.entries(r[k] || {})) if (!(Number.isFinite(Number(v)) && Number(v) >= 0)) throw new ApiError(400, `Augustus ${k}.${rail} (${r.from}) must be zero or more`);
+        for (const [rail, v] of Object.entries(r[k] || {})) {
+          if (!AUGUSTUS_RAILS.includes(rail)) throw new ApiError(400, `Augustus ${k}.${rail} (${r.from}): the rails are ${AUGUSTUS_RAILS.join(", ")}`);
+          if (v !== "" && v !== null && !(Number.isFinite(Number(v)) && Number(v) >= 0)) throw new ApiError(400, `Augustus ${k}.${rail} (${r.from}) must be zero or more`);
+        }
+      for (const k of ["railInWaived", "railOutWaived", "onchainFeeOnOfframp"])
+        if (r[k] !== undefined && typeof r[k] !== "boolean") throw new ApiError(400, `Augustus ${k} (${r.from}) must be true or false`);
     }
-    next.augustusFeeSchedule = rows.map((r) => JSON.parse(JSON.stringify(r)));
+    // Blank cells carry the earlier entry's value forward (termsOn merges entries in date order):
+    // they're left out, and the rest stored as numbers
+    const NUMERIC = ["achReturnUsd", "conversionMinUsd", "platformFeeUsd", "platformWaiverMonths", "minimumDepositUsd", "minimumBreachDays", "clientRateSpreadPct"];
+    next.augustusFeeSchedule = rows.map((r) => {
+      const c = JSON.parse(JSON.stringify(r));
+      for (const k of NUMERIC) if (c[k] === "" || c[k] === null) delete c[k]; else if (c[k] !== undefined) c[k] = Number(c[k]);
+      for (const k of ["railInUsd", "railOutUsd"])
+        if (c[k]) {
+          for (const [rail, v] of Object.entries(c[k])) if (v === "" || v === null) delete c[k][rail]; else c[k][rail] = Number(v);
+          if (!Object.keys(c[k]).length) delete c[k];
+        }
+      return c;
+    });
   }
   if (body?.bridgeFloatMinUsd !== undefined) {
     const v = Number(body.bridgeFloatMinUsd);

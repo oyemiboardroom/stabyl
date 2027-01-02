@@ -13,6 +13,7 @@ const ManagementAccounts = lazyRouteComponent(() => import("@/pages/ManagementAc
 const Tax = lazyRouteComponent(() => import("@/pages/Tax"));
 const Consolidation = lazyRouteComponent(() => import("@/pages/Consolidation"));
 const Accounts = lazyRouteComponent(() => import("@/pages/Accounts"));
+const Settings = lazyRouteComponent(() => import("@/pages/Settings"));
 const ApiReference = lazyRouteComponent(() => import("@/pages/ApiReference"));
 const Clients = lazyRouteComponent(() => import("@/pages/Clients"));
 const Controls = lazyRouteComponent(() => import("@/pages/Controls"));
@@ -65,6 +66,7 @@ const routeTree = rootRoute.addChildren([
   r("/statements", Statements),
   r("/matching", Matching),
   r("/accounts", Accounts),
+  r("/settings", Settings),
   r("/api-reference", ApiReference),
   r("/users", Users),
 ]);

@@ -50,7 +50,7 @@ const treasuryShare = (p, asset, max) => {
   ];
 };
 
-// OTC charges set on the console (Accounts → Rates & BC → OTC charges). A value sent in an event's
+// OTC charges set on the console (Settings → OTC charges). A value sent in an event's
 // payload overrides them for that event. Rules read them through ctx.charges; without one (the
 // self-test, a bare buildJournal) they use these defaults.
 export const OTC_CHARGE_DEFAULTS = {
@@ -108,7 +108,7 @@ export const OTC_CHARGE_DEFAULTS = {
   augustusLiveFrom: null,
   augustusFeesDueFrom: null,
   augustusFeeSchedule: AUGUSTUS_FEE_SCHEDULE,
-  // Stabyl Pro and cNGN (Accounts → Rates & BC → Pro and cNGN charges)
+  // Stabyl Pro and cNGN (Settings → Pro & cNGN)
   multigate: { GHS: { payinPct: 0.3, payoutFee: 10 }, XOF: { payinPct: 0.25, payoutFee: 1100 } }, // pay-in % of the gross; flat payout fee in the asset
   cngnDepositFeeBps: 2, // CD1–CD2: client cNGN deposit fee
   cngnWithdrawalFeeBps: 0, // CD3: none until open decision C4 confirms one
@@ -149,6 +149,54 @@ const augustusWarnings = (ctx, what) => {
   if (augustusLiveOn(ctx)) return [];
   return [from ? `Augustus banking starts on ${from}: ${what} is dated before it` : `Augustus has no final approval yet (the pilot is sandbox and API testing only): check ${what} really happened at Augustus`];
 };
+// D6 through Augustus: the client's USD arrives in its FBO virtual account and Augustus converts it
+// to USDC, delivered to the DFNS wallet (client money); Augustus's on-ramp and incoming rail fees
+// are debited from Stabyl Payments' own deposit account (10450), posted as paid
+function augustusOnramp(p, ctx, { usd, asset, wallet, credited, devFee }) {
+  if (asset !== "USDC") throw new Error(`Augustus on-ramps USD to USDC only (Schedule A), not ${asset}`);
+  const rail = augustusRailOf(p);
+  const sched = augustusScheduleOf(ctx);
+  const mtd = num(p.mtd_volume_usd, num(ctx.augustusMtdUsd));
+  const overridden = p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "";
+  const onramp = overridden ? null : augustusFeeFor(ctx.valueDate, { kind: "ONRAMP", usd, mtdUsd: mtd }, sched);
+  const railFee = overridden ? null : augustusFeeFor(ctx.valueDate, { kind: "RAIL_IN", rail }, sched);
+  const lines = [
+    L(wallet, "D", asset, credited, { HOLDER: "CLIENT", ASSET: asset }, `Client ${asset} on-ramped at Augustus`),
+    L("21110", "C", asset, credited, { ASSET: asset }, `Client balance – ${asset}`),
+    L(wallet, "D", asset, devFee, { HOLDER: "OWN", ASSET: asset }, "Developer fee kept on the on-ramp"),
+    L("40260", "C", asset, devFee, {}, `On-ramp developer fee (${usd ? ((devFee / usd) * 100).toFixed(2) : 0}%)`),
+  ];
+  const posted = [];
+  const fee = (acct, amt, label) => {
+    if (!(amt > 0)) return;
+    lines.push(L(acct, "D", "USD", amt, { RAIL: "AUGUSTUS" }, label, AUGUSTUS_FEE), L("10450", "C", "USD", amt, { HOLDER: "OWN" }, `${label} (debited by Augustus)`));
+    posted.push([`Posted: ${label} (${acct})`, amt, "USD"]);
+  };
+  if (overridden) fee("50130", r2(num(p.fee_usd)), "Augustus on-ramp and rail fees");
+  else {
+    fee("50130", onramp.total, "Augustus on-ramp fee");
+    fee("50110", railFee.total, `Augustus ${rail} incoming fee`);
+  }
+  const total = r2(posted.reduce((t, r) => t + r[1], 0));
+  return {
+    common: { PRODUCT: "PRO", CORRIDOR: "USD-NGN", CUSTOMER: p.client_id },
+    documents: [{ company: "STABYL-PAY", lines }],
+    headline: { amount: usd, currency: "USD", counterparty: p.client_name || p.client_id },
+    memo: {
+      title: "USD on-ramp economics (Augustus, fees debited from 10450)",
+      rows: [
+        ["USD deposited (Augustus FBO virtual account)", usd, "USD"],
+        [`${asset} credited to the client`, credited, asset],
+        ["Developer fee (40260)", devFee, asset],
+        ...(overridden ? [["Fees on Augustus's advice (fee_usd)", r2(num(p.fee_usd)), "USD"]] : [["Month's conversion volume before this", mtd, "USD"], ...onramp.parts.map(([k, v]) => [k, v, "USD"]), ...railFee.parts.map(([k, v]) => [k, v, "USD"])]),
+        ...posted,
+        ["Net on the on-ramp", r2(devFee - total), "USD"],
+      ],
+    },
+    warnings: augustusWarnings(ctx, "the on-ramp"),
+  };
+}
+
 // An Augustus fee: fee_usd as sent, else Schedule A (augustusFees.js) on the value date
 const augustusFee = (p, ctx, opts, override = p.fee_usd) =>
   override !== undefined && override !== null && override !== ""
@@ -1749,7 +1797,7 @@ export const RULES = [
     product: "OTC",
     title: "Route A, variant BANK: USDC off-ramped to USD at Augustus",
     description:
-      "Route A, variant BANK. The desk's USDC goes to Stabyl Payments' Stablecoin Wallet at Augustus, which off-ramps it into Stabyl Payments' own deposit account (DDA, 10450): Dr 10450 (HOLDER = OWN) the USD credited / Cr 10322 USDC. Augustus debits its fees from the account, so they post as paid: the off-ramp fee from Schedule A (0.07% up to USD 10M of the month's conversion volume, 0.06% to 25M, 0.04% above, minimum USD 5) to 50130 Off-ramp Fees, and the on-chain incoming fee (USD 2) to 50110, both RAIL = AUGUSTUS, against 10450. fee_usd overrides the two together. The month's volume before this conversion comes from the ledger (mtd_volume_usd overrides it). Only a gap between the USDC sent and the USD credited goes to conversion spread (50135); gas goes to 50140. Until Augustus has its final approval (augustusLiveFrom on the console), this entry warns.",
+      "Route A, variant BANK. The desk's USDC goes to Stabyl Payments' Stablecoin Wallet at Augustus, which off-ramps it into Stabyl Payments' own deposit account (DDA, 10450): Dr 10450 (HOLDER = OWN) the USD credited / Cr 10322 USDC. Augustus debits its fees from the account, so they post as paid: the off-ramp fee from Schedule A (0.07% up to USD 10M of the month's conversion volume, 0.06% to 25M, 0.04% above, minimum USD 5) to 50130 Off-ramp Fees (RAIL = AUGUSTUS), against 10450. The USDC arrives on-chain only to be converted, so the on-chain incoming rail fee isn't charged on top, unless Schedule A under Settings says it is (on-chain fee on off-ramped USDC): then USD 2 more goes to 50110. fee_usd overrides the fee. The month's volume before this conversion comes from the ledger (mtd_volume_usd overrides it). Only a gap between the USDC sent and the USD credited goes to conversion spread (50135); gas goes to 50140. Until Augustus has its final approval (augustusLiveFrom on the console), this entry warns.",
     entities: ["STABYL-PAY"],
     required: ["usdc_sent", "usd_received"],
     sample: { trade_id: "TRD-20261215-0101", usdc_sent: 6896.55, usd_received: 6896.55, gas_usd: 0.4, route: "A", variant: "BANK", corridor: "NGN-USD" },
@@ -1761,7 +1809,10 @@ export const RULES = [
       const mtd = num(p.mtd_volume_usd, num(ctx.augustusMtdUsd));
       const overridden = p.fee_usd !== undefined && p.fee_usd !== null && p.fee_usd !== "";
       const offramp = overridden ? null : augustusFeeFor(ctx.valueDate, { kind: "OFFRAMP", usd: got, mtdUsd: mtd }, augustusScheduleOf(ctx));
-      const onchain = overridden ? null : augustusFeeFor(ctx.valueDate, { kind: "RAIL_IN", rail: "ONCHAIN_USDC" }, augustusScheduleOf(ctx));
+      // The USDC arrives on-chain only to be converted: the off-ramp fee alone, unless Schedule A
+      // says the on-chain receipt is charged as well (onchainFeeOnOfframp, set under Settings)
+      const onchainToo = !!augustusTermsOn(ctx.valueDate, augustusScheduleOf(ctx)).onchainFeeOnOfframp;
+      const onchain = overridden || !onchainToo ? null : augustusFeeFor(ctx.valueDate, { kind: "RAIL_IN", rail: "ONCHAIN_USDC" }, augustusScheduleOf(ctx));
       const lines = [
         L("10450", "D", "USD", got, { HOLDER: "OWN" }, "USD credited at Augustus (A · Augustus)"),
         L("10322", "C", "USDC", sent, { HOLDER: "OWN", ASSET: "USDC" }, "USDC sent to Augustus"),
@@ -1777,12 +1828,12 @@ export const RULES = [
       if (overridden) fee("50130", r2(num(p.fee_usd)), "Augustus off-ramp fee");
       else {
         fee("50130", offramp.total, "Augustus off-ramp fee");
-        fee("50110", onchain.total, "Augustus on-chain USDC receipt fee");
+        if (onchain) fee("50110", onchain.total, "Augustus on-chain USDC receipt fee");
       }
       lines.push(...gasLines(p.gas_usd, { ASSET: "USDC" }));
       const rows = overridden
         ? [["Fee on Augustus's advice (fee_usd)", r2(num(p.fee_usd)), "USD"]]
-        : [["Month's conversion volume before this", mtd, "USD"], ...offramp.parts.map(([k, v]) => [k, v, "USD"]), ...onchain.parts.map(([k, v]) => [k, v, "USD"])];
+        : [["Month's conversion volume before this", mtd, "USD"], ...offramp.parts.map(([k, v]) => [k, v, "USD"]), ...(onchain ? onchain.parts.map(([k, v]) => [k, v, "USD"]) : [])];
       return {
         common: { PRODUCT: "OTC", CORRIDOR: p.corridor, ROUTE: p.route, RAIL: "AUGUSTUS" },
         documents: [{ company: "STABYL-PAY", lines }],
@@ -2890,12 +2941,12 @@ export const RULES = [
     code: "pro.bridge_va_onramp",
     step: "D6",
     product: "PRO",
-    title: "Client USD on-ramped (Bridge virtual account)",
+    title: "Client USD on-ramped (Bridge, or an Augustus FBO virtual account)",
     description:
-      "This is how a Stabyl Pro client's USD comes in; the OTC desk has no USD-NGN corridor. The client pays USD into its Bridge virtual account, and Bridge converts it to USDC, USDT or OUSD (asset), keeping Stabyl's developer fee. The client can then sell the coin for naira on the order book (T1) and withdraw the naira (W1).\n\nThe coin credited is client money: Dr 10322, 10321 or 10323 (CLIENT) / Cr 21110. The developer fee is Stabyl's revenue: Dr the wallet (OWN) / Cr 40260. Bridge's fee is accrued, with its total Dr 50130 in one line and Cr 20120 split by the Bridge invoice line: the virtual-account fee (Virtual Account Volume Fee, 0.10% of the deposit), the rail fee (payment_rail, FedNow $0.50 by default) and orchestration (Orchestration Volume Fee %: 0.05% on USDC or USDT from 13 Oct 2026, and 0.5% on OUSD capped at $0.01). Send bridge_fee_usd to post it in one line instead. Every line carries CORRIDOR = USD-NGN.",
+      "This is how a Stabyl Pro client's USD comes in; the OTC desk has no USD-NGN corridor. The client pays USD into its Bridge virtual account, and Bridge converts it to USDC, USDT or OUSD (asset), keeping Stabyl's developer fee. The client can then sell the coin for naira on the order book (T1) and withdraw the naira (W1).\n\nThe coin credited is client money: Dr 10322, 10321 or 10323 (CLIENT) / Cr 21110. The developer fee is Stabyl's revenue: Dr the wallet (OWN) / Cr 40260. Bridge's fee is accrued, with its total Dr 50130 in one line and Cr 20120 split by the Bridge invoice line: the virtual-account fee (Virtual Account Volume Fee, 0.10% of the deposit), the rail fee (FedNow $0.50: Bridge's virtual accounts take FEDNOW only, and any other payment_rail is refused) and orchestration (Orchestration Volume Fee %: 0.05% on USDC or USDT from 13 Oct 2026, and 0.5% on OUSD capped at $0.01). Send bridge_fee_usd to post it in one line instead. Every line carries CORRIDOR = USD-NGN.\n\nWith provider AUGUSTUS the client pays USD into its virtual account in Augustus's For-Benefit-Of programme and Augustus on-ramps it to USDC (the only coin it converts), delivered to the DFNS wallet: Dr 10322 (CLIENT) / Cr 21110, and the developer fee Dr 10322 (OWN) / Cr 40260, as through Bridge. Augustus debits its fees from Stabyl Payments' own deposit account, so they post as paid, RAIL = AUGUSTUS: the on-ramp fee from Schedule A (the same tiers as the off-ramp on the month's conversion volume, minimum USD 5) Dr 50130 / Cr 10450, and the incoming rail fee for payment_rail (FEDWIRE by default) Dr 50110 / Cr 10450. fee_usd overrides the two together; mtd_volume_usd the month's volume. Until Augustus has its final approval, AUGUSTUS warns.",
     entities: ["STABYL-PAY"],
     required: ["usd_deposited"],
-    sample: { client_id: "CL-2230", client_name: "Swift Harbour Logistics", usd_deposited: 23526, asset: "USDC", amount_credited: 23490.71, developer_fee: 35.29, payment_rail: "FEDNOW", va_reference: "VA-ONR-1C9D0DC5" },
+    sample: { client_id: "CL-2230", client_name: "Swift Harbour Logistics", provider: "BRIDGE", usd_deposited: 23526, asset: "USDC", amount_credited: 23490.71, developer_fee: 35.29, payment_rail: "FEDNOW", va_reference: "VA-ONR-1C9D0DC5" },
     build(p, ctx) {
       const usd = r2(num(p.usd_deposited));
       if (!(usd > 0)) throw new Error("usd_deposited must be positive");
@@ -2906,7 +2957,12 @@ export const RULES = [
       if (devFee < 0 || credited <= 0) throw new Error("amount_credited and developer_fee must be positive (the fee may be 0)");
       if (Math.abs(r2(credited + devFee) - usd) > 0.01) throw new Error(`amount_credited ${credited.toFixed(2)} + developer_fee ${devFee.toFixed(2)} must equal usd_deposited ${usd.toFixed(2)}`);
       const wallet = walletFor(asset);
+      const provider = String(p.provider || "BRIDGE").toUpperCase();
+      if (!["BRIDGE", "AUGUSTUS"].includes(provider)) throw new Error(`provider must be BRIDGE or AUGUSTUS, not ${p.provider}`);
+      if (provider === "AUGUSTUS") return augustusOnramp(p, ctx, { usd, asset, wallet, credited, devFee });
+      // Bridge's virtual accounts take the client's USD by FedNow only
       const rail = String(p.payment_rail || "FEDNOW").toUpperCase();
+      if (rail !== "FEDNOW") throw new Error(`Through Bridge, D6 takes the deposit by FEDNOW only (payment_rail ${p.payment_rail}); send provider AUGUSTUS for another rail`);
       const fee = bridgeAccrual(p, ctx, { kind: "VA_DEPOSIT", rail, usd, sourceAsset: asset, orchestrated: true });
       return {
         common: { PRODUCT: "PRO", CORRIDOR: "USD-NGN", CUSTOMER: p.client_id },
@@ -3086,7 +3142,7 @@ export const RULES = [
     step: "T5",
     product: "PRO",
     title: "Unpaid credit trade closed out (Stabyl steps in at spot)",
-    description: "A credit-backed T1 that's past its credit terms (48 hours). Stabyl closes it out with a replacement trade: what the client owes (the asset and amount, taken from the trade) is traded at execution_rate (quote per base) with another client, which can be Atrium (counterparty_id). That client pays its usual trading fee.\n\nThe defaulting client's trading fee on the original match is reversed (Dr 40210 / Cr 21110), so its reserve is whole. The whole reserve goes from its balance to 21120 Credit Close-out Clearing, the replacement trade's cost (sold_amount) is paid to the counterparty out of 21120, and 11710 clears at its carrying value (the rate move to 79010). Whatever is left on 21120 is the close-out gain or loss (79040), moved between client money and own funds.\n\nThe default fee (default_fee_pct of what's unpaid, set under Rates & BC) is converted at execution_rate into the reserved asset and comes off the client's balance: Dr 21110 / Cr 40270. The server fills in the rest from the trade.",
+    description: "A credit-backed T1 that's past its credit terms (48 hours). Stabyl closes it out with a replacement trade: what the client owes (the asset and amount, taken from the trade) is traded at execution_rate (quote per base) with another client, which can be Atrium (counterparty_id). That client pays its usual trading fee.\n\nThe defaulting client's trading fee on the original match is reversed (Dr 40210 / Cr 21110), so its reserve is whole. The whole reserve goes from its balance to 21120 Credit Close-out Clearing, the replacement trade's cost (sold_amount) is paid to the counterparty out of 21120, and 11710 clears at its carrying value (the rate move to 79010). Whatever is left on 21120 is the close-out gain or loss (79040), moved between client money and own funds.\n\nThe default fee (default_fee_pct of what's unpaid, set under Settings) is converted at execution_rate into the reserved asset and comes off the client's balance: Dr 21110 / Cr 40270. The server fills in the rest from the trade.",
     entities: ["STABYL-PAY"],
     required: ["trade_ref"],
     sample: { trade_ref: "PRO-TB-5512017", counterparty_id: "CL-2201", client_id: "CL-2291", client_name: "Meridian Liquidity", asset: "USDT", amount: 5000, execution_rate: 1450, reserved_asset: "NGN", credit_side: "seller", reserved_left: 7246375, reversed_fee: 3625 },
@@ -4189,7 +4245,7 @@ const RULE_OPTIONS = {
   "otc.bridge_minimum_accrual": { corridor: CORRIDORS, route: ROUTES },
   "pro.usd_deposit": { account: ["BRIDGE", "AUGUSTUS"], payment_rail: [...new Set([...BRIDGE_RAILS, ...AUGUSTUS_RAILS])] },
   "pro.stablecoin_deposit": { asset: COINS },
-  "pro.bridge_va_onramp": { asset: COINS, payment_rail: BRIDGE_RAILS },
+  "pro.bridge_va_onramp": { provider: ["BRIDGE", "AUGUSTUS"], asset: COINS, payment_rail: [...new Set([...BRIDGE_RAILS, ...AUGUSTUS_RAILS])] },
   "pro.multigate_deposit": { asset: MULTIGATE },
   "pro.trading_fee": { asset: PRO_ASSETS, counterparty: ["EXTERNAL", "LP"] }, // Atrium and the desk pay no trading fee
   "pro.fee_sweep": { asset: PRO_ASSETS },

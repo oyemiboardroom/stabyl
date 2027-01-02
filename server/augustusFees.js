@@ -45,6 +45,13 @@ export const AUGUSTUS_FEE_SCHEDULE = [
     railInUsd: { ACH: 0.5, ACH_SAMEDAY: 1, FEDWIRE: 15, RTP: 2, FEDNOW: 2, SWIFT: 35, ONCHAIN_USDC: 2, BOOK: 0 },
     railOutUsd: { ACH: 0.5, ACH_SAMEDAY: 1, FEDWIRE: 15, RTP: 2, FEDNOW: 2, SWIFT: 35, ONCHAIN_USDC: 2, BOOK: 0 },
     achReturnUsd: 30,
+    // A waiver Augustus grants on its rail fees (incoming, outgoing), for as long as the entry is in
+    // force: a later entry with the waiver off ends it
+    railInWaived: false,
+    railOutWaived: false,
+    // Whether USDC received on-chain to be off-ramped (A3d) also pays the on-chain incoming rail fee
+    // on top of the off-ramp fee. Off: the off-ramp fee alone (the conversion covers the receipt).
+    onchainFeeOnOfframp: false,
     // Same tiers for the on-ramp (USD → USDC) and the off-ramp (USDC → USD); upToUsd null = no limit
     conversionTiers: [
       { upToUsd: 10000000, bps: 7 },
@@ -131,9 +138,14 @@ export function augustusFeeFor(date, { kind = "RAIL_OUT", rail = "FEDWIRE", usd 
   }
   const R = String(rail || "FEDWIRE").toUpperCase();
   if (!AUGUSTUS_RAILS.includes(R)) throw new Error(`payment_rail must be ${AUGUSTUS_RAILS.join(", ")}, not ${rail}`);
+  const dir = K === "RAIL_IN" ? "incoming" : "outgoing";
+  if (K === "RAIL_IN" ? t.railInWaived : t.railOutWaived) {
+    const would = r2(num((K === "RAIL_IN" ? t.railInUsd : t.railOutUsd)?.[R]) * n);
+    return { total: 0, parts: would ? [[`${R} ${dir} fee USD ${would} waived (Schedule A from ${t.from})`, 0]] : [], kind: K, rail: R, terms_from: t.from, waived: true };
+  }
   const table = K === "RAIL_IN" ? t.railInUsd : t.railOutUsd;
   const total = r2(num(table?.[R]) * n);
-  return { total, parts: total ? [[`${R} ${K === "RAIL_IN" ? "incoming" : "outgoing"} fee${n > 1 ? ` × ${n}` : ""}`, total]] : [], kind: K, rail: R, terms_from: t.from };
+  return { total, parts: total ? [[`${R} ${dir} fee${n > 1 ? ` × ${n}` : ""}`, total]] : [], kind: K, rail: R, terms_from: t.from };
 }
 
 /** The deposit tier for an average Aggregate Daily Balance (the previous month's). */

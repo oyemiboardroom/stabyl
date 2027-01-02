@@ -61,9 +61,11 @@ import {
   RiUserSettingsLine,
   RiWalletFill,
   RiWalletLine,
+  RiSettings3Fill,
+  RiSettings3Line,
 } from "@remixicon/react";
 
-const Ri = { RiAddLine, RiAlertFill, RiAlertLine, RiArrowDownSLine, RiArrowLeftLine, RiArrowLeftRightFill, RiArrowLeftRightLine, RiArrowRightLine, RiArrowRightSLine, RiBarChartBoxFill, RiBarChartBoxLine, RiCheckFill, RiCheckboxCircleFill, RiCheckboxCircleLine, RiCloseCircleFill, RiCloseCircleLine, RiCloseFill, RiDeleteBinLine, RiDownload2Line, RiDraftFill, RiDraftLine, RiFileCopyLine, RiFileTextFill, RiFileTextLine, RiForbidFill, RiForbidLine, RiGitMergeFill, RiGitMergeLine, RiGroup2Fill, RiGroup2Line, RiHome6Fill, RiHome6Line, RiHourglassFill, RiHourglassLine, RiInformationFill, RiInformationLine, RiKey2Fill, RiKey2Line, RiLinksFill, RiLinksLine, RiListCheck3, RiListSettingsFill, RiListSettingsLine, RiLogoutBoxLine, RiMenuLine, RiPencilLine, RiReceiptFill, RiReceiptLine, RiShieldCheckFill, RiShieldCheckLine, RiStickyNoteFill, RiStickyNoteLine, RiStockFill, RiStockLine, RiSwap2Fill, RiSwap2Line, RiTerminalBoxFill, RiTerminalBoxLine, RiUserSettingsFill, RiUserSettingsLine, RiWalletFill, RiWalletLine };
+const Ri = { RiAddLine, RiAlertFill, RiAlertLine, RiArrowDownSLine, RiArrowLeftLine, RiArrowLeftRightFill, RiArrowLeftRightLine, RiArrowRightLine, RiArrowRightSLine, RiBarChartBoxFill, RiBarChartBoxLine, RiCheckFill, RiCheckboxCircleFill, RiCheckboxCircleLine, RiCloseCircleFill, RiCloseCircleLine, RiCloseFill, RiDeleteBinLine, RiDownload2Line, RiDraftFill, RiDraftLine, RiFileCopyLine, RiFileTextFill, RiFileTextLine, RiForbidFill, RiForbidLine, RiGitMergeFill, RiGitMergeLine, RiGroup2Fill, RiGroup2Line, RiHome6Fill, RiHome6Line, RiHourglassFill, RiHourglassLine, RiInformationFill, RiInformationLine, RiKey2Fill, RiKey2Line, RiLinksFill, RiLinksLine, RiListCheck3, RiListSettingsFill, RiListSettingsLine, RiLogoutBoxLine, RiMenuLine, RiPencilLine, RiReceiptFill, RiReceiptLine, RiShieldCheckFill, RiShieldCheckLine, RiStickyNoteFill, RiStickyNoteLine, RiStockFill, RiStockLine, RiSwap2Fill, RiSwap2Line, RiTerminalBoxFill, RiTerminalBoxLine, RiUserSettingsFill, RiUserSettingsLine, RiWalletFill, RiWalletLine, RiSettings3Fill, RiSettings3Line };
 
 // Stabyl DS icon names -> Remix Icon glyphs, as listed in the DS icons.json (Remix Icon 4.9.x).
 // Line is the default; Fill marks the selected state (active nav item, selected tab).
@@ -92,6 +94,7 @@ const NAMES = {
   key: ["RiKey2Line", "RiKey2Fill"],
   menu: ["RiMenuLine"],
   reports: ["RiBarChartBoxLine", "RiBarChartBoxFill"],
+  settings: ["RiSettings3Line", "RiSettings3Fill"],
   "setup-guide": ["RiListCheck3"],
   swap: ["RiArrowLeftRightLine", "RiArrowLeftRightFill"],
   terminal: ["RiTerminalBoxLine", "RiTerminalBoxFill"],

@@ -23,6 +23,7 @@ const NAV = [
   { to: "/consolidation", label: "Consolidation", icon: "merge" },
   { to: "/tax", label: "Tax", icon: "fee" },
   { to: "/accounts", label: "Accounts & rules", icon: "config" },
+  { to: "/settings", label: "Settings", icon: "settings" },
   { to: "/api-reference", label: "Posting API", icon: "terminal" },
   { to: "/users", label: "Users", icon: "user-settings", perm: "users" },
 ];

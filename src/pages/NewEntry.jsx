@@ -63,6 +63,8 @@ const STARTS_TRADE = ["otc.rate_agreed", "otc.client_deposit"];
 // What a choice means, shown beside the code in the dropdown (the payload keeps the code)
 const OPTION_LABELS = {
   account: { BRIDGE: "Bridge balance (10330)", AUGUSTUS: "Augustus FBO (10451)" },
+  // D6: who converts the client's USD to a coin
+  provider: { BRIDGE: "Bridge virtual account", AUGUSTUS: "Augustus FBO virtual account (USDC only)" },
   to_account: { 10323: "DFNS wallet – OUSD (10323)", 10325: "Bridge wallets – OUSD (10325)" },
   holder: { CLIENT: "Client funds", OWN: "Stabyl's own" },
   funded_from: { EXTERNAL: "New funds from outside (into client money)", BALANCE: "From the client's Stabyl Pro balance (21110)" },
@@ -71,6 +73,11 @@ const OPTION_LABELS = {
   payee: { BENEFICIARY: "The beneficiary", CLIENT: "The client" },
   payment_rail: { WIRE: "Wire", SWIFT: "SWIFT", ACH: "Next-day ACH", FEDNOW: "FedNow", FPS: "GBP Faster Payments", ACH_SAMEDAY: "Same-day ACH (Augustus)", FEDWIRE: "Fedwire (Augustus)", RTP: "RTP (Augustus)", ONCHAIN_USDC: "On-chain USDC (Augustus)", BOOK: "Book transfer (Augustus)" },
 };
+// D6: Bridge's virtual accounts take the deposit by FedNow (fixed); Augustus's FBO accounts take
+// any of Schedule A's incoming rails
+const D6_BRIDGE_RAIL = "FEDNOW";
+const AUGUSTUS_RAILS = ["ACH", "ACH_SAMEDAY", "FEDWIRE", "RTP", "FEDNOW", "SWIFT", "ONCHAIN_USDC", "BOOK"];
+const d6Provider = (p) => (String(p?.provider || "BRIDGE").toUpperCase() === "AUGUSTUS" ? "AUGUSTUS" : "BRIDGE");
 // The rule's list for a field: an array, null for a free-text field, undefined for the full list
 const optionsFor = (rule, key) => (rule?.options && key in rule.options ? rule.options[key] : undefined);
 // A C3's rail follows its route (and route A's variant): who the desk deals with to settle it
@@ -306,6 +313,11 @@ function NewEntryForm({ search }) {
   function setField(key, value) {
     setFields({ [key]: value });
   }
+
+  // D6 through Bridge: the rail is FedNow, whatever the sample or an earlier Augustus pick said
+  useEffect(() => {
+    if (code === "pro.bridge_va_onramp" && d6Provider(payload) === "BRIDGE" && payload.payment_rail !== D6_BRIDGE_RAIL) setFields({ payment_rail: D6_BRIDGE_RAIL });
+  }, [code, payload.provider, payload.payment_rail]);
   function setFields(patch) {
     const next = { ...payload, ...patch };
     // client_id typed in: take the name from the client list
@@ -894,6 +906,14 @@ function NewEntryForm({ search }) {
                         </Field>
                       ) : code === "pro.order_match" && (key === "buyer_name" || key === "seller_name") ? null /* the picker shows the name and sets it */ : code === "pro.order_match" && key === "counterparty" ? null /* from the two sides (server) */ : code === "pro.order_match" && key === "quote_amount" ? null /* derived: base_amount × quote_rate, in the preview */ : code === "pro.order_match" && key === "quote_rate" ? (
                         <PayloadField key={key} name={key} label={`quote_rate (per ${payload.base_asset || "base"}) *`} value={payload[key]} sample={rule?.sample?.[key]} onChange={(v) => setField(key, v)} />
+                      ) : code === "pro.bridge_va_onramp" && key === "payment_rail" ? (
+                        d6Provider(payload) === "BRIDGE" ? (
+                          <Field key={key} label="payment_rail (Bridge virtual account: FedNow)">
+                            <p className="field flex w-full items-center bg-screen">{OPTION_LABELS.payment_rail.FEDNOW} · {D6_BRIDGE_RAIL}</p>
+                          </Field>
+                        ) : (
+                          <PayloadField key={key} name={key} label="payment_rail (Augustus incoming rail; Fedwire if none)" value={payload[key]} options={AUGUSTUS_RAILS} noneLabel="— Fedwire (default) —" onChange={(v) => setField(key, v)} />
+                        )
                       ) : key === "client_name" && knownClient ? (
                         <Field key={key} label="client_name (from the client list)">
                           <p className="field flex w-full items-center bg-screen">{knownClient.name}</p>

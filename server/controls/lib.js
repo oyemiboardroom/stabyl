@@ -34,7 +34,7 @@ export const DEFAULT_CONTROL_SETTINGS = {
 
 export function controlSettings(state) {
   const { bridge_fee, ...s } = state.settings?.controls || {}; // bridge_fee: the flat schedule before the dated order form
-  // The Bridge order form is set with the OTC charges (Accounts → Rates & BC), which the postings use too
+  // The Bridge order form is set under Settings → Bridge & Augustus, which the postings use too
   const sched = state.settings?.otcCharges?.bridgeFeeSchedule;
   // Route targets merge by route over the defaults, so a saved {} doesn't hide them
   const targets = Object.fromEntries(Object.entries({ ...DEFAULT_CONTROL_SETTINGS.route_margin_target_bps, ...(s.route_margin_target_bps || {}) }).filter(([, v]) => v !== null && v !== ""));

@@ -13,7 +13,7 @@ import { RULES, c3Economics, lockUsdOwed, principalFor } from "./rules.js";
 import * as ctl from "./controls/index.js";
 import { matchItems, openItems } from "./controls/lib.js";
 import { augustusDailyBalances, augustusMonthFees, c3Margin, fitsFill, monthPrincipalByRoute, monthVolumeByRoute, p2Terms, reconcileFxAccounts } from "./service.js";
-import { augustusFeeFor, augustusTermsOn, clientRatePct, conversionFee, dailyInterest, depositTierFor, fboAccountFeesFor, minimumBalanceRuns, monthInterest, platformFeeFor } from "./augustusFees.js";
+import { AUGUSTUS_FEE_SCHEDULE, augustusFeeFor, augustusTermsOn, clientRatePct, conversionFee, dailyInterest, depositTierFor, fboAccountFeesFor, minimumBalanceRuns, monthInterest, platformFeeFor } from "./augustusFees.js";
 import * as tp from "./transferPricing.js";
 import { bridgeFloatCheck, withdrawalChecks } from "./balanceChecks.js";
 import { ratesToAdd, ratesToReplace } from "./bcRates.js";
@@ -901,13 +901,16 @@ check("Route A variant BANK: USDC → Augustus 10450 → payout; 10310, 10322, 1
     ["otc.bank_payout", { usd_amount: 6896.55, fee_usd: 0, ...a }],
   ]);
   for (const acct of ["10310", "10322", "21020"]) assert.deepEqual(netOf(js, SP, acct), [0, 0], acct);
-  // What is left on 10450 is what Augustus charged: the off-ramp fee (7 bps = 4.83, so the $5 minimum) and $2 for the on-chain receipt
-  assert.equal(netOf(js, SP, "10450")[0], -7, "10450 keeps only the fees Augustus debited");
+  // What is left on 10450 is what Augustus charged: the off-ramp fee (7 bps = 4.83, so the $5 minimum) alone
+  assert.equal(netOf(js, SP, "10450")[0], -5, "10450 keeps only the fees Augustus debited");
   assert.match(js[1].memo.rows[0][0], /Augustus/, "C3 memo names the variant");
   const off = js[4].documents[0];
   assert.deepEqual([line(off, "10450").dims.HOLDER, line(off, "50140").dims.RAIL, line(off, "50140").dims.ROUTE], ["OWN", "AUGUSTUS", "A"]);
   assert.equal(Math.round(off.lines.filter((l) => l.account_no === "50130").reduce((x, l) => x + l.debit, 0) * 100) / 100, 5, "off-ramp fee: the $5 minimum");
-  assert.equal(line(off, "50110").debit, 2, "on-chain USDC receipt $2");
+  assert.ok(!line(off, "50110"), "the USDC is received only to be off-ramped: no on-chain fee on top");
+  // Schedule A can say the on-chain receipt is charged as well (Settings: onchainFeeOnOfframp)
+  const both = buildJournal({ event_type: "otc.bank_offramp", external_id: "T", value_date: "2026-12-09", payload: { usdc_sent: 6896.55, usd_received: 6896.55, ...a } }, { ...ctx, charges: { augustusFeeSchedule: [{ ...AUGUSTUS_FEE_SCHEDULE[0], onchainFeeOnOfframp: true }] } }).documents[0];
+  assert.equal(line(both, "50110").debit, 2, "on-chain USDC receipt $2 when Schedule A charges it");
   assert.ok(js[4].warnings.some((w) => w.includes("no final approval")), "no final approval yet: warned");
   const fee = build("otc.bank_payout", { usd_amount: 100, ...a }).documents[0];
   assert.equal(line(fee, "50110").debit, 15, "Fedwire by default: $15 (Schedule A)");
@@ -1154,9 +1157,9 @@ check("Augustus service helpers: each day's ADB across 10450 + 10451 with the op
   const adb = augustusDailyBalances([j1, j2], "2027-06", { 10450: 2000000 });
   assert.equal(adb["2027-06-01"], 2000000);
   assert.equal(adb["2027-06-03"], 2000000 + 50000 - 15);
-  assert.equal(adb["2027-06-30"], 2000000 + 50000 - 15 + 100000 - 70 - 2);
+  assert.equal(adb["2027-06-30"], 2000000 + 50000 - 15 + 100000 - 70);
   assert.equal(Object.keys(adb).length, 30);
-  assert.deepEqual(augustusMonthFees([j1, j2], "2027-06"), { rail_fees_usd: 17, conversion_fees_usd: 70 });
+  assert.deepEqual(augustusMonthFees([j1, j2], "2027-06"), { rail_fees_usd: 15, conversion_fees_usd: 70 });
   assert.deepEqual(augustusMonthFees([j1, j2], "2027-07"), { rail_fees_usd: 0, conversion_fees_usd: 0 });
 });
 
@@ -2738,7 +2741,7 @@ check("Bridge control: a GBP payout is checked at FPS and a USDC / USDT on-ramp 
   const js = posted([
     ["otc.bridge_payout", { trade_id: "TRD-GBP", gbp_amount: 5000, usd_amount: 6369.5, source_asset: "OUSD", beneficiary: "Leeds Tools Ltd", route: "A", corridor: "NGN-GBP" }],
     ["pro.bridge_va_onramp", { client_id: "CL-2230", usd_deposited: 20000, asset: "USDC", payment_rail: "FEDNOW", va_reference: "VA-T1" }],
-    ["pro.bridge_va_onramp", { client_id: "CL-2230", usd_deposited: 15000, asset: "USDT", payment_rail: "ACH", va_reference: "VA-T2" }],
+    ["pro.bridge_va_onramp", { client_id: "CL-2230", usd_deposited: 15000, asset: "USDT", payment_rail: "FEDNOW", va_reference: "VA-T2" }],
   ]);
   const fees = runCtl(ledgerState(js), "otc.bridge").rows.find((x) => /order form/.test(x.label)).items;
   assert.equal(fees.length, 3);
@@ -3318,6 +3321,36 @@ check("facility control: 25010 holds the facility (P0) less repayments; the mont
   assert.equal(r.rows.find((x) => x.label.startsWith("Interest accrued")).pass, true);
   const short = runCtl(ledgerState([p6i]), "otc.facility");
   assert.match(short.rows.find((x) => x.label.startsWith("25010 holds")).explain, /book the disbursement \(P0/);
+});
+
+check("Augustus Schedule A from Settings: a dated waiver on incoming or outgoing rail fees; D6 on-ramps through Augustus (USDC, on-ramp + incoming fee from 10450)", () => {
+  const base = AUGUSTUS_FEE_SCHEDULE[0];
+  const charges = { augustusFeeSchedule: [base, { from: "2027-02-01", note: "Outgoing fees waived", railOutWaived: true }, { from: "2027-04-01", note: "Waiver ends; Fedwire repriced", railOutWaived: false, railOutUsd: { FEDWIRE: 12 } }] };
+  const b = (event_type, payload, value_date) => buildJournal({ event_type, external_id: "T", value_date, payload }, { ...ctx, charges });
+  const a = { route: "A", variant: "BANK", corridor: "NGN-USD" };
+  assert.equal(line(b("otc.bank_payout", { usd_amount: 100, ...a }, "2027-01-15").documents[0], "50110").debit, 15, "before the waiver: $15");
+  const waived = b("otc.bank_payout", { usd_amount: 100, ...a }, "2027-03-10");
+  assert.ok(!line(waived.documents[0], "50110"), "waived: no fee line");
+  assert.match(waived.memo.rows[0][0], /FEDWIRE outgoing fee USD 15 waived/);
+  assert.equal(line(b("pro.usd_deposit", { amount_usd: 500, account: "AUGUSTUS", payment_rail: "FEDWIRE" }, "2027-03-10").documents[0], "50110").debit, 15, "incoming fees aren't waived");
+  assert.equal(line(b("otc.bank_payout", { usd_amount: 100, ...a }, "2027-04-02").documents[0], "50110").debit, 12, "waiver off, the amendment's price");
+  // D6 through Augustus: USDC to the DFNS wallet, the developer fee kept, Augustus's fees debited from 10450
+  const d6 = buildJournal({ event_type: "pro.bridge_va_onramp", external_id: "T", value_date: "2027-03-10", payload: { client_id: "CL-1", provider: "AUGUSTUS", usd_deposited: 100000, asset: "USDC", developer_fee: 150, amount_credited: 99850, payment_rail: "FEDWIRE" } }, { ...ctx, augustusMtdUsd: 0 });
+  assert.deepEqual(d6.errors, []);
+  const d = d6.documents[0];
+  assert.equal(d.lines.find((l) => l.account_no === "10322" && l.dims.HOLDER === "CLIENT").debit, 99850);
+  assert.equal(line(d, "21110").credit, 99850);
+  assert.equal(line(d, "40260").credit, 150);
+  assert.equal(line(d, "50130").debit, 70, "on-ramp 7 bps of 100,000");
+  assert.equal(line(d, "50110").debit, 15, "Fedwire incoming $15");
+  assert.equal(line(d, "50110").tax_code, "CA-EXEMPT");
+  assert.equal(line(d, "10450").credit + d.lines.filter((l) => l.account_no === "10450").slice(1).reduce((x, l) => x + l.credit, 0), 85, "both fees from Stabyl's own account");
+  assert.ok(!line(d, "20120"), "nothing accrued to Bridge");
+  assert.equal(sumOf(buildJournal({ event_type: "pro.bridge_va_onramp", external_id: "T", value_date: "2027-03-10", payload: { provider: "AUGUSTUS", usd_deposited: 200000, asset: "USDC", developer_fee: 0, amount_credited: 200000 } }, { ...ctx, augustusMtdUsd: 9900000 }).documents[0], "50130"), 130, "the month's conversion volume sets the tier, as for A3d");
+  assert.match(build("pro.bridge_va_onramp", { provider: "AUGUSTUS", usd_deposited: 100, asset: "USDT", developer_fee: 0, amount_credited: 100 }).errors.join(" "), /USDC only/);
+  assert.ok(line(build("pro.bridge_va_onramp", { usd_deposited: 23526, asset: "USDC", developer_fee: 35.29, amount_credited: 23490.71 }).documents[0], "20120"), "no provider: Bridge, as before");
+  assert.match(build("pro.bridge_va_onramp", { usd_deposited: 100, asset: "USDC", payment_rail: "ACH" }).errors.join(" "), /FEDNOW only/, "Bridge's virtual accounts: FedNow only");
+  assert.deepEqual(build("pro.bridge_va_onramp", { usd_deposited: 100, asset: "USDC", payment_rail: "fednow" }).errors, [], "FedNow in any case");
 });
 
 check("Augustus fees carry no GST: 50110 set to CA-GST5 for other suppliers leaves the AU3 and AU4 fees whole, tagged CA-EXEMPT", () => {
